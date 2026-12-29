@@ -58,7 +58,10 @@ pub fn ranges(d: &Dimension) -> Value {
     height_ranges(d.tiles(), d.build_limits())
 }
 
-fn height_ranges<'a>(tiles: impl Iterator<Item = &'a Tile>, (min, max): (i32, i32)) -> Value {
+pub(super) fn height_ranges<'a>(
+    tiles: impl Iterator<Item = &'a Tile>,
+    (min, max): (i32, i32),
+) -> Value {
     let max_raw = (max - min - 1) * 256;
     let (mut lo, mut hi) = (i32::MAX, i32::MIN);
     'all: for tile in tiles {

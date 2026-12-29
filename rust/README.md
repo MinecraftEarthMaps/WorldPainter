@@ -114,8 +114,13 @@ Scripts can register an `org.pepsoft.util.undo.UndoManager` with dimensions,
 create or arm savepoints, undo and redo edits, and read dimension snapshots.
 Frames share unchanged tiles and retain managed attributes. Ordinary dimension
 settings and tile additions or removals stay outside the undo history.
-Snapshots freeze tile membership when captured. Java can consult the live
-dimension for a tile it has not looked up yet. Direct setters track writes
+A dimension snapshot follows edits until the current undo frame ends.
+Call `savePoint()` immediately after `getSnapshot()` to freeze its tile buffers.
+As in WPCore, `getTile(Point)` looks up uncached tiles in the live dimension,
+`getTileCoords()` stays live and `getTiles()` retains previously cached tiles.
+The inherited `getTile(x, y)` reads the snapshot's empty internal tile map.
+Removing and replacing a tile at the same coordinates can still differ from
+Java because Rust stores buffers by coordinates. Direct setters track writes
 even when values are unchanged. Bulk operations still infer replay events
 from differences in buffer contents.
 

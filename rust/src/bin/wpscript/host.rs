@@ -1587,6 +1587,9 @@ impl Host {
                 let world = self.worlds.get_mut(wi).ok_or("unknown world")?;
                 let anchor: Anchor = serde_json::from_value(a[2].clone())?;
                 let detached = a[2].get("detached").map(index).transpose()?;
+                if method == "captureSnapshotTiles" {
+                    return self.capture_snapshot_tiles(wi, &anchor, index(&a[4])?);
+                }
                 if method == "dimensionSnapshot" {
                     return self.snapshot_slot(wi, anchor);
                 }
@@ -2042,6 +2045,24 @@ impl Host {
                     }
                     "getAllTerrains" => return Ok(super::dimension::terrain_set(d.tiles())),
                     "visitOrder" => return Ok(json!(d.visit_order())),
+                    "snapshotOrder" | "snapshotRanges" => {
+                        let mut points: Vec<(i32, i32)> = serde_json::from_value(a[4].clone())?;
+                        wp_slope::dimension::Dimension::snapshot_order(&mut points);
+                        if method == "snapshotOrder" {
+                            return Ok(json!(points));
+                        }
+                        let tiles = points
+                            .into_iter()
+                            .map(|(x, y)| {
+                                d.tile(x, y)
+                                    .ok_or_else(|| "Missing tile buffer in undo snapshot".into())
+                            })
+                            .collect::<Result<Vec<_>>>()?;
+                        return Ok(super::dimension::height_ranges(
+                            tiles.into_iter(),
+                            d.build_limits(),
+                        ));
+                    }
                     "containsOneOf" => {
                         return Ok(json!(d
                             .tiles()

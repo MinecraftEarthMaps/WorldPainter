@@ -449,6 +449,72 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     for (const name of ["addListener","register","setHeight","setRawHeight","setWaterLevel","setTerrain",
             "setBitLayerValue","setLayerValue","clearLayerData","setMinMaxHeight","inhibitEvents","releaseEvents"])
         TileSnapshot.prototype[name]=readOnlySnapshot;
+    function bindSnapshotTiles(api,{source,invoke:live},invoke,cache,lease) {
+        // DimensionSnapshot overrides getTile(Point), but inherits getTile(int,int)
+        // and the cell getters from Dimension. Its own Dimension.tiles stays empty.
+        // Keep the frozen buffer readers separate for the TileSnapshot methods.
+        let capture=()=>{
+            live("captureSnapshotTiles",lease());
+            capture=null;
+        };
+        undo.watchSnapshot(source,capture);
+        const buffers=(...args)=>(capture ? live : invoke)(...args);
+        const readers={};
+        for (const method of ["getLayersAt","getHeightAt","getIntHeightAt","getRawHeightAt",
+                "getWaterLevelAt","getTerrainAt","getSlope","getFloodedCount","getLayerValueAt",
+                "getBitLayerValueAt","getBitLayerCount","getDistanceToEdge"]) {
+            const frozen=api[method];
+            readers[method]=(...args)=>capture ? source[method](...args) : frozen(...args);
+        }
+        const key=(x,y)=>x+","+y;
+        function tile(x,y) {
+            const k=key(x,y);
+            if (!cache.has(k)) cache.set(k,Object.assign(Object.create(TileSnapshot.prototype),
+                {d:readers,invoke:buffers,x,y}));
+            return cache.get(k);
+        }
+        function lookup(x,y) {
+            return cache.get(key(x,y)) ?? (source.isTilePresent(x,y) ? tile(x,y) : null);
+        }
+        function populate() {
+            for (const [x,y] of live("tileCoords")) tile(x,y);
+        }
+        const cachedCoords=()=>Array.from(cache.values(),t=>[t.x,t.y]);
+        const view=new TileView({
+            getTileCount:()=>cache.size,
+            isTilePresent:(x,y)=>cache.has(key(x,y))
+        },()=>invoke("snapshotOrder",cachedCoords()),tile,Tile,()=>cache.size);
+        api.getTile=(point,...rest)=>rest.length===0 ? lookup(...coordinates(point)) : null;
+        api.getTileForEditing=()=>null;
+        api.getTiles=()=>{ populate(); return view; };
+        api.getTileCoords=()=>source.getTileCoords();
+        const visit=readOnly=>({coords:live("visitOrder"),get:readOnly ? lookup : api.getTileForEditing});
+        api.visitTiles=()=>new TileVisitationBuilder(api,true,visit);
+        api.visitTilesForEditing=()=>new TileVisitationBuilder(api,false,visit);
+        // Range queries use the virtual getTiles(), including previously cached
+        // tiles that have since disappeared from the source dimension.
+        for (const [prefix,field] of [["Raw","raw"],["","height"],["Int","integer"]]) {
+            const range=()=>{ populate(); return buffers("snapshotRanges",cachedCoords())[field]; };
+            api["get"+prefix+"HeightRange"]=range;
+            api["getLowest"+prefix+"Height"]=()=>range()[0];
+            api["getHighest"+prefix+"Height"]=()=>range()[1];
+        }
+        // The six overridden accessors are captured at construction. getExtent
+        // reads the empty superclass bounds, including Java integer overflow.
+        const bounds=invoke("extent");
+        for (const key of ["lowestX","highestX","lowestY","highestY","width","height"])
+            api["get"+key[0].toUpperCase()+key.slice(1)]=()=>bounds[key];
+        api.getExtent=()=>new heightMaps.Rectangle(2147483647,2147483647,2,2);
+        api.getTileCount=api.getSlope=api.getFloodedCount=api.getBitLayerCount=api.getDistanceToEdge=()=>0;
+        api.isTilePresent=api.getBitLayerValueAt=api.containsOneOf=()=>false;
+        api.isBorderTile=()=>api.getBorder()?.isEndless() ?? false;
+        api.getHeightAt=()=>-3.4028234663852886e38;
+        api.getIntHeightAt=(x,y,missing=-2147483648)=>Number(missing)|0;
+        api.getRawHeightAt=api.getWaterLevelAt=()=>-2147483648;
+        api.getLayerValueAt=layer=>layer.getDefaultValue();
+        api.getTerrainAt=api.getLayersAt=()=>null;
+        api.getAllTerrains=api.getAllLayers=()=>new HashSet();
+    }
     function dimension(world, id, loose=null, resources=null, snapshotView=false) {
         let uuid;
         const route=[world,loose==null ? id : {...id,loose}];
@@ -874,7 +940,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         api.getSnapshot=()=>{
             if (!api.isUndoAvailable()) throw new Error("IllegalStateException: No undo manager installed");
             attributes.flush(api);
-            return dimension(world,id,invoke("dimensionSnapshot"),null,true);
+            return dimension(world,id,invoke("dimensionSnapshot"),null,{source:api,invoke});
         };
         if (snapshotView) {
             Object.setPrototypeOf(api,DimensionSnapshot.prototype);
@@ -889,6 +955,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
                 api[name]=()=>{};
             dimensionMappings.set(api,readOnlySnapshot);
             tileWriters.set(api,readOnlySnapshot);
+            bindSnapshotTiles(api,snapshotView,invoke,tiles,lease);
         }
         return api;
     }

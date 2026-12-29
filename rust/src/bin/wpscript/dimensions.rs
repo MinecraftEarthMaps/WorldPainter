@@ -34,6 +34,29 @@ impl Host {
         Ok(json!(slot))
     }
 
+    pub(super) fn capture_snapshot_tiles(
+        &mut self,
+        owner: usize,
+        anchor: &Anchor,
+        slot: usize,
+    ) -> Result<Value> {
+        let snapshot = self
+            .loose
+            .get_mut(slot)
+            .and_then(Option::as_mut)
+            .filter(|p| p.owner == owner && &p.anchor == anchor)
+            .ok_or("unknown snapshot dimension")?;
+        let source = self.worlds[owner]
+            .dimensions
+            .get(anchor)
+            .ok_or("unknown dimension")?;
+        snapshot
+            .project
+            .dimension
+            .capture_snapshot_tiles(&source.dimension);
+        Ok(Value::Null)
+    }
+
     pub(super) fn loose_slot(&self, owner: &Value, route: &Value) -> Result<usize> {
         let slot = index(&route["loose"])?;
         lookup(

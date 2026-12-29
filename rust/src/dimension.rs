@@ -172,6 +172,18 @@ impl Dimension {
     pub fn tile_count(&self) -> usize {
         self.tiles.len()
     }
+    /// Freeze the buffers at the end of the undo frame, keeping the
+    /// snapshot's dimension settings from the time it was requested.
+    pub fn capture_snapshot_tiles(&mut self, source: &Self) {
+        self.tiles = source.tiles.clone();
+        self.tile_order = source.tile_order.clone();
+        self.edited_order = source.edited_order.clone();
+    }
+
+    /// DimensionSnapshot stores looked-up tiles in a fresh HashMap<Point, TileSnapshot>.
+    pub fn snapshot_order(points: &mut [(i32, i32)]) {
+        crate::export::point_order::sort(points);
+    }
     pub fn visit_order(&self) -> Vec<(i32, i32)> {
         let mut coords = self.ordered_tiles();
         crate::export::point_order::sort_copy(&mut coords);

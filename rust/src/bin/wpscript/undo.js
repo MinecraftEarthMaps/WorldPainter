@@ -36,6 +36,17 @@ globalThis.__undoBindings=function(events,attributes) {
         frame.id=Symbol();
         return frame;
     }
+    // A dimension snapshot follows its current buffers until the frame
+    // ends. Never keep discarded script snapshots alive through history.
+    function watchSnapshot(d,capture) {
+        const manager=owners.get(d).manager;
+        (manager.history[manager.index].captures ??= []).push(new WeakRef(capture));
+    }
+    function captureSnapshots(frame) {
+        if (!frame.captures) return;
+        for (const ref of frame.captures) ref.deref()?.();
+        delete frame.captures;
+    }
     class Snapshot {
         constructor(manager) {
             this.manager=manager;
@@ -141,6 +152,7 @@ globalThis.__undoBindings=function(events,attributes) {
             this.fire("savePointArmed");
         }
         savePoint() {
+            captureSnapshots(this.history[this.index]);
             this.clearRedo();
             this.history.push(newFrame());
             if (this.history.length>this.limit) this.shrink();
@@ -195,6 +207,7 @@ globalThis.__undoBindings=function(events,attributes) {
         move(delta) {
             const next=this.index+delta;
             if (next<0 || next>=this.history.length) return false;
+            captureSnapshots(this.history[this.index]);
             const frame=this.history[Math.max(this.index,next)];
             const pending=[];
             // Restore every dimension before notifying a script. Listeners
@@ -342,5 +355,5 @@ globalThis.__undoBindings=function(events,attributes) {
         types.set("org.pepsoft.util.undo.UndoManager",UndoManager);
         types.set("org.pepsoft.util.undo.UndoListener",UndoListener);
     }
-    return {bind,edit,remove,add,register,tracked,registerTile,unregisterTile,detach};
+    return {bind,edit,remove,add,register,tracked,watchSnapshot,registerTile,unregisterTile,detach};
 };
