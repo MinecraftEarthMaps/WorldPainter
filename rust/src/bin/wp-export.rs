@@ -112,7 +112,9 @@ fn section(heights: &[u8; 256], sy: i8, min: i32) -> Value {
     let states = nbt!({"palette":palette,"data":LongArray::new(packed)});
     let mut section =
         nbt!({"Y":sy,"block_states":states,"biomes":{"palette":["minecraft:plains"]}});
-    if sky.iter().any(|&v| v != 0) {
+    // An absent array above the highest light section means full sunlight.
+    // A solid section ending exactly at the surface must explicitly store zero.
+    if sky.iter().any(|&v| v != 0) || heights.iter().all(|&h| h as i32 == base + 15) {
         if let Value::Compound(ref mut fields) = section {
             fields.insert("SkyLight".into(), Value::ByteArray(ByteArray::new(sky)));
         }
@@ -191,4 +193,37 @@ fn main() -> Result<()> {
     zip.write_all(&fastnbt::to_bytes(&level((n / 2) as i32, y, ms))?)?;
     zip.finish()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn solid_surface_on_section_boundary_is_dark() {
+        let Value::Compound(top) = section(&[79; 256], 4, 79) else {
+            panic!()
+        };
+        assert_eq!(
+            top["SkyLight"],
+            Value::ByteArray(ByteArray::new(vec![0; 2048]))
+        );
+        let Value::Compound(lower) = section(&[80; 256], 4, 80) else {
+            panic!()
+        };
+        assert!(!lower.contains_key("SkyLight"));
+    }
+
+    #[test]
+    fn topsoil_water_and_light() {
+        assert!(matches!(column(65, 65), (Block::Grass, 0)));
+        assert!(matches!(column(65, 63), (Block::Dirt, 0)));
+        assert!(matches!(column(65, 62), (Block::Stone, 0)));
+        assert!(matches!(column(55, 55), (Block::Sand, 0)));
+        assert!(matches!(column(55, 56), (Block::Water, 9)));
+        assert!(matches!(column(55, 62), (Block::Water, 15)));
+        assert!(matches!(column(55, 63), (Block::Air, 15)));
+        assert!(matches!(column(88, 88), (Block::Stone, 0)));
+        assert!(matches!(column(88, -64), (Block::Bedrock, 0)));
+    }
 }
