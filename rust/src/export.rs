@@ -149,14 +149,46 @@ impl Region {
     pub(crate) fn active_exporters<'a, 'b>(
         &self,
         d: &Dimension,
+        factory: &WorldPainterChunkFactory<'_>,
         layers: &'a mut [Box<dyn SecondPassLayerExporter + 'b>],
     ) -> Vec<&'a mut (dyn SecondPassLayerExporter + 'b)> {
+        use crate::object_stream::map_mask;
         let present = d.region_layers(self.coords);
-        layers
+        let mut active: Vec<_> = layers
             .iter_mut()
-            .filter(|l| l.required_layer().is_none_or(|key| present.contains(&key)))
+            .filter(|l| {
+                l.required_layer()
+                    .is_none_or(|key| present.contains_key(&key))
+            })
             .map(Box::as_mut)
-            .collect()
+            .collect();
+
+        // AbstractWorldExporter inserts allLayers (HashSet) into a HashMap
+        // of both first- and second-pass exporters. Collections.sort retains
+        // the keySet traversal for ties, including ForestFloor's index 1001.
+        // The synthetic goodies chest is not an entry in that map.
+        let all_mask = map_mask(present.len());
+        let first = factory
+            .exporters
+            .iter()
+            .filter(|e| e.apply_everywhere() || present.contains_key(&e.layer()))
+            .count();
+        let second = active.iter().filter(|e| e.timing_layer().is_some()).count();
+        let exporters_mask = map_mask(first + second);
+        for group in active.chunk_by_mut(|a, b| a.order().compare(b.order()).is_eq()) {
+            if group.len() > 1 {
+                group.sort_by_key(|e| {
+                    let hash = e.order().spread();
+                    let origin = e
+                        .timing_layer()
+                        .and_then(|l| present.get(&l))
+                        .copied()
+                        .unwrap_or_default();
+                    (hash & exporters_mask, hash & all_mask, origin.order(hash))
+                });
+            }
+        }
+        active
     }
     pub fn write(
         &self,

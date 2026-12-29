@@ -436,6 +436,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         }
         setBitLayerValue(l,x,y,v) {
             if (arguments.length===1) {
+                if (platformBindings.bundled) throw new TypeError("Expected a layer, x, y and value");
                 undo.edit(this.d,this.x,this.y,8);
                 this.invoke("tileFillBits",l.index,this.x,this.y);
                 events.notify(this,"layerDataChanged",l);
@@ -1342,10 +1343,16 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             }
         }
         api.removeTile=(x,y)=>{ removeTile(x,y); api.changed(); };
-        api.removeTiles=coords=>{
-            for (const point of coords) removeTile(point);
-            api.changed();
-        };
+        if (platformBindings.bundled) {
+            // The patched Dimension.removeTileForEviction(Point) returns
+            // immediately. The exported world remains usable by scripts.
+            api.removeTileForEviction=point=>{};
+        } else {
+            api.removeTiles=coords=>{
+                for (const point of coords) removeTile(point);
+                api.changed();
+            };
+        }
         function tile(x,y) {
             const key = x+","+y;
             if (!tiles.has(key)) tiles.set(key,Object.assign(Object.create(snapshotView ? TileSnapshot.prototype : Tile.prototype),{d:api,invoke,x,y}));
@@ -1610,7 +1617,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         worldBiomeSync.get(world)?.();
         worldGeneratorSync.get(world)?.(exporting);
         syncCombined(worlds.get(world));
-        if (!exporting) syncObjectMembers(worlds.get(world));
+        if (!exporting || platformBindings.bundled) syncObjectMembers(worlds.get(world));
         flushPaints();
         syncIcons();
         const packs = packState.get(world);
@@ -5438,7 +5445,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     const volumes=__volumeBindings({types,Point3i,Rectangle:heightMaps.Rectangle,Material,WPObject,Model,Plant,MinecraftCoords});
     delete globalThis.__volumeBindings;
     const exportWorldOperation=__exporterBindings({call,types,enumType,HashMap,fixedSet,wrapLayer,File,worlds,syncWorld,
-        WorldExportSettings,JavaExportSettings,HistoryEntry,System,Configuration,mcemExports,ScriptException});
+        WorldExportSettings,JavaExportSettings,HistoryEntry,System,Configuration,mcemExports,ScriptException,bundled:platformBindings.bundled});
     delete globalThis.__exporterBindings;
     __heightImporter({call,types,heightMaps,themes,Configuration,World2,Dimension,Anchor,Role,HistoryEntry,
         Terrain,Point,FrostSettings,builtins,dimensionIds,events,undo});

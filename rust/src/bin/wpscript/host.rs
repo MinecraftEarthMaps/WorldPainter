@@ -1114,11 +1114,7 @@ impl Host {
             }
             "plantCatalog" => Ok(json!(include_str!("plants.tsv"))),
             "randomUUID" => Ok(json!(uuid::Uuid::new_v4().to_string())),
-            "newLayerId" => Ok(json!(format!(
-                "{}.{:x}",
-                string(&a[1])?,
-                wp_slope::random::Random::unseeded().next_long()
-            ))),
+            "newLayerId" => Ok(json!(wp_slope::world_io::scripted::custom_layer_id(string(&a[1])?))),
             "plantProvider" => {
                 let settings: Vec<Option<wp_slope::world_io::scripted::PlantSettings>> =
                     serde_json::from_value(a[1].clone())?;

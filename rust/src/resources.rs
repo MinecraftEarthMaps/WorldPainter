@@ -6,7 +6,7 @@ use crate::{
     chunk_factory::{Chunk, FirstPassLayerExporter, MaterialId},
     dimension::{Dimension, Realm},
     materials::{legacy_state, NamedPalette},
-    object_stream::{Handle, Stream},
+    object_stream::{map_mask, Handle, Stream},
     perlin::{level_for_promillage, PerlinNoise},
     random::Random,
     tile::{Layer, Tile, RESOURCES, VOID},
@@ -188,13 +188,6 @@ pub(crate) fn restore_terrain(rows: &mut [Settings], original_world: bool) {
         };
     }
 }
-// ResourceSettings maps can be LinkedHashMaps (including those created by
-// clone and the integer migration) or ordinary HashMaps. Only the latter
-// redistribute entries into buckets on load and after crossing a threshold.
-fn map_mask(size: usize) -> u32 {
-    ((size * 4).div_ceil(3).max(16).next_power_of_two() - 1) as u32
-}
-
 fn put(rows: &mut Vec<Settings>, row: Settings) {
     if let Some(old) = rows
         .iter_mut()
@@ -295,6 +288,9 @@ fn legacy_settings(s: &Stream, h: Handle) -> Result<Vec<Settings>> {
         .collect()
 }
 
+// ResourceSettings maps can be LinkedHashMaps (including those created by
+// clone and the integer migration) or ordinary HashMaps. Only the latter
+// redistribute entries into buckets on load and after crossing a threshold.
 pub(crate) fn saved(s: &Stream, h: Handle) -> Result<Vec<Settings>> {
     let version = s.int(h, "version", 0);
     let map = s.reference(h, "settings");

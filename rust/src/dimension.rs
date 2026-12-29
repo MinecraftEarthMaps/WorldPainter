@@ -386,18 +386,40 @@ impl Dimension {
     }
     /// AbstractWorldExporter.getExportersForRegion includes a ring of
     /// neighbouring tiles even when the export selects individual tiles.
-    pub(crate) fn region_layers(&self, (rx, ry): (i32, i32)) -> std::collections::BTreeSet<Layer> {
-        let mut present: std::collections::BTreeSet<_> =
-            self.minimum_layers.iter().copied().collect();
+    pub(crate) fn region_layers(
+        &self,
+        (rx, ry): (i32, i32),
+    ) -> BTreeMap<Layer, crate::layer_order::LayerOrigin> {
+        use crate::{layer_order::LayerOrigin, object_stream::map_mask};
+        let mut present = BTreeMap::new();
+        for &layer in &self.minimum_layers {
+            present.insert(layer, LayerOrigin::default());
+        }
+        let mut index = 0;
         for x in rx * 4 - 1..=rx * 4 + 4 {
             for y in ry * 4 - 1..=ry * 4 + 4 {
-                if let Some(tile) = self.export_tile(x, y) {
-                    for layer in tile.layers() {
-                        if let Some(members) = self.combined_members.get(&layer) {
-                            present.extend(members.iter().copied());
-                        } else {
-                            present.insert(layer);
+                let Some(tile) = self.export_tile(x, y) else {
+                    continue;
+                };
+                index += 1;
+                let bits = |l: Layer| matches!(l.size, DataSize::Bit | DataSize::BitPerChunk);
+                let mut counts = [0; 2];
+                for layer in tile.layers() {
+                    counts[bits(layer) as usize] += 1;
+                }
+                let masks = counts.map(map_mask);
+                for layer in tile.layers() {
+                    let origin = LayerOrigin {
+                        tile: index,
+                        bits: bits(layer),
+                        mask: masks[bits(layer) as usize],
+                    };
+                    if let Some(members) = self.combined_members.get(&layer) {
+                        for &member in members {
+                            present.entry(member).or_insert(origin);
                         }
+                    } else {
+                        present.entry(layer).or_insert(origin);
                     }
                 }
             }

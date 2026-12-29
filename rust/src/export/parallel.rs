@@ -194,7 +194,7 @@ impl Plan<'_> {
             report.chunks(Pass::Ceiling, &mut count, 1156)?;
         }
         if save_region || ceiling_generated {
-            let mut active = region.active_exporters(dimension, layers);
+            let mut active = region.active_exporters(dimension, factory, layers);
             report.layers(false, &mut active, |layer, stage| {
                 stats.render_layer(layer, stage, dimension, &mut region, palette)?;
                 // Keep all carve fixups ahead of addFeatures fixups.

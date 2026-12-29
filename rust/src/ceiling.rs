@@ -316,7 +316,7 @@ impl Ceiling<'_> {
         report: crate::export::progress::Reporter<'_>,
     ) -> Result<()> {
         let d = self.factory.dimension;
-        let mut active = r.active_exporters(d, &mut self.layers);
+        let mut active = r.active_exporters(d, &self.factory, &mut self.layers);
         if active.is_empty() {
             return Ok(());
         }

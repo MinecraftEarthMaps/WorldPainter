@@ -55,7 +55,9 @@ Scripts can read supplied `-Dorg.pepsoft.worldpainter.*` properties through
 `System.getProperty`. The adapter accepts both `-Xmx384m` and `-Xmx384M`.
 The backend's `-Xmx` value
 limits each decoded TIFF raster. Total native process memory can exceed that
-value when multiple rasters and world tiles are in memory.
+value when multiple rasters and world tiles are in memory. The launcher
+reports raster budget failures as `OutOfMemoryError` and preserves nested
+`Caused by` lines for the backend's retry and diagnostic handling.
 The script receives the original arguments, working directory and environment.
 
 The backend command selects the WPCore 2.26.1-SNAPSHOT defaults bundled with
@@ -64,6 +66,12 @@ The platform list ends at Minecraft 1.20.5 or later. Exports use the matching
 spawn tags and custom build height data pack. Imports use terrain seed 326.
 Deferred object placements wait for all regions in the dimension, then run
 in ascending region Z and X order. The launch mode itself is process-local.
+
+The bundled exporter keeps tapered ground cover at full thickness along
+missing neighboring tiles when paint reaches that edge. Layers with equal
+export indices retain the regional exporter map's traversal order. Custom
+layer IDs come from a shared, unseeded random generator in WPCore, so
+creating a fresh project can change that order even with a fixed terrain seed.
 
 Launchers that support a direct executable override can point straight at
 `target/release/wpscript` without the adapter. The backend's
@@ -151,8 +159,10 @@ The `Schematic` and `Schem` constructors also accept JNBT compounds.
 Its selector captures the object references and frequencies at construction.
 Editing the original list changes the read-only view from `getAllObjects()`,
 clones and saved projects. The running picker keeps its original choices
-until a new tube is built or the saved project is reloaded. Script calls
-and exports share the same cumulative weight lookup. Repeated references
+until a new tube is built or the saved project is reloaded. The bundled
+`Bo2LayerExporter.addFeatures` clones the provider, rebuilding the selector
+from its current members and weights. Incidental placements use the original
+selector. Both use the same cumulative weight lookup. Repeated references
 to one model keep their individual selection entries and share decoded
 blocks during export. A list created with `Arrays.asList(array)` also
 reflects replacements made through the original array.
@@ -242,7 +252,8 @@ tile. For single-level byte masks, Rust scans contiguous raster rows into
 a 2 KiB bitset per active tile and visits only matching cells in that same
 order. For multi-level byte masks with a required terrain or biome, Rust
 builds the bitset from the destination tile and reads the mask only at
-candidate cells. The full filter still decides each write, including checks
+candidate cells. Constant `wp.applyLayer` and `wp.applyTerrain` operations
+can use the same selector. The full filter still decides each write, including checks
 for inferred biomes and slope. Slope filters read a one-block border of neighbouring elevations
 captured before the mapping starts. Colour mappings stay ordered so errors
 leave earlier writes in place.

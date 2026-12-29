@@ -209,7 +209,13 @@ impl Bo2LayerExporter {
         layers.sort_by_key(|&(layer, _)| layer);
         let mut result: Vec<Box<dyn SecondPassLayerExporter>> = Vec::new();
         for (layer, h) in layers {
-            result.push(Box::new(Self::read(world, layer, h, p)?));
+            result.push(Box::new(Self::read_provider(
+                world,
+                layer,
+                h,
+                p,
+                crate::world_io::platform::mcem(),
+            )?));
         }
         Ok(result)
     }
@@ -218,6 +224,17 @@ impl Bo2LayerExporter {
         layer: Layer,
         h: crate::object_stream::Handle,
         p: &mut NamedPalette,
+    ) -> Result<Self> {
+        // IncidentalLayerExporter.apply uses the original picker in both releases.
+        Self::read_provider(world, layer, h, p, false)
+    }
+
+    fn read_provider(
+        world: &World2,
+        layer: Layer,
+        h: crate::object_stream::Handle,
+        p: &mut NamedPalette,
+        clone_provider: bool,
     ) -> Result<Self> {
         let s = &world.stream;
         let platform = s.string_field(s.reference(world.source, "platform"), "id");
@@ -233,8 +250,17 @@ impl Bo2LayerExporter {
         let provider = s.reference(h, "objectProvider");
         let tube =
             s.class_name(provider) == Some("org.pepsoft.worldpainter.layers.bo2.Bo2ObjectTube");
+        // The bundled addFeatures clones the provider. Bo2ObjectTube.clone
+        // rebuilds the picker from today's list and frequencies, even when
+        // the original picker predates edits. Share immutable decoded models
+        // across regions, whose provider RNGs are already independent.
         let handles = if tube {
-            s.list(s.selection_members(provider))?
+            let members = if clone_provider {
+                s.reference(provider, "objects")
+            } else {
+                s.selection_members(provider)
+            };
+            s.list(members)?
         } else {
             vec![provider]
         };
@@ -259,7 +285,8 @@ impl Bo2LayerExporter {
         }
         let picker = if !tube {
             None
-        } else if let Some(selection) = s.tube_selections.get(&provider) {
+        } else if let Some(selection) = s.tube_selections.get(&provider).filter(|_| !clone_provider)
+        {
             let weights = &selection.weights;
             if weights.len() != objects.len() {
                 return Err("object frequency count mismatch".into());

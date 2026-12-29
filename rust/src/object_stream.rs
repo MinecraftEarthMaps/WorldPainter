@@ -14,6 +14,11 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+/// Default Java HashMap and HashSet tables grow at a load factor of 0.75.
+pub(crate) fn map_mask(size: usize) -> u32 {
+    ((size * 4).div_ceil(3).max(16).next_power_of_two() - 1) as u32
+}
+
 /// String.hashCode processes Java UTF-16 code units, including surrogate pairs.
 pub(crate) fn string_hash(text: &str) -> u32 {
     text.encode_utf16()

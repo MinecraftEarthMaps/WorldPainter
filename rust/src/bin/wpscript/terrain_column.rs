@@ -2,6 +2,10 @@
 use rquickjs::{function::Func, BigInt, Function, Object, Result};
 use wp_slope::chunk_factory::{ColumnBlock, TerrainColumn, TerrainLevel};
 
+fn nano_time(ctx: rquickjs::Ctx<'_>) -> Result<BigInt<'_>> {
+    BigInt::from_i64(ctx, wp_slope::random::nano_time() as i64)
+}
+
 pub fn install(globals: &Object<'_>) -> Result<()> {
     globals.set(
         "__caneField",
@@ -12,11 +16,7 @@ pub fn install(globals: &Object<'_>) -> Result<()> {
             }))
         }),
     )?;
-    let clock = std::time::Instant::now();
-    globals.set(
-        "__nanoTime",
-        Func::from(move || clock.elapsed().as_nanos() as i64),
-    )?;
+    globals.set("__nanoTime", Func::from(nano_time))?;
     globals.set("__createTerrain", Func::from(create))?;
     globals.set("__terrainColumn", Func::from(render))
 }

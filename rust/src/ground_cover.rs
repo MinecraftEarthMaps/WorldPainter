@@ -168,12 +168,30 @@ impl GroundCover {
             }
         }
     }
-    fn thickness_at(&self, d: &Dimension, x: i32, y: i32) -> (i32, f32) {
-        let dist = if self.thickness.abs() > 1 && self.edge != Edge::Sheer && self.width > 0 {
-            d.distance_to_edge(self.layer, x, y, self.width as f32 + 1.)
-        } else {
-            f32::INFINITY
-        };
+    fn thickness_at(
+        &self,
+        d: &Dimension,
+        tile: &Tile,
+        [x, y]: [i32; 2],
+        [west, east, north, south]: [bool; 4],
+    ) -> (i32, f32) {
+        let mut dist = f32::INFINITY;
+        if self.thickness.abs() > 1 && self.edge != Edge::Sheer && self.width > 0 {
+            let limit = self.width as f32 + 1.;
+            dist = d.distance_to_edge(self.layer, x, y, limit);
+            // Bundled GroundCoverLayerExporter ignores a distance caused
+            // by missing terrain if the paint reaches that side of the tile.
+            // Both the integral and smooth calculations use this guard.
+            let (u, v) = ((x & 127) as usize, (y & 127) as usize);
+            if dist < limit
+                && ((west && (u as f32) < dist && tile.bit(self.layer, 0, v))
+                    || (east && ((127 - u) as f32) < dist && tile.bit(self.layer, 127, v))
+                    || (north && (v as f32) < dist && tile.bit(self.layer, u, 0))
+                    || (south && ((127 - v) as f32) < dist && tile.bit(self.layer, u, 127)))
+            {
+                dist = f32::INFINITY;
+            }
+        }
         let delta = self.noise.as_ref().map_or(0., |n| n.variation_2d(x, y));
         self.edge
             .thickness(self.thickness, self.width, self.smooth, dist, delta)
@@ -274,6 +292,20 @@ impl FirstPassLayerExporter for GroundCover {
         p: &mut dyn TerrainPalette,
     ) -> Result<()> {
         let min = c.min + i32::from(!d.bottomless);
+        let missing = if crate::world_io::platform::mcem()
+            && self.thickness.abs() > 1
+            && self.edge != Edge::Sheer
+        {
+            let (tx, ty) = (c.x >> 3, c.z >> 3);
+            [
+                !d.present(tx - 1, ty),
+                !d.present(tx + 1, ty),
+                !d.present(tx, ty - 1),
+                !d.present(tx, ty + 1),
+            ]
+        } else {
+            [false; 4]
+        };
         for dx in 0..16 {
             for dy in 0..16 {
                 let (x, y) = (c.x * 16 + dx, c.z * 16 + dy);
@@ -291,7 +323,7 @@ impl FirstPassLayerExporter for GroundCover {
                 if base.empty || base.insubstantial {
                     continue;
                 }
-                let (whole, smooth) = self.thickness_at(d, x, y);
+                let (whole, smooth) = self.thickness_at(d, tile, [x, y], missing);
                 let offset = self.offset(h, whole);
                 if self.thickness < 0 {
                     for dy in 0..whole.min(h - min + 1) {

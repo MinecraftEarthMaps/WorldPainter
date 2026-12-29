@@ -200,8 +200,14 @@ impl Stream {
     }
 }
 // CustomLayer.createId appends the hexadecimal representation of a Java long.
-pub(super) fn custom_layer_id(name: &str) -> String {
-    format!("{name}.{:x}", crate::random::Random::unseeded().next_long())
+pub fn custom_layer_id(name: &str) -> String {
+    use crate::random::Random;
+    use std::sync::{LazyLock, Mutex};
+    // CustomLayer.ID_GENERATOR is shared by layers created through scripts
+    // and by layers created internally by the compositor.
+    static IDS: LazyLock<Mutex<Random>> = LazyLock::new(|| Mutex::new(Random::unseeded()));
+    let id = IDS.lock().unwrap().next_long();
+    format!("{name}.{id:x}")
 }
 
 impl World2 {

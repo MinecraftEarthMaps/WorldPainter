@@ -3,7 +3,8 @@
 globalThis.__platformBindings = function(call,enumType,GameType,Role,AttributeKey,readOnlyList,fixedSet,fixedMap,File) {
     // Parse in declaration order so Generator.ordinal() matches Java.
     const catalog=JSON.parse(call("platformCatalog"));
-    if (__mcemBuild != null) {
+    const bundled=__mcemBuild != null;
+    if (bundled) {
         catalog.build=__mcemBuild;
         const last=catalog.platforms.findIndex(p=>p.symbol==="JAVA_ANVIL_1_20_5");
         catalog.platforms.length=last+1;
@@ -14,6 +15,7 @@ globalThis.__platformBindings = function(call,enumType,GameType,Role,AttributeKe
         delete catalog.minecraft.DATA_VERSION_MC_1_21_11;
         delete catalog.minecraft.DATA_VERSION_MC_26_1;
     }
+    delete globalThis.__mcemBuild;
     function hash(text) {
         let result=0;
         for (let i=0;i<text.length;i++) result=(31*result+text.charCodeAt(i))|0;
@@ -141,5 +143,5 @@ globalThis.__platformBindings = function(call,enumType,GameType,Role,AttributeKe
                 "Platform$Capability":Capability,"plugins.PlatformManager":{getInstance:()=>manager}}))
             types.set("org.pepsoft.worldpainter."+name,type);
     }
-    return {register,minecraft:catalog.minecraft,layers:catalog.layers,defaultLayers:catalog.defaultLayers,platforms,Platform,DefaultPlugin,Capability,Constants,Generator,structures:catalog.structures,reservedBiomeIds:new Set(catalog.reservedBiomeIds)};
+    return {register,bundled,minecraft:catalog.minecraft,layers:catalog.layers,defaultLayers:catalog.defaultLayers,platforms,Platform,DefaultPlugin,Capability,Constants,Generator,structures:catalog.structures,reservedBiomeIds:new Set(catalog.reservedBiomeIds)};
 };

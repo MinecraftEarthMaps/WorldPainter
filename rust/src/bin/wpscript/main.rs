@@ -149,6 +149,41 @@ fn launch(args: &[String]) -> Result<String> {
     ))
 }
 
+// The MC Earth Maps launcher keeps a bounded output tail and separately
+// collects "Caused by" lines. QuickJS's default exception display omits
+// Error.cause, including the original I/O error wrapped by GetHeightMapOp.
+fn diagnostic(error: rquickjs::CaughtError<'_>) -> String {
+    use rquickjs::{CaughtError, Error, Exception, Object};
+    use std::fmt::Write;
+
+    if matches!(error, CaughtError::Error(Error::Allocation)) {
+        return format!("java.lang.OutOfMemoryError: {error}");
+    }
+    let mut text = error.to_string();
+    if let CaughtError::Exception(root) = error {
+        let mut chain = vec![root.into_object()];
+        while chain.len() < 32 {
+            let Ok(cause) = chain.last().unwrap().get::<_, Object>("cause") else {
+                break;
+            };
+            if chain.contains(&cause) {
+                break;
+            }
+            let Some(exception) = Exception::from_object(cause) else {
+                break;
+            };
+            let name = exception
+                .as_object()
+                .get::<_, String>("name")
+                .unwrap_or_else(|_| "Error".into());
+            let message = exception.message().unwrap_or_default();
+            let _ = write!(text, "\nCaused by: {name}: {message}");
+            chain.push(exception.into_object());
+        }
+    }
+    text
+}
+
 fn run(args: Vec<String>, dir: String) -> Result<()> {
     if let Some(count) = launcher::threads() {
         let count = count.parse::<usize>()?;
@@ -194,7 +229,10 @@ fn run(args: Vec<String>, dir: String) -> Result<()> {
         globals.set("__fileSeparator", std::path::MAIN_SEPARATOR_STR)?;
         globals.set("params", ctx.json_parse(serde_json::to_string(&params)?)?)?;
         globals.set("__version", version())?;
-        globals.set("__mcemBuild", platform::mcem().then_some(platform::MCEM_BUILD))?;
+        globals.set(
+            "__mcemBuild",
+            platform::mcem().then_some(platform::MCEM_BUILD),
+        )?;
         globals.set("__print", Func::from(|line: String| println!("{line}")))?;
         // Nashorn's exit is System.exit, even inside a try/catch or load().
         globals.set(
@@ -374,6 +412,9 @@ fn run(args: Vec<String>, dir: String) -> Result<()> {
                 }
                 match host.invoke(&request) {
                     Ok(value) => serde_json::json!({"value":value}),
+                    Err(err) if err.is::<std::collections::TryReserveError>() => {
+                        serde_json::json!({"error":format!("java.lang.OutOfMemoryError: {err}")})
+                    }
                     Err(err) => serde_json::json!({"error":err.to_string()}),
                 }
                 .to_string()
@@ -422,7 +463,7 @@ fn run(args: Vec<String>, dir: String) -> Result<()> {
             finish.call::<_, ()>(())?;
             Ok(())
         };
-        execute().catch(&ctx).map_err(|e| format!("{e}").into())
+        execute().catch(&ctx).map_err(|e| diagnostic(e).into())
     })
 }
 fn main() {

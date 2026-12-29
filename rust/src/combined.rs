@@ -279,7 +279,7 @@ impl World2 {
         let regions: BTreeSet<_> = selection.iter().map(|&(x, y)| (x >> 2, y >> 2)).collect();
         let present: BTreeSet<_> = regions
             .into_iter()
-            .flat_map(|pos| dimension.region_layers(pos))
+            .flat_map(|pos| dimension.region_layers(pos).into_keys())
             .collect();
         let mut members = BTreeMap::new();
         for &(parent, handle) in self.layers.values() {

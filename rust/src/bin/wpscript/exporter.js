@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 globalThis.__exporterBindings=function({call,types,enumType,HashMap,fixedSet,wrapLayer,File,worlds,syncWorld,
-    WorldExportSettings,JavaExportSettings,HistoryEntry,System,Configuration,mcemExports,ScriptException}) {
+    WorldExportSettings,JavaExportSettings,HistoryEntry,System,Configuration,mcemExports,ScriptException,bundled}) {
     const observedExport=globalThis.__observedExport;
     delete globalThis.__observedExport;
     class OperationCancelled extends Error {
@@ -72,6 +72,11 @@ globalThis.__exporterBindings=function({call,types,enumType,HashMap,fixedSet,wra
         }
     }
     class AbstractWorldExporter extends WorldExporter {}
+    // Bundled WPCore consults this flag only for tile eviction. Its
+    // Dimension.removeTileForEviction implementation keeps all tiles.
+    if (bundled) Object.defineProperty(AbstractWorldExporter.prototype,"setSkipUndo",{
+        value(skip) { this.skipUndo=!!skip; }
+    });
     class JavaWorldExporter extends AbstractWorldExporter {
         constructor(world,settings=null) {
             super();
@@ -187,6 +192,7 @@ globalThis.__exporterBindings=function({call,types,enumType,HashMap,fixedSet,wra
         const name=world.getName();
         if (!new File(dir).isDirectory()) throw new ScriptException("Directory "+dir+" does not exist or is not a directory");
         const exporter=new JavaWorldExporter(world);
+        if (bundled) exporter.setSkipUndo(true);
         return run(exporter,dir,name,exporter.selectBackupDir(dir,name),null,false);
     };
 };

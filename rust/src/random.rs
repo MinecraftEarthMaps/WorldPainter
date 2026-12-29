@@ -1,10 +1,41 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+/// System.nanoTime has an arbitrary origin. Choose it only once, so that
+/// different processes do not start from the same seed on a coarse clock.
+pub fn nano_time() -> u64 {
+    use std::{
+        sync::LazyLock,
+        time::{Instant, SystemTime, UNIX_EPOCH},
+    };
+    static CLOCK: LazyLock<(Instant, u64)> = LazyLock::new(|| {
+        (
+            Instant::now(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos() as u64,
+        )
+    });
+    CLOCK.1.wrapping_add(CLOCK.0.elapsed().as_nanos() as u64)
+}
+
 pub struct Random(u64);
 impl Random {
     const MULT: u64 = 0x5deece66d;
     /// Counterpart of Java's no-argument Random constructor for unseeded effects.
     pub fn unseeded() -> Self {
-        Self::new(uuid::Uuid::new_v4().as_u64_pair().0 as i64)
+        use std::sync::atomic::{AtomicU64, Ordering};
+        // Random.seedUniquifier() advances once per constructor, then
+        // Random() XORs that value with a monotonic nanosecond clock.
+        static UNIQUE: AtomicU64 = AtomicU64::new(8682522807148012);
+        const MULTIPLIER: u64 = 1181783497276652981;
+        let mut current = UNIQUE.load(Ordering::SeqCst);
+        loop {
+            let next = current.wrapping_mul(MULTIPLIER);
+            match UNIQUE.compare_exchange(current, next, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => return Self::new((next ^ nano_time()) as i64),
+                Err(observed) => current = observed,
+            }
+        }
     }
     pub fn new(seed: i64) -> Self {
         Self(seed as u64 ^ Self::MULT)

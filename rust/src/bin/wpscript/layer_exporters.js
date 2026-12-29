@@ -750,6 +750,9 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
             const profile=coverProfile(shape,thickness,width,smooth), named=platform.capabilities.contains(Capability.NAME_BASED);
             const anchor=mix.getMode().name()==="LAYERED" ? layer.getLayerAnchor().name() : "BEDROCK";
             const ox=chunk.getxPos()<<4, oy=chunk.getzPos()<<4;
+            const guard=platformBindings.bundled && tapered, tx=ox>>7, ty=oy>>7;
+            const west=guard && d.getTile(tx-1,ty)==null, east=guard && d.getTile(tx+1,ty)==null;
+            const north=guard && d.getTile(tx,ty-1)==null, south=guard && d.getTile(tx,ty+1)==null;
             for (let i=0;i<16;i++) for (let j=0;j<16;j++) {
                 const x=ox+i,y=oy+j,u=x&127,v=y&127;
                 if (!tile.getBitLayerValue(layer,u,v)) continue;
@@ -757,7 +760,12 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
                 if (h<limits.min || h>=limits.max) continue;
                 const base=chunk.getMaterial(i,h,j);
                 if (base.empty || base.insubstantial) continue;
-                const dist=tapered ? d.getDistanceToEdge(layer,x,y,width+1) : Infinity;
+                let dist=tapered ? d.getDistanceToEdge(layer,x,y,width+1) : Infinity;
+                if (dist<width+1 && (
+                    west && u<dist && tile.getBitLayerValue(layer,0,v) ||
+                    east && 127-u<dist && tile.getBitLayerValue(layer,127,v) ||
+                    north && v<dist && tile.getBitLayerValue(layer,u,0) ||
+                    south && 127-v<dist && tile.getBitLayerValue(layer,u,127))) dist=Infinity;
                 const delta=this.noise ? this.noise.getHeight(x,y)-this.noiseOffset : 0;
                 const [whole,partial]=profile(dist,delta);
                 let offset=0, eighths=whole*8;
@@ -1131,6 +1139,7 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
         let prepared=preparedObjects.get(exporter);
         if (!prepared) preparedObjects.set(exporter,prepared=new WeakSet());
         let provider=point ? null : layer.getObjectProvider(), object, terrain;
+        if (!point && platformBindings.bundled) provider=provider.clone();
         let seed=BigInt(d.getSeed());
         if (point) seed+=BigInt(point.x)+BigInt(point.y)*4099n+BigInt(point.z)*65537n+BigInt(layer.hashCode());
         const attr=key=>object.getAttribute(key);

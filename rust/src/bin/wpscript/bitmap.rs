@@ -66,13 +66,19 @@ fn budget_tiff<R: std::io::Read + std::io::Seek>(
         return Ok(image);
     };
     let pixels = u64::from(w) * u64::from(h);
-    if bands == 0 || pixels > i32::MAX as u64 / u64::from(bands) {
-        return Err("TIFF exceeds Java raster sample capacity".into());
+    if bands == 0 {
+        return Err("TIFF has no sample bands".into());
+    }
+    if pixels > i32::MAX as u64 / u64::from(bands) {
+        return Err("java.lang.OutOfMemoryError: TIFF exceeds Java raster sample capacity".into());
     }
     // Packed sample masks expand to one byte per sample after decoding.
     let bytes = image.image_buffer_layout()?.complete_len;
     if bytes > budget || pixels * u64::from(bands) > budget as u64 {
-        return Err(format!("TIFF {w}x{h} exceeds the {budget}-byte raster budget").into());
+        return Err(format!(
+            "java.lang.OutOfMemoryError: TIFF {w}x{h} exceeds the {budget}-byte raster budget"
+        )
+        .into());
     }
     let mut limits = tiff::decoder::Limits::default();
     if bytes > limits.decoding_buffer_size {
