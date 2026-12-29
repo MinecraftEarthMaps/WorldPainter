@@ -110,20 +110,6 @@ pub(super) fn height(name: &str, growth: i32) -> i32 {
     }
 }
 
-fn defaults_to_dry(name: &str) -> bool {
-    name.ends_with("_coral")
-        || name.ends_with("_coral_fan")
-        || matches!(
-            name,
-            "sea_pickle"
-                | "glow_lichen"
-                | "big_dripleaf"
-                | "small_dripleaf"
-                | "mangrove_propagule"
-                | "hanging_roots"
-        )
-}
-
 // Plants.RANDOM is shared across providers and independent of the tile seed.
 fn variant_random(bound: i32) -> i32 {
     use std::sync::{LazyLock, Mutex};
@@ -200,8 +186,8 @@ impl Variant {
                 "south=false,up=false,waterlogged=false,west=false]"
             )
             .into(),
-            "big_dripleaf" if !top => format!("big_dripleaf_stem[facing={face},waterlogged=false]"),
-            "big_dripleaf" => format!("big_dripleaf[facing={face},waterlogged=false]"),
+            "big_dripleaf" if !top => format!("big_dripleaf_stem[facing={face}]"),
+            "big_dripleaf" => format!("big_dripleaf[facing={face}]"),
             "vine" => format!(
                 "vine[down={},east={},north={},south={},up=false,west={}]",
                 z == 0 && !top,
@@ -224,8 +210,7 @@ impl Variant {
             }
             "leaf_litter" => format!("leaf_litter[facing={face},segment_amount={growth}]"),
             "pale_hanging_moss" => format!("pale_hanging_moss[tip={top}]"),
-            n if n.ends_with("_sapling") => format!("{n}[stage=0]"),
-            n if defaults_to_dry(n) => format!("{n}[waterlogged=false]"),
+            n if n != "cherry_sapling" && n.ends_with("_sapling") => format!("{n}[stage=0]"),
             _ => name.into(),
         }
     }
