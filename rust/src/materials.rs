@@ -1,0 +1,434 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Named block states and seeded Terrain.java material selection.
+use crate::{
+    anvil::Result,
+    chunk_factory::{MaterialId, Materials, Sample, TerrainPalette},
+    perlin::PerlinNoise,
+    random::Random,
+    terrain::Terrain,
+};
+use std::collections::HashMap;
+
+pub struct NamedPalette {
+    seed: i64,
+    states: Vec<String>,
+    ids: HashMap<String, MaterialId>,
+    basic: Materials,
+    noise: HashMap<i64, PerlinNoise>,
+    stone_rng: Random,
+    mesa: [&'static str; 64],
+    custom: HashMap<Terrain, Vec<MaterialId>>,
+}
+
+const MESA: [&str; 8] = [
+    "red_sand",
+    "terracotta",
+    "white_terracotta",
+    "light_gray_terracotta",
+    "yellow_terracotta",
+    "orange_terracotta",
+    "red_terracotta",
+    "brown_terracotta",
+];
+const FLOWERS: [&str; 16] = [
+    "dandelion",
+    "poppy",
+    "blue_orchid",
+    "allium",
+    "azure_bluet",
+    "red_tulip",
+    "orange_tulip",
+    "white_tulip",
+    "pink_tulip",
+    "oxeye_daisy",
+    "sunflower",
+    "lilac",
+    "rose_bush",
+    "peony",
+    "dandelion",
+    "poppy",
+];
+
+impl NamedPalette {
+    pub fn new(seed: i64) -> Self {
+        let mut rng = Random::new(seed);
+        let mut mesa = ["terracotta"; 64];
+        for _ in 0..32 {
+            let i = rng.bounded(63) as usize;
+            mesa[i..=i + 1].fill(MESA[rng.bounded(8) as usize]);
+        }
+        let states: Vec<_> = [
+            "air",
+            "bedrock",
+            "water[level=0]",
+            "lava[level=0]",
+            "sugar_cane[age=0]",
+        ]
+        .map(str::to_owned)
+        .into();
+        let ids = states
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.clone(), i as u16))
+            .collect();
+        Self {
+            seed,
+            states,
+            ids,
+            basic: Materials {
+                air: 0,
+                bedrock: 1,
+                water: 2,
+                lava: 3,
+                sugar_cane: 4,
+            },
+            noise: HashMap::new(),
+            stone_rng: Random::new(seed),
+            mesa,
+            custom: HashMap::new(),
+        }
+    }
+    pub fn intern(&mut self, state: &str) -> Result<MaterialId> {
+        let state = state.strip_prefix("minecraft:").unwrap_or(state);
+        if let Some(id) = self.ids.get(state) {
+            return Ok(*id);
+        }
+        let id = self.states.len().try_into()?;
+        self.states.push(state.to_owned());
+        self.ids.insert(state.to_owned(), id);
+        Ok(id)
+    }
+    pub fn state(&self, id: MaterialId) -> &str {
+        &self.states[id as usize]
+    }
+    pub fn name(&self, id: MaterialId) -> &str {
+        self.state(id).split('[').next().unwrap()
+    }
+    pub fn register_pattern(&mut self, terrain: Terrain, pattern: Vec<MaterialId>) -> Result<()> {
+        if pattern.is_empty() || pattern.iter().any(|&id| id as usize >= self.states.len()) {
+            return Err("Invalid custom terrain pattern".into());
+        }
+        self.custom.insert(terrain, pattern);
+        Ok(())
+    }
+    fn field(&mut self, offset: i64) -> &PerlinNoise {
+        self.noise
+            .entry(offset)
+            .or_insert_with(|| PerlinNoise::new(self.seed.wrapping_add(offset)))
+    }
+    fn stone(&mut self, x: i32, y: i32, z: i32) -> &'static str {
+        let upper = z >= 0 || (z >= -4 && z >= -self.stone_rng.bounded(5));
+        let variety = [145827825, 59606124, 87772192]
+            .iter()
+            .position(|&offset| self.field(offset).sample(x, y, z) > 0.22964191)
+            .unwrap_or(3);
+        if upper {
+            ["granite", "diorite", "andesite", "stone"][variety]
+        } else {
+            [
+                "tuff",
+                "deepslate[axis=x]",
+                "deepslate[axis=z]",
+                "deepslate[axis=y]",
+            ][variety]
+        }
+    }
+    fn mesa(&mut self, p: Sample) -> &'static str {
+        let n = self.field(110335839);
+        let field = |scale: f32| n.at_2d(p.x as f32 / scale, p.y as f32 / scale);
+        let offset =
+            field(524.309) * 4. + field(131.101) + field(65.537) + field(16.411) / 4. + 3.125;
+        self.mesa[((p.z + offset * 8.) as i32).rem_euclid(64) as usize]
+    }
+    fn beaches(&mut self, x: i32, y: i32, z: i32) -> &'static str {
+        if self.field(161603308).sample(x, y, z) >= 0.23568356 {
+            return "clay";
+        }
+        let sand = self.field(26796036);
+        let n = sand.scaled(x, y, z, 131.101, 16.411) + sand.sample(x, y, z) * 0.5;
+        if n >= 0.036789298 * 1.5 {
+            "sand"
+        } else if -n >= 0.12137771 * 1.5 {
+            "gravel"
+        } else {
+            "grass_block[snowy=false]"
+        }
+    }
+    fn resources(&mut self, x: i32, y: i32, z: i32) -> &'static str {
+        // Terrain.RESOURCES predates the independently paintable Resources layer.
+        for (name, offset, max, threshold) in [
+            ("coal_ore", 81779663, i32::MAX, 0.2963676),
+            ("dirt", 193567846, i32::MAX, 0.2963676),
+            ("gravel", 19951397, i32::MAX, 0.2963676),
+            ("redstone_ore[lit=false]", 48636151, 16, 0.30928707),
+            ("iron_ore", 171021655, 48, 0.31477928),
+            ("water[level=0]", 42845153, i32::MAX, 0.3581543),
+            (
+                "lava[level=0]",
+                62452072,
+                80,
+                0.3581543 + z.wrapping_mul(z) as f32 / 65536.,
+            ),
+            ("gold_ore", 148503743, 32, 0.3581543),
+            ("lapis_ore", 174377337, 32, 0.3581543),
+            ("diamond_ore", 14554756, 16, 0.3581543),
+        ] {
+            if z > max {
+                continue;
+            }
+            let scale = if matches!(name, "dirt" | "gravel") {
+                16.411
+            } else {
+                4.099
+            };
+            if self.field(offset).scaled(x, y, z, scale, scale) >= threshold {
+                return name;
+            }
+        }
+        "stone"
+    }
+    fn plant(&mut self, name: &str) -> Result<Vec<Option<MaterialId>>> {
+        if matches!(
+            name,
+            "tall_grass"
+                | "large_fern"
+                | "tall_seagrass"
+                | "sunflower"
+                | "lilac"
+                | "rose_bush"
+                | "peony"
+        ) {
+            Ok(vec![
+                Some(self.intern(&format!("{name}[half=lower]"))?),
+                Some(self.intern(&format!("{name}[half=upper]"))?),
+            ])
+        } else {
+            Ok(vec![Some(self.intern(name)?)])
+        }
+    }
+}
+
+impl TerrainPalette for NamedPalette {
+    fn materials(&self) -> Materials {
+        self.basic
+    }
+    fn pattern_height(&self, t: Terrain) -> Option<i32> {
+        self.custom.get(&t).map(|p| p.len() as i32)
+    }
+    fn material(&mut self, p: Sample) -> Result<MaterialId> {
+        let (x, y, z) = (p.x, p.y, (p.z + 0.5).floor() as i32);
+        if let Some(pattern) = self.custom.get(&p.terrain) {
+            return Ok(pattern[z.rem_euclid(pattern.len() as i32) as usize]);
+        }
+        if z > p.surface {
+            return Ok(self.basic.air);
+        }
+        let state = match p.terrain {
+            Terrain::ROCK | Terrain::SNOW => {
+                if self.field(188434540).scaled(x, y, z, 4.099, 4.099) > 0. {
+                    "stone"
+                } else {
+                    "cobblestone"
+                }
+            }
+            Terrain::STONE_MIX => self.stone(x, y, z),
+            Terrain::BEACHES | Terrain::BARE_BEACHES => self.beaches(x, y, z),
+            Terrain::MESA => self.mesa(p),
+            Terrain::RESOURCES => self.resources(x, y, z),
+            Terrain::NETHERLIKE => {
+                if self.field(57861047).sample(x, y, z) > 0.4 {
+                    "glowstone"
+                } else if self.field(81867522).sample(x, y, z) > 0.4 {
+                    "soul_sand"
+                } else if self.field(189831882).sample(x, y, z) > 0.4 {
+                    "lava[level=0]"
+                } else {
+                    "netherrack"
+                }
+            }
+            Terrain::GRASS_PATH if z < p.surface => "grass_block[snowy=false]",
+            Terrain::MYCELIUM | Terrain::PODZOL if z < p.surface => "dirt",
+            Terrain::WARPED_NYLIUM | Terrain::CRIMSON_NYLIUM if z < p.surface => "netherrack",
+            Terrain::GRASS => "grass_block[snowy=false]",
+            Terrain::DIRT => "dirt",
+            Terrain::SAND => "sand",
+            Terrain::SANDSTONE => "sandstone",
+            Terrain::STONE => "stone",
+            Terrain::WATER => "water[level=0]",
+            Terrain::LAVA => "lava[level=0]",
+            Terrain::DEEP_SNOW => "snow_block",
+            Terrain::GRAVEL => "gravel",
+            Terrain::CLAY => "clay",
+            Terrain::COBBLESTONE => "cobblestone",
+            Terrain::MOSSY_COBBLESTONE => "mossy_cobblestone",
+            Terrain::NETHERRACK => "netherrack",
+            Terrain::SOUL_SAND => "soul_sand",
+            Terrain::OBSIDIAN => "obsidian",
+            Terrain::BEDROCK => "bedrock",
+            Terrain::DESERT => "sand",
+            Terrain::MYCELIUM => "mycelium[snowy=false]",
+            Terrain::END_STONE => "end_stone",
+            Terrain::BARE_GRASS => "grass_block[snowy=false]",
+            Terrain::PERMADIRT => "coarse_dirt",
+            Terrain::PODZOL => "podzol[snowy=false]",
+            Terrain::RED_SAND => "red_sand",
+            Terrain::HARDENED_CLAY => "terracotta",
+            Terrain::WHITE_STAINED_CLAY => "white_terracotta",
+            Terrain::ORANGE_STAINED_CLAY => "orange_terracotta",
+            Terrain::MAGENTA_STAINED_CLAY => "magenta_terracotta",
+            Terrain::LIGHT_BLUE_STAINED_CLAY => "light_blue_terracotta",
+            Terrain::YELLOW_STAINED_CLAY => "yellow_terracotta",
+            Terrain::LIME_STAINED_CLAY => "lime_terracotta",
+            Terrain::PINK_STAINED_CLAY => "pink_terracotta",
+            Terrain::GREY_STAINED_CLAY => "gray_terracotta",
+            Terrain::LIGHT_GREY_STAINED_CLAY => "light_gray_terracotta",
+            Terrain::CYAN_STAINED_CLAY => "cyan_terracotta",
+            Terrain::PURPLE_STAINED_CLAY => "purple_terracotta",
+            Terrain::BLUE_STAINED_CLAY => "blue_terracotta",
+            Terrain::BROWN_STAINED_CLAY => "brown_terracotta",
+            Terrain::GREEN_STAINED_CLAY => "green_terracotta",
+            Terrain::RED_STAINED_CLAY => "red_terracotta",
+            Terrain::BLACK_STAINED_CLAY => "black_terracotta",
+            Terrain::RED_DESERT => "red_sand",
+            Terrain::RED_SANDSTONE => "red_sandstone",
+            Terrain::GRANITE => "granite",
+            Terrain::DIORITE => "diorite",
+            Terrain::ANDESITE => "andesite",
+            Terrain::GRASS_PATH => "dirt_path",
+            Terrain::MAGMA => "magma_block",
+            Terrain::DEEPSLATE => "deepslate[axis=y]",
+            Terrain::TUFF => "tuff",
+            Terrain::BASALT => "basalt[axis=y]",
+            Terrain::BLACKSTONE => "blackstone",
+            Terrain::SOUL_SOIL => "soul_soil",
+            Terrain::WARPED_NYLIUM => "warped_nylium",
+            Terrain::CRIMSON_NYLIUM => "crimson_nylium",
+            Terrain::CALCITE => "calcite",
+            Terrain::MUD => "mud",
+            Terrain::MOSS => "moss_block",
+            Terrain::PALE_MOSS => "pale_moss_block",
+            other => return Err(format!("Unconfigured terrain ordinal {}", other.0).into()),
+        };
+        self.intern(state)
+    }
+    fn solid(&self, id: MaterialId) -> bool {
+        !matches!(
+            self.name(id),
+            "air"
+                | "water"
+                | "lava"
+                | "fire"
+                | "snow"
+                | "sugar_cane"
+                | "grass"
+                | "tall_grass"
+                | "fern"
+                | "large_fern"
+                | "kelp"
+                | "kelp_plant"
+                | "seagrass"
+                | "tall_seagrass"
+                | "dead_bush"
+        ) && !FLOWERS.contains(&self.name(id))
+    }
+    fn supports_cane(&self, id: MaterialId) -> bool {
+        matches!(
+            self.name(id),
+            "grass_block" | "dirt" | "sand" | "red_sand" | "sugar_cane"
+        )
+    }
+    fn submerged(&mut self, id: MaterialId) -> Option<MaterialId> {
+        let s = self.state(id);
+        if matches!(
+            self.name(id),
+            "water" | "seagrass" | "tall_seagrass" | "kelp" | "kelp_plant"
+        ) || s.contains("waterlogged=true")
+        {
+            Some(id)
+        } else if s.contains("waterlogged=false") {
+            let wet = s.replace("waterlogged=false", "waterlogged=true");
+            self.intern(&wet).ok()
+        } else {
+            None
+        }
+    }
+    fn surface_object(&mut self, p: Sample, depth: i32) -> Result<Vec<Option<MaterialId>>> {
+        let (x, y) = (p.x, p.y);
+        let mut rng = Random::new(self.seed.wrapping_add(x as i64 * 65537 + y as i64 * 4099));
+        match p.terrain {
+            Terrain::DESERT | Terrain::RED_DESERT if depth == 0 => {
+                let r = rng.bounded(if p.terrain == Terrain::DESERT {
+                    1000
+                } else {
+                    2000
+                });
+                if r < 3 {
+                    return Ok(vec![Some(self.intern("cactus[age=0]")?); r as usize + 1]);
+                }
+                if r < 6 {
+                    return self.plant("dead_bush");
+                }
+            }
+            Terrain::MESA if depth == 0 && rng.bounded(500) < 3 => return self.plant("dead_bush"),
+            Terrain::NETHERLIKE if depth == 0 && rng.bounded(150) == 0 => {
+                return self.plant("fire[age=0]")
+            }
+            Terrain::SNOW if depth == 0 => return self.plant("snow[layers=1]"),
+            Terrain::GRASS | Terrain::BEACHES => {
+                if p.terrain == Terrain::BEACHES && depth == 0 {
+                    return Ok(vec![]);
+                }
+                if p.terrain == Terrain::GRASS && rng.bounded(10) == 0 && depth == 0 {
+                    if self.field(145351781).sample(x, y, 1) > 0.2927792
+                        || self.field(28286488).sample(x, y, 1) > 0.2927792
+                    {
+                        let mut flower = 0;
+                        for j in 0..4 {
+                            flower = flower * 2
+                                + usize::from(self.field(65226710 + j).sample(x, y, 0) > 0.);
+                        }
+                        return self.plant(FLOWERS[flower]);
+                    }
+                    return Ok(vec![]);
+                }
+                let amount = self.field(169191195).sample(x, y, 1)
+                    + (rng.next(24) as f32 / 16777216. * 0.3 - 0.15);
+                if amount <= 0.17834687 {
+                    return Ok(vec![]);
+                }
+                let tall = self.field(31695680).sample(x, y, 1) > 0.;
+                if depth > 0 {
+                    if tall && amount > 0.22391343 {
+                        let h = rng.bounded(depth.min(26)) as usize;
+                        let mut object = vec![Some(self.intern("kelp_plant")?); h];
+                        object.push(Some(self.intern("kelp[age=25]")?));
+                        return Ok(object);
+                    }
+                    let pair = if tall {
+                        rng.bounded(4) != 0
+                    } else {
+                        amount > 0.2927792
+                    };
+                    return self.plant(if pair && depth >= 2 {
+                        "tall_seagrass"
+                    } else {
+                        "seagrass"
+                    });
+                }
+                let fern = if tall {
+                    rng.bounded(4) == 0
+                } else {
+                    amount > 0.2927792
+                };
+                return self.plant(match (tall && amount > 0.22391343, fern) {
+                    (true, true) => "large_fern",
+                    (true, false) => "tall_grass",
+                    (false, true) => "fern",
+                    _ => "grass",
+                });
+            }
+            _ => (),
+        }
+        Ok(vec![])
+    }
+}

@@ -63,3 +63,21 @@ impl PerlinNoise {
         (f64::from(mix(fade(x), plane(0), plane(1))) * 0.4824607142760952) as f32
     }
 }
+
+impl PerlinNoise {
+    /// FastPerlin.sampleResult(double, double) uses a third permutation lookup
+    /// and the XY projection of the same 16 gradients as its 3D overload.
+    pub fn at_2d(&self, x: f32, y: f32) -> f32 {
+        let (i, j) = (x.floor() as i32, y.floor() as i32);
+        let (x, y) = (x - x.floor(), y - y.floor());
+        let perm = |n: i32| self.0[(n & 255) as usize] as i32;
+        let column = |dx| {
+            let row = |dy| {
+                let hash = perm(perm(perm(i + dx) + j + dy));
+                grad(hash as u8, x - dx as f32, y - dy as f32, 0.)
+            };
+            mix(fade(y), row(0), row(1))
+        };
+        mix(fade(x), column(0), column(1)) * 0.5
+    }
+}

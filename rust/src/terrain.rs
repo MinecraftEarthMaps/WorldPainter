@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Terrain.java declaration order. Tile storage uses enum ordinals, not the
 //! palette order exposed by the scripting API.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Terrain(pub u8);
 impl Terrain {
     pub const GRASS: Self = Self(0);
