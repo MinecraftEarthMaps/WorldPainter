@@ -22,6 +22,8 @@ pub struct Mapping {
     pub world: usize,
     pub image: Option<usize>,
     pub layer: Option<usize>,
+    #[serde(rename = "layerName")]
+    layer_name: Option<String>,
     pub filters: Vec<super::filters::Spec>,
     pub dimension: i32,
     mode: String,
@@ -132,16 +134,34 @@ impl Mapping {
         if !terrain && layer.is_none() {
             return Err("layer not specified".into());
         }
-        let mut table = vec![-1; 65536];
+        // Missing lookups are unmapped (-1). Most masks only address the
+        // first 256 values, and constant or colour mappings need no table.
+        let length = self
+            .ranges
+            .iter()
+            .map(|r| r[1].min(65535))
+            .max()
+            .unwrap_or(-1)
+            .max(-1)
+            + 1;
+        let mut table = vec![-1; length as usize];
         for &[lo, hi, start, end] in &self.ranges {
-            if !(0..=65535).contains(&lo) || !(0..=65535).contains(&hi) {
+            if !(0..=65535).contains(&lo) {
                 return Err("invalid input range".into());
             }
             if lo == hi && start != end {
                 return Err("Cannot map a single value to a range".into());
             }
+            let last = hi.min(65535);
+            if lo > last {
+                continue;
+            }
+            if start == end {
+                table[lo as usize..=last as usize].fill(start);
+                continue;
+            }
             let factor = end.wrapping_sub(start) as f32 / (hi - lo) as f32;
-            for n in lo..=hi {
+            for n in lo..=last {
                 table[n as usize] =
                     start.wrapping_add((f64::from((n - lo) as f32 * factor) + 0.5).floor() as i32);
             }
@@ -170,7 +190,19 @@ impl Mapping {
             }
             for &v in table.iter().filter(|&&v| v != -1).chain(colours.values()) {
                 if !valid(v) {
-                    return Err(format!("invalid destination value {v}").into());
+                    if terrain {
+                        return Err(format!("Invalid terrain index {v} specified").into());
+                    }
+                    let bits = match limit {
+                        1 => 1,
+                        15 => 4,
+                        _ => 8,
+                    };
+                    let name = self.layer_name.as_deref().unwrap_or("null");
+                    return Err(format!(
+                        "Invalid destination level {v} specified for {bits}-bit layer {name}"
+                    )
+                    .into());
                 }
             }
         } else if terrain && (grey || !colours.is_empty()) {
@@ -178,7 +210,7 @@ impl Mapping {
         } else if terrain && !valid(constant) {
             return Err("invalid constant value".into());
         }
-        if self.scale <= 0 {
+        if image.is_some() && self.scale <= 0 {
             return Err("invalid scale".into());
         }
         let image = image.map(|base| {
@@ -275,6 +307,17 @@ impl Plan {
             return Ok(None);
         };
         let strength = filter.strength(Some(FilterSource::Dimension(d)), x, y, 1.0);
+        self.filtered_write(d, x, y, value, strength)
+    }
+
+    pub(super) fn filtered_write(
+        &self,
+        d: &mut Dimension,
+        x: i32,
+        y: i32,
+        value: i32,
+        strength: f32,
+    ) -> Result<Option<bool>> {
         let Some(out) = ScriptFilter::scale_value(strength, value, self.grey, self.layer) else {
             return Ok(None);
         };
@@ -404,28 +447,44 @@ pub struct Observed {
     y: i64,
 }
 impl Observed {
-    // Never hold a world borrow while JS runs. The callback may change
-    // layer data, remove a tile or start another mapping on the same world.
+    // MappingOp calls the filter after accepting an input sample, even in
+    // gaps between tiles. A script can create the missing tile in that call.
+    // Only native filters without side effects may skip those gaps.
+    fn next_sample(&mut self, skip_missing: Option<&Dimension>) -> Result<Option<(i32, i32, i32)>> {
+        let [_, top, right, bottom] = self.bounds;
+        while self.x < right && top < bottom {
+            while self.y < bottom {
+                let (x, y) = (self.x as i32, self.y as i32);
+                if skip_missing.is_some_and(|d| d.tile(x >> 7, y >> 7).is_none()) {
+                    self.y = (self.y | 127) + 1;
+                    continue;
+                }
+                self.y += 1;
+                if let Some(value) = self.plan.sample(x, y)? {
+                    return Ok(Some((x, y, value)));
+                }
+            }
+            self.x += 1;
+            self.y = top;
+        }
+        Ok(None)
+    }
+
+    pub(super) fn next_callback(&mut self) -> Result<Option<(i32, i32, i32)>> {
+        self.next_sample(None)
+    }
+
+    // Release the dimension before the tile listener runs.
     pub fn resume(
         &mut self,
         d: &mut Dimension,
         filter: &super::filters::Chain,
     ) -> Result<Option<(i32, i32, bool)>> {
-        let [_, top, right, bottom] = self.bounds;
-        while self.x < right && top < bottom {
-            while self.y < bottom {
-                let (x, y) = (self.x as i32, self.y as i32);
-                if d.tile(x >> 7, y >> 7).is_none() {
-                    self.y = (self.y | 127) + 1;
-                    continue;
-                }
-                self.y += 1;
-                if let Some(changed) = self.plan.ordered_write(d, filter, x, y)? {
-                    return Ok(Some((x >> 7, y >> 7, changed)));
-                }
+        while let Some((x, y, value)) = self.next_sample(Some(d))? {
+            let strength = filter.strength(Some(FilterSource::Dimension(d)), x, y, 1.0);
+            if let Some(changed) = self.plan.filtered_write(d, x, y, value, strength)? {
+                return Ok(Some((x >> 7, y >> 7, changed)));
             }
-            self.x += 1;
-            self.y = top;
         }
         Ok(None)
     }

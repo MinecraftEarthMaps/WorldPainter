@@ -56,6 +56,12 @@ The Java utilities in `tools/WorldSchemas.java`, `tools/ScriptCatalog.java` and
 `tools/PreviewCatalog.java` refresh embedded serialization descriptors, script
 constants and preview palettes during maintenance.
 
+The injected `wp` is a command-line `ScriptingContext`. Scripts can create
+additional contexts through `Java.type`. Each context checks for a missing
+`go()` independently. Public operation constructors such as `MappingOp`
+also accept an explicit context. Source file checks run before decoding,
+and script exceptions expose `getMessage()` and `getCause()`.
+
 The static loaders on `Bo2Object`, `Bo3Object`, `Schematic`, `Schem` and
 `Structure` select their own decoder. `CustomObjectManager` selects by file
 extension. For streams, use `load(name, stream)` on `Bo2Object`, `Schematic`
@@ -111,12 +117,18 @@ direct cell edits, layer clears, tile additions and removals, and transforms.
 Nested tile inhibition delays notifications until the outermost release.
 Mapping operations with active tile listeners run in WorldPainter's X-major
 order so a callback can affect later cells. Deferred notifications are grouped
-by tile. For greyscale and constant mappings without live listeners, Rust
-can process tiles in parallel even when filters read the destination. Each
-worker reads current layer and terrain values in X-major order within its
+by tile. With native filters and no live listeners, Rust can process
+greyscale and constant mappings in parallel even when filters read the
+destination. Each worker reads current layer and terrain values in X-major order within its
 tile. Slope filters also read a one-block border of neighbouring elevations
 captured before the mapping starts. Colour mappings stay ordered so errors
 leave earlier writes in place.
+
+`withFilter()` also accepts script functions and objects implementing
+`modifyStrength(x, y, strength)`. A chain containing a script callback runs
+in X-major order. Rust samples each mapped input before calling the filter,
+including coordinates in gaps between tiles. It looks up the destination
+again after the callback, so nested edits are visible to the current write.
 
 `wp.installCustomTerrain()` uses the world's mixed material slots. A positive
 `inSlot(n)` selects slot `n - 1`. Omitting it selects the first free slot.

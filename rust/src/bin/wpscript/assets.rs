@@ -226,11 +226,12 @@ impl LayerAsset {
                                 .any(|p| p.dimension.tiles().any(|t| t.layers().any(|x| x == *l)))
                         })
                     })
-                    .ok_or_else(|| format!("World contains no layer named {name}"))?;
+                    .ok_or_else(|| format!("World contains no layer named \"{name}\""))?;
                 (Source::Project(id, layer), layer)
             } else {
-                let layer = mapping::builtin(name)
-                    .ok_or_else(|| format!("No default layer named {name}"))?;
+                let layer = mapping::builtin(name).ok_or_else(|| {
+                    format!("No default layer named \"{name}\" exists and no world specified")
+                })?;
                 (Source::Builtin(layer), layer)
             };
             (source, json!({"name":name,"size":mapping::size(l)}))

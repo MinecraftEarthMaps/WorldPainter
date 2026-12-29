@@ -4,6 +4,8 @@ globalThis.argc = argv.length;
 globalThis.arguments = argv.slice(1);
 globalThis.print = (...args) => __print(args.map(String).join(" "));
 (() => {
+    const runFilterMapping=__runFilterMapping;
+    delete globalThis.__runFilterMapping;
     const terminate=__exit;
     delete globalThis.__exit;
     function exit(status) { terminate(status|0); }
@@ -13,7 +15,11 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     const {AttributeKey}=attributes;
     const call = (...args) => {
         const response = JSON.parse(__invoke(JSON.stringify(args)));
-        if ("error" in response) throw new Error(response.error);
+        if ("error" in response) {
+            if (["mapping","getWorld","getLayer","getTerrain","biomeId","createWorld","exportWorld","saveWorld","heightMap"].includes(args[0]))
+                throw new ScriptException(response.error);
+            throw new Error(response.error);
+        }
         return response.value;
     };
     // Nashorn for each enumerates values, including inherited enumerable
@@ -33,16 +39,24 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         b.file = path;
         return b;
     }
-    let pending = null;
-    function checkGoCalled(name) {
-        if (pending !== null) throw new Error("You forgot to invoke go() on the " + pending + "() operation");
-        pending = name;
-    }
     function operation(name, setters, run) {
-        checkGoCalled(name);
         const options = {};
-        const builder = {go() { pending = null; return run(options); }};
-        for (const method of setters) builder[method] = function(value) { options[method] = value; return this; };
+        const builder = {go() {
+            if (name==="getWorld" || name==="getTerrain" || name==="getHeightMap" ||
+                (name==="getLayer" && options.fromFile!=null)) {
+                const problem=call("sourceFileProblem",options.fromFile);
+                if (problem) throw new ScriptException(problem);
+            }
+            return run(options);
+        }};
+        for (const method of setters) builder[method] = function(value) {
+            if (name==="getHeightMap" && method==="fromFile" && value==null)
+                throw new ScriptException("fileName may not be null");
+            if (value!=null && ["withId","withName","fromFile","toFile","toDirectory"].includes(method))
+                value=String(value);
+            options[method]=value;
+            return builder;
+        };
         return builder;
     }
     class MissingCustomTerrainException extends Error {
@@ -996,14 +1010,30 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             },
             count:callbacks.count
         });
-        dimensionMappings.set(api,(req,layer)=>{
+        dimensionMappings.set(api,(req,layer,callback)=>{
+            const kind=layer ? "layerDataChanged" : "terrainChanged";
+            function notify(x,y,changed) {
+                const target=dirtyTiles ? inhibit(tile(x,y)) : tiles.get(x+","+y);
+                if (!changed) return;
+                if (target) events.notify(target,kind,layer);
+                else api.changed();
+            }
+            if (callback) {
+                const mask=layer ? (layer.size==="BIT" || layer.size==="BIT_PER_CHUNK" ? 8 : 16) : 2;
+                const handle=call("mapping",req,"live");
+                runFilterMapping(handle,(x,y)=>{
+                    const strength=Math.fround(callback.modifyStrength(x,y,1));
+                    if (strength!==0) undo.edit(api,x>>7,y>>7,mask,true);
+                    return strength;
+                },notify);
+                return null;
+            }
             undo.edit(api);
             let mode=dirtyTiles ? "deferred" : "count";
             if (!dirtyTiles) for (const t of tiles.values()) {
                 if (t.isEventsInhibited()) mode="deferred";
                 else if (events.observed(t)) { mode="live"; break; }
             }
-            const kind=layer ? "layerDataChanged" : "terrainChanged";
             if (mode!=="live") {
                 const {changes,failure}=call("mapping",req,mode);
                 if (mode==="count") callbacks.count(changes);
@@ -1021,9 +1051,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
                 for (;;) {
                     const result=call("mappingNext",handle);
                     if (!result) break;
-                    const [x,y,changed]=result;
-                    const target=inhibit(tile(x,y));
-                    if (changed) events.notify(target,kind,layer);
+                    notify(...result);
                 }
             } finally { call("mappingClose",handle); }
             return null;
@@ -2213,7 +2241,17 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     }
     // Filter.and prepends the argument. CombinedFilter.and appends it.
     // Preserve the original filter objects so later setDimension calls apply.
+    function asFilter(value) {
+        return value==null || value instanceof Filter ? value : new Filter(value);
+    }
     class Filter {
+        constructor(implementation) {
+            if (implementation===undefined && new.target!==Filter) return;
+            const fn=typeof implementation==="function" ? implementation :
+                implementation?.modifyStrength?.bind(implementation);
+            if (typeof fn!=="function") throw new TypeError("Expected Filter.modifyStrength");
+            this.modifyStrength=(x,y,strength)=>Math.fround(fn(x|0,y|0,Math.fround(strength)));
+        }
         static build(d) { return new FilterBuilder(d); }
         and(other) {
             return new CombinedFilter(other instanceof CombinedFilter ? [...other.children,this] : [other,this]);
@@ -2223,10 +2261,26 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         }
     }
     class CombinedFilter extends Filter {
-        constructor(children) { super(); this.children = Array.from(children); }
+        constructor(children) { super(); this.children = Array.from(children,asFilter); }
         and(other) { return new CombinedFilter([...this.children,other]); }
         getFilters() { return readOnlyList(this.children); }
-        specs() { return this.children.flatMap(f => f.specs()); }
+        modifyStrength(x,y,strength) {
+            strength=Math.fround(strength);
+            for (const filter of this.children) {
+                if (strength<=0) return 0;
+                strength=Math.fround(filter.modifyStrength(x,y,strength));
+            }
+            return strength;
+        }
+        specs() {
+            const stages=[];
+            for (const child of this.children) {
+                const specs=child?.specs?.();
+                if (specs==null) return null;
+                stages.push(...specs);
+            }
+            return stages;
+        }
     }
     class MaskFilter extends Filter {
         constructor(image,x,y) { super(); this.image = image; this.x = x; this.y = y; }
@@ -2382,29 +2436,29 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
                 const isLayer = key.endsWith("Layer");
                 const prefix = ["onlyOn","exceptOn"].find(p => key.startsWith(p));
                 if (prefix) {
-                    if (Object.hasOwn(layers,prefix)) throw new Error("Only one " + prefix + " condition may be specified");
+                    if (Object.hasOwn(layers,prefix)) throw new ScriptException("Only one " + prefix + " condition may be specified");
                     if (key.endsWith("Terrain")) terrainIndex(value);
                     const biome = key.endsWith("Biome");
-                    if (biome && Math.abs(Number(value)) > 255) throw new Error("Invalid biome " + value);
+                    if (biome && Math.abs(Number(value)) > 255) throw new ScriptException("Invalid biome " + value);
                     last = prefix;
                     valued = biome || key.endsWith("AutoBiomes");
                     layers[prefix] = isLayer ? value : null;
                 } else if (key === "withValue") {
                     const layer = layers[last];
-                    if (!layer || valued) throw new Error("No layer selected for withValue, or more than one withValue specified");
+                    if (!layer || valued) throw new ScriptException("No layer selected for withValue, or more than one withValue specified");
                     const size = String(layer.getDataSize());
-                    if (!["NIBBLE","BYTE"].includes(size)) throw new Error("A value may only be specified for continuous or discrete layer types");
-                    if (Math.abs(Number(value)) > (size === "NIBBLE" ? 15 : 255)) throw new Error("Invalid layer value " + value);
+                    if (!["NIBBLE","BYTE"].includes(size)) throw new ScriptException("A value may only be specified for continuous or discrete layer types");
+                    if (Math.abs(Number(value)) > (size === "NIBBLE" ? 15 : 255)) throw new ScriptException("Invalid layer value " + value);
                     if (["Biome","Annotations"].includes(layer.getName())) layers[last] = null;
                     valued = true;
                 } else if (key === "orHigher" || key === "orLower") {
                     // LayerValue(layer,value) already has Condition.EQUAL.
-                    throw new Error(valued ? "Only one layer value condition may be specified" : "No layer value specified");
+                    throw new ScriptException(valued ? "Only one layer value condition may be specified" : "No layer value specified");
                 } else if (key.endsWith("Degrees")) {
-                    if (value < 0 || value > 90) throw new Error("Degrees must be between 0 and 90 (inclusive)");
-                    if (steps.some(s => s[0].endsWith("Degrees"))) throw new Error("aboveDegrees and belowDegrees may not both be specified");
+                    if (value < 0 || value > 90) throw new ScriptException("Degrees must be between 0 and 90 (inclusive)");
+                    if (steps.some(s => s[0].endsWith("Degrees"))) throw new ScriptException("aboveDegrees and belowDegrees may not both be specified");
                 } else if (key.endsWith("Selection") && steps.some(s => s[0].endsWith("Selection") && s[0] !== key)) {
-                    throw new Error("inSelection and outsideSelection may not both be specified");
+                    throw new ScriptException("inSelection and outsideSelection may not both be specified");
                 }
                 steps.push([key, value == null || isLayer ? null : Number(value), isLayer ? value.index : null]);
                 return builder;
@@ -2414,32 +2468,37 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     }
     function mapping(operationName, source) {
         const req = {mode: "set", dimension: 0, filters: [], ranges: [], colours: [], shift: [0, 0], scale: 100};
-        if (source == null) throw new Error("No data source specified");
+        if (source == null) throw new ScriptException((operationName==="applyLayer" ? "layer" : "heightMap")+" may not be null");
         let filter, destination, outputLayer=null;
         if (operationName === "applyLayer") {
             outputLayer=source;
             req.layer = source.index;
             req.value = {BIT:1, BIT_PER_CHUNK:1, NIBBLE:8, BYTE:128}[source.getDataSize()];
-            if (req.value == null) throw new Error("Unsupported layer type");
+            if (req.value == null) throw new ScriptException("Layer type "+source.getClass().getSimpleName()+" not supported");
         }
         if (operationName === "applyTerrain") {
             req.mode = "terrain";
-            req.terrain = terrainIndex(source);
+            const index=Number(source)|0;
+            if (index<0 || index>=Terrain.VALUES.length) throw new ScriptException("Invalid terrain index specified");
+            req.terrain=index;
         }
         const builder = operation(operationName, [], () => {
+            if (req.mode!=="terrain" && !outputLayer) throw new ScriptException("layer not specified");
+            if (!destination) throw new ScriptException("world not specified");
             if (operationName === "applyHeightMap") req.image = source.nativeId();
-            if (!destination) throw new Error("world not specified");
             const dimension=destination.getDimension(req.dimension);
-            if (!dimension) throw new Error("Non existent dimension specified");
+            if (!dimension) throw new ScriptException("Non existent dimension specified");
             if (filter instanceof DefaultFilter) filter.setDimension(dimension);
-            req.filters = filter?.specs() ?? [];
-            return dimensionMappings.get(dimension)(req,outputLayer);
+            req.layerName=outputLayer?.getName();
+            const specs=filter?.specs?.();
+            req.filters=specs ?? [];
+            return dimensionMappings.get(dimension)(req,outputLayer,specs==null ? filter : null);
         });
         const next = fn => (...args) => { fn(...args); return builder; };
         builder.toWorld = next(world => { destination = world; req.world = worlds.get(world); });
         builder.applyToLayer = next(layer => {
             outputLayer=layer;
-            req.layer = layer.index;
+            req.layer = layer?.index ?? null;
             if (req.mode === "terrain") req.mode = "set";
         });
         builder.applyToTerrain = next(() => { outputLayer=null; req.layer = null; req.mode = "terrain"; });
@@ -2450,89 +2509,108 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         builder.setAlways = next(() => { req.mode = "set"; });
         builder.setWhenHigher = next(() => { req.mode = "higher"; });
         builder.setWhenLower = next(() => { req.mode = "lower"; });
-        builder.shift = next((x,y) => { req.shift = [Number(x), Number(y)]; });
-        builder.scale = next(n => { req.scale = Number(n); });
-        builder.withFilter = next(value => { filter = value; });
+        builder.shift = next((x,y) => { req.shift = [Number(x)|0, Number(y)|0]; });
+        builder.scale = next(n => { req.scale = Number(n)|0; });
+        builder.withFilter = next(value => { filter = asFilter(value); });
         let lo = 0, hi = 0, colour = null;
         builder.fromLevel = builder.fromLevels = next((a,b = a) => {
-            if (req.colours.length) throw new Error("Cannot mix grey scale and colour mapping");
-            lo = Number(a);
-            hi = Number(b);
+            if (req.colours.length) throw new ScriptException("Cannot mix grey scale and colour mapping");
+            lo = Number(a)|0;
+            hi = Number(b)|0;
         });
         builder.fromColour = next((...channels) => {
             if (channels.length === 3) channels.unshift(255);
-            if (channels.length !== 4 || channels.some(n => n < 0 || n > 255)) throw new Error("Invalid colour");
-            colour = channels.reduce((packed, n) => packed * 256 + Number(n), 0);
+            if (channels.length !== 4) throw new TypeError("Expected RGB or ARGB");
+            const names=["alpha","red","green","blue"];
+            colour = channels.reduce((packed, n, i) => {
+                n=Number(n)|0;
+                if (n<0 || n>255) throw new ScriptException("Invalid "+names[i]+" value "+n+" specified");
+                return packed*256+n;
+            },0);
         });
+        function range(start,end) {
+            // MappingOp writes its int[65536] immediately. A caught exception
+            // leaves the in-bounds prefix mapped with the original slope.
+            if (lo>hi) return;
+            if (lo>=0 && lo<=65535) req.ranges.push([lo,hi,start,end]);
+            if (lo<0 || hi>65535)
+                throw new RangeError("Index "+(lo<0 || lo>65535 ? lo : 65536)+" out of bounds for length 65536");
+        }
         function assign(value) {
-            if (colour == null) req.ranges.push([lo,hi,value,value]);
+            if (colour == null) range(value,value);
             else {
                 req.colours.push([colour,value]);
                 colour = null;
             }
         }
         builder.toLevel = next(n => {
-            if (!Number.isInteger(Number(n)) || n < 0 || n > 255) throw new Error("Illegal value for layer: " + n);
-            req.value = Number(n);
-            assign(req.value);
+            n=Number(n)|0;
+            if (n<0 || n>255) throw new ScriptException("Illegal value for layer: " + n);
+            assign(n);
+            req.value=n;
         });
-        builder.toTerrain = next(n => assign(terrainIndex(n)));
+        builder.toTerrain = next(n => {
+            n=Number(n)|0;
+            if (n<0 || n>=Terrain.VALUES.length) throw new ScriptException("Illegal value for terrain index: "+n);
+            assign(n);
+        });
         builder.toLevels = next((a,b) => {
-            if (colour != null) throw new Error("Cannot map a colour to a range");
-            if (lo === hi && Number(a) !== Number(b)) throw new Error("Cannot map a single value to a range");
-            req.ranges.push([lo,hi,Number(a),Number(b)]);
+            a=Number(a)|0;
+            b=Number(b)|0;
+            if (colour != null) throw new RangeError("Cannot map a colour to a range");
+            if (lo === hi && a!==b) throw new RangeError("Cannot map a single value to a range");
+            range(a,b);
         });
         return builder;
     }
-    globalThis.wp = {
+    const commands = {
         createFilter,
         applyHeightMap: map => mapping("applyHeightMap", map),
         applyLayer: layer => mapping("applyLayer", layer),
         applyTerrain: terrain => mapping("applyTerrain", terrain),
-        getLayer: () => operation("getLayer", ["fromFile","withName","fromWorld"], o =>
-            wrapLayer(call("getLayer", worlds.get(o.fromWorld), o.withName, o.fromFile))),
+        getLayer: () => operation("getLayer", ["fromFile","withName","fromWorld"], o => {
+            if (o.fromFile==null && !o.withName) throw new ScriptException("name not set");
+            return wrapLayer(call("getLayer", worlds.get(o.fromWorld), o.withName, o.fromFile));
+        }),
         getTerrain: () => operation("getTerrain", ["fromFile"], o => mixedMaterial(call("getTerrain",o.fromFile))),
         installCustomTerrain(terrain) {
-            if (terrain == null) throw new Error("terrain may not be null");
+            if (terrain == null) throw new ScriptException("terrain may not be null");
             return operation("installCustomTerrain", ["inSlot","toWorld"], o => {
                 const world=o.toWorld, materials=worldMaterials.get(world);
-                if (!materials) throw new Error("world not set");
+                if (!materials) throw new ScriptException("world not set");
                 const slot=Number(o.inSlot ?? 0)|0;
                 const index=slot>0 ? slot-1 : materials.indexOf(null);
-                if (index<0) throw new Error("No free custom terrain slots");
+                if (index<0) throw new ScriptException("No free custom terrain slots");
                 world.setMixedMaterial(index,terrain);
                 return Terrain.VALUES.indexOf(Terrain.getCustomTerrain(index));
             });
         },
-        commandLine: true, checkGoCalled,
-        // Only GUI ScriptingContext exposes an interrupt source. The command
-        // line process uses normal OS signal termination.
-        isInterrupted: () => false,
-        checkForInterrupt() { if (this.isInterrupted()) throw new Error("Interrupted"); },
         getBiomeId: () => operation("getBiomeId", ["fromWorld","withName"], o => {
             worldBiomeSync.get(o.fromWorld)?.();
             return call("biomeId",worlds.get(o.fromWorld),o.withName);
         }),
         mergeWorld: () => operation("mergeWorld", [], () => {
-            throw new Error("WorldPainter MergeWorldOp has no implemented merge operation");
+            throw new ScriptException("WorldPainter MergeWorldOp has no implemented merge operation");
         }),
-        getVersion: () => __version,
-        get version() { return __version; },
         getMapFormat: () => operation("getMapFormat", ["withId", "withName"], ({withId, withName}) => {
-            if (withId != null && withName != null) throw new Error("Both name and id set");
-            if (withId == null && withName == null) throw new Error("name or id not set");
+            if (withId != null && withName != null) throw new ScriptException("Both name and id set");
+            if (withId == null && withName == null) throw new ScriptException("name or id not set");
             const platform = withId != null ? Platform.getById(withId) : platforms.find(p => p.displayName.toLowerCase() === withName.toLowerCase());
-            if (!platform) throw new Error('There is no map format with '+(withId!=null ? 'ID' : 'name')+' "'+(withId ?? withName)+'"');
+            if (!platform) throw new ScriptException('There is no map format with '+(withId!=null ? 'ID' : 'name')+' "'+(withId ?? withName)+'"');
             return platform;
         }),
         getWorld: () => operation("getWorld", ["fromFile"], o => wrapWorld(call("getWorld", o.fromFile))),
-        saveWorld: world => operation("saveWorld", ["toFile"], o => {
-            if (o.toFile == null) throw new Error("Missing project filename");
-            syncWorld(world);
-            call("saveWorld", worlds.get(world), String(o.toFile), savedHistory(world),customMaterials,Math.max(0,Configuration.getInstance().getWorldFileBackups()));
-        }),
+        saveWorld(world) {
+            if (!worlds.has(world)) throw new ScriptException("world may not be null");
+            return operation("saveWorld", ["toFile"], o => {
+                if (o.toFile == null) throw new ScriptException("Missing project filename");
+                syncWorld(world);
+                call("saveWorld", worlds.get(world), o.toFile, savedHistory(world),customMaterials,Math.max(0,Configuration.getInstance().getWorldFileBackups()));
+                return null;
+            });
+        },
         exportWorld(world) {
-            if (!worlds.has(world)) throw new Error("world may not be null");
+            if (!worlds.has(world)) throw new ScriptException("world may not be null");
             const dir = call("defaultExportDirectory");
             return operation("exportWorld", ["toDirectory"], o => {
                 const index = worlds.get(world);
@@ -2555,7 +2633,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             let image;
             const opts = {platform:Configuration.getInstance().getDefaultPlatform()?.id};
             const builder = operation("createWorld", [], () => {
-                if (!image) throw new Error("heightMap not set");
+                if (!image) throw new ScriptException("heightMap not set");
                 const name = image.getName().replace(/\.[^.]*$/, "");
                 const configuration=Configuration.getInstance();
                 const world=wrapWorld(call("createWorld",image.nativeId(),name,
@@ -2569,7 +2647,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
                 return world;
             });
             builder.fromHeightMap = value => {
-                if (!(value instanceof heightMaps.BitmapHeightMap)) throw new TypeError("Expected BitmapHeightMap");
+                if (value!=null && !(value instanceof heightMaps.BitmapHeightMap)) throw new TypeError("Expected BitmapHeightMap");
                 image = value;
                 return builder;
             };
@@ -2579,7 +2657,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             }
             for (const key of ["shift", "fromLevels", "toLevels"]) {
                 builder[key] = (a, b) => {
-                    if (key !== "shift" && opts[key]) throw new Error("Only one mapped range supported, for now");
+                    if (key !== "shift" && opts[key]) throw new ScriptException("Only one mapped range supported, for now");
                     opts[key] = [Number(a), Number(b)];
                     return builder;
                 };
@@ -2597,6 +2675,9 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             return builder;
         },
     };
+    const {types:scriptTypes,ScriptException,ScriptingContext}=__scriptingBindings(commands,Layer,enumType,__version);
+    delete globalThis.__scriptingBindings;
+    globalThis.wp=new ScriptingContext(true);
     // Java strings exposed to Nashorn keep their Java equality operation.
     // Keep ordinary script strings primitive for strict comparisons and JSON.
     Object.defineProperty(String.prototype,"equals",{
@@ -4412,6 +4493,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     Object.assign(World2,{BorderSettings,Warning:generators.Warning,DEFAULT_OCEAN_SEED:27594263n});
     Object.assign(Dimension,{Anchor,Role,Listener:events.DimensionListener,TileVisitor,TileVisitationBuilder,Border:DimensionBorder,LayerAnchor:DimensionLayerAnchor,WallType});
     const types = new Map([
+        ...scriptTypes,
         ...entities.classes,
         ["org.pepsoft.minecraft.Constants",platformBindings.minecraft],
         ["org.pepsoft.worldpainter.GameType", GameType],

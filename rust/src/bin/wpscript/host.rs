@@ -232,6 +232,52 @@ impl Host {
             .cloned()
             .ok_or_else(|| "unknown terrain".into())
     }
+    /// Take the cursor out of the arena before invoking JavaScript. Nested
+    /// mappings may reuse its slot. Neither the filter nor listeners may run
+    /// with a live RefCell borrow, including on the exception path.
+    pub(super) fn run_filter_mapping(
+        host: &RefCell<Self>,
+        slot: usize,
+        filter: rquickjs::Function<'_>,
+        notify: rquickjs::Function<'_>,
+    ) -> rquickjs::Result<()> {
+        let fail = |msg: &str| rquickjs::Exception::throw_message(filter.ctx(), msg);
+        let cursor = host
+            .borrow_mut()
+            .mappings
+            .get_mut(slot)
+            .and_then(Option::take);
+        let mut cursor = cursor.ok_or_else(|| fail("closed mapping"))?;
+        let world = cursor.plan.request.world;
+        let anchor = super::mapping::anchor(cursor.plan.request.dimension)
+            .map_err(|e| fail(&e.to_string()))?;
+        while let Some((x, y, value)) = cursor.next_callback().map_err(|e| fail(&e.to_string()))? {
+            let strength: f32 = filter.call((x, y))?;
+            if strength == 0. {
+                continue;
+            }
+            let result = {
+                let mut state = host.borrow_mut();
+                let d = state
+                    .worlds
+                    .get_mut(world)
+                    .and_then(|w| w.dimensions.get_mut(&anchor));
+                d.map(|d| {
+                    cursor
+                        .plan
+                        .filtered_write(&mut d.dimension, x, y, value, strength)
+                })
+            };
+            let changed = result
+                .ok_or_else(|| fail("missing dimension"))?
+                .map_err(|e| fail(&e.to_string()))?;
+            if let Some(changed) = changed {
+                notify.call::<_, ()>((x >> 7, y >> 7, changed))?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn set_water(
         &mut self,
         world: usize,
@@ -1252,6 +1298,8 @@ impl Host {
                     .image
                     .map(|i| self.height_maps.get(i).cloned())
                     .transpose()?;
+                let plan = request.prepare(image, layer)?;
+                let request = &plan.request;
                 let (filters, d) = super::filters::Chain::prepare(
                     &request.filters,
                     Some((request.world, request.dimension)),
@@ -1262,7 +1310,6 @@ impl Host {
                     &self.bitmaps,
                 )?;
                 let d = d.ok_or("Non existent dimension specified")?;
-                let plan = request.prepare(image, layer)?;
                 if a[2] == "live" {
                     let slot = self
                         .mappings
@@ -1396,6 +1443,20 @@ impl Host {
             }
             "systemProperties" => Ok(super::configuration::properties()),
             "getenv" => Ok(json!(env::var(string(&a[1])?).ok())),
+            "sourceFileProblem" => {
+                // AbstractOperation.sanityCheckFileName precedes decoding.
+                let Some(file) = a[1].as_str().filter(|s| !s.is_empty()) else {
+                    return Ok(json!("Source file not specified"));
+                };
+                Ok(match fs::metadata(file) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        json!(format!("File {file} not found"))
+                    }
+                    Ok(meta) if !meta.is_file() => json!(format!("File {file} is not a file")),
+                    Ok(_) if File::open(file).is_ok() => Value::Null,
+                    _ => json!(format!("Access denied to file {file}")),
+                })
+            }
             "exists" => Ok(json!(Path::new(string(&a[1])?).exists())),
             "isDirectory" => Ok(json!(Path::new(string(&a[1])?).is_dir())),
             "mkdirs" => {
