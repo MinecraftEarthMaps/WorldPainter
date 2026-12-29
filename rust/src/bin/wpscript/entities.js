@@ -93,6 +93,10 @@ globalThis.__entityBindings=function(call,HashMap,ArrayList,readOnlyList) {
             const bits=BigInt("0x"+parts.map((s,i)=>s.padStart(widths[i],"0")).join(""));
             return new UUID(bits>>64n,bits);
         }
+        hashCode() {
+            const bits=this.hi ^ this.lo;
+            return Number(BigInt.asIntN(32,bits ^ (bits >> 32n)));
+        }
         getMostSignificantBits() { return this.hi; }
         getLeastSignificantBits() { return this.lo; }
         equals(other) { return other instanceof UUID && this.hi===other.hi && this.lo===other.lo; }

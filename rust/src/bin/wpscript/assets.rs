@@ -206,9 +206,7 @@ impl LayerAsset {
         Ok(info)
     }
     pub fn load(
-        worlds: &[World2],
         terrains: &mut Vec<Vec<u8>>,
-        world: Option<usize>,
         name: Option<&str>,
         file: Option<&str>,
     ) -> Result<(Self, Value)> {
@@ -218,26 +216,11 @@ impl LayerAsset {
             (Source::File(bytes), info)
         } else {
             let name = name.ok_or("name not set")?;
-            let (source, l) = if let Some(id) = world {
-                let w = worlds.get(id).ok_or("unknown world")?;
-                let layer = w
-                    .layer_by_name(name)
-                    .or_else(|| {
-                        mapping::builtin(name).filter(|l| {
-                            w.dimensions
-                                .values()
-                                .any(|p| p.dimension.tiles().any(|t| t.layers().any(|x| x == *l)))
-                        })
-                    })
-                    .ok_or_else(|| format!("World contains no layer named \"{name}\""))?;
-                (Source::Project(id, layer), layer)
-            } else {
-                let layer = mapping::builtin(name).ok_or_else(|| {
-                    format!("No default layer named \"{name}\" exists and no world specified")
-                })?;
-                (Source::Builtin(layer), layer)
-            };
-            (source, json!({"name":name,"size":mapping::size(l)}))
+            let layer = mapping::builtin(name).ok_or("unknown built-in layer")?;
+            (
+                Source::Builtin(layer),
+                json!({"name":name,"size":mapping::size(layer)}),
+            )
         };
         Ok((
             Self {

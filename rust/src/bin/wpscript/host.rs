@@ -66,6 +66,12 @@ fn noise_info(s: &Stream, h: Handle) -> Value {
     json!({"seed":s.number(h,"seed").unwrap_or(0).to_string(),"range":s.number(h,"range").unwrap_or(0),
         "roughness":s.number(h,"roughness").unwrap_or(0),"scale":s.real(h,"scale",1.)})
 }
+fn material_id(s: &Stream, h: Handle) -> Option<String> {
+    let id = s.reference(h, "id");
+    let hi = s.number(id, "mostSigBits")?;
+    let lo = s.number(id, "leastSigBits")?;
+    Some(uuid::Uuid::from_u64_pair(hi as u64, lo as u64).to_string())
+}
 pub(super) fn material_info(s: &Stream, h: Handle) -> Value {
     let mode = s.text(s.reference(h, "mode")).unwrap_or_else(|| {
         if s.elements(s.reference(h, "rows")).count() == 1 {
@@ -76,7 +82,7 @@ pub(super) fn material_info(s: &Stream, h: Handle) -> Value {
             "BLOBS"
         }
     });
-    json!({"name":s.text(s.reference(h,"name")).unwrap_or(""),
+    json!({"uuid":material_id(s,h),"name":s.text(s.reference(h,"name")).unwrap_or(""),
         "biome":s.number(h,"biome").unwrap_or(-1),"colour":s.number(s.reference(h,"colour"),"value"),
         "variation":noise_info(s,s.reference(h,"variation")),
         "mode":mode,"scale":s.real(h,"scale",1.),"repeat":s.number(h,"repeat").unwrap_or(0)!=0,
@@ -651,14 +657,7 @@ impl Host {
                     (&self.worlds[wi].stream, h)
                 };
                 if op == "materialId" {
-                    let uuid = s.reference(h, "id");
-                    let bits = s
-                        .number(uuid, "mostSigBits")
-                        .zip(s.number(uuid, "leastSigBits"));
-                    return Ok(json!(bits.map(|(msb, lsb)| uuid::Uuid::from_u64_pair(
-                        msb as u64, lsb as u64
-                    )
-                    .to_string())));
+                    return Ok(json!(material_id(s, h)));
                 }
                 if let Some((seed, x, y, z)) = sample {
                     let palette = self
@@ -1146,27 +1145,11 @@ impl Host {
             ),
             "treeDefaults" => World2::tree_defaults(string(&a[1])?),
             "getLayer" => {
-                let world = if a[1].is_null() {
-                    None
-                } else {
-                    Some(index(&a[1])?)
-                };
                 let (layer, mut result) = super::assets::LayerAsset::load(
-                    &self.worlds,
                     &mut self.terrains,
-                    world,
+                    a[1].as_str(),
                     a[2].as_str(),
-                    a[3].as_str(),
                 )?;
-                if let Some((wi, key)) = layer.project_key() {
-                    return Ok(layer_info(
-                        &self.worlds[wi],
-                        wi,
-                        key,
-                        &mut self.layers,
-                        &mut self.material_refs,
-                    ));
-                }
                 if let Some(key) = layer.builtin_key() {
                     result["default"] = json!(key.default);
                     result["priority"] = json!(key.script_priority());

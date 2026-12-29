@@ -17,8 +17,8 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     const call = (...args) => {
         const response = JSON.parse(__invoke(JSON.stringify(args)));
         if ("error" in response) {
-            if (args[0]==="getLayer" && args[3]!=null)
-                throw new ScriptException(...projectIO.assetError("layer",args[3],response.error));
+            if (args[0]==="getLayer" && args[2]!=null)
+                throw new ScriptException(...projectIO.assetError("layer",args[2],response.error));
             if (args[0]==="getTerrain")
                 throw new ScriptException(...projectIO.assetError("terrain",args[1],response.error));
             if (args[0]==="saveWorld" && !/^(Destination directory |Access denied to destination directory |Could not (delete|move) )/.test(response.error)) {
@@ -1276,6 +1276,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         hashCode() { return Math.imul(this.x,65537)+this.z|0; }
         toString() { return this.x+","+this.z; }
     }
+    let uuidClass;
     function equalityKey(value) {
         if (value?.[seedId]!=null) return "seed:"+value[seedId];
         if (value instanceof MinecraftCoords) return "chunk:"+value;
@@ -1285,6 +1286,8 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         if (value instanceof Point) return "point:"+value.x+","+value.y;
         if (value instanceof Layer) return "layer:"+value.getId();
         if (value instanceof AttributeKey) return "attribute:"+value.key;
+        if (value instanceof MixedMaterial) return "mixed:"+value.getId();
+        if (uuidClass && value instanceof uuidClass) return "uuid:"+value;
         if (typeof value==="string") return "string:"+value;
         return value;
     }
@@ -1438,13 +1441,13 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     const worldMaterials = new WeakMap();
     const MaterialMode = enumType(["SIMPLE","BLOBS","NOISE","LAYERED"]);
     function mixedMaterial(m,rows) {
-        if (m == null || m instanceof MixedMaterial) return m;
+        if (m == null || m instanceof MixedMaterial) return resolvedMaterials.get(m) ?? m;
         Object.setPrototypeOf(m,MixedMaterial.prototype);
         const variation = NoiseSettings.from(m.variation);
         let id;
         function getId() {
             if (id === undefined) {
-                const value = call("materialId",m.reference,m.index);
+                const value = m.uuid===undefined ? call("materialId",m.reference,m.index) : m.uuid;
                 id = value == null ? null : types.get("java.util.UUID").fromString(value);
             }
             return id;
@@ -1457,7 +1460,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             return rows ??= call("materialRows",m.reference,m.index).map(({state,occurrence,scale}) =>
                 new MaterialRow(stateMaterial(state),occurrence,scale));
         }
-        return Object.assign(m,{
+        Object.assign(m,{
             getId,getMaterial,"getMaterial(long,int,int,int)":getMaterial,"getMaterial(long,int,int,float)":getMaterial,
             getRows, getVariation: () => variation, getSingleMaterial: () => m.getMode() === MaterialMode.SIMPLE ? getRows()[0].material : null,
             getPatternHeight: () => m.getMode() === MaterialMode.LAYERED ? getRows().reduce((n,r) => n+r.occurrence,0) : 0,
@@ -1466,6 +1469,11 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             getName: () => m.name, getColour: () => m.colour ?? null, getBiome: () => m.biome ?? -1,
             getMode: () => MaterialMode.valueOf(m.mode ?? "SIMPLE"), toString: () => m.name
         });
+        // Constructors pass explicit rows. Only deserialisation runs readResolve.
+        if (rows!==undefined) return m;
+        const resolved=duplicateMaterials ? materialManager.registerAsNew(m) : materialManager.register(m);
+        if (resolved!==m) resolvedMaterials.set(m,resolved);
+        return resolved;
     }
     function install(world,material,slot) {
         const index = worlds.get(world);
@@ -1784,7 +1792,8 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             world["is"+suffix] = () => props[key];
             world["set"+suffix] = value => { update(key,!!value); props[key] = !!value; };
         }
-        const materials = call("mixedMaterials",index).map(m=>mixedMaterial(m));
+        const originalMaterials=call("mixedMaterials",index);
+        const materials=originalMaterials.map(m=>mixedMaterial(m));
         worldMaterials.set(world,materials);
         function checkSlot(i) {
             if (!Number.isInteger(i) || i<0 || i>=materials.length) throw new RangeError("Invalid mixed material index");
@@ -1806,6 +1815,10 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         };
         Object.setPrototypeOf(world,World2.prototype);
         worlds.set(world, index);
+        // Mirror readResolve in the native graph used by save and export.
+        materials.forEach((material,i)=>{
+            if (material!==originalMaterials[i]) install(world,material,i+1);
+        });
         attributes.bind(world,(key,edit)=>call("worldAttribute",index,key,edit),()=>{ changes++; },true);
         worldBiomeSync.set(world,()=>{
             for (const d of dimensions.values()) biomeSync.get(d)?.();
@@ -2248,8 +2261,8 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             layer.config=layer.custom;
             delete layer.custom;
             if (layer.config.pockets) {
-                layer.material=layer.legacy ? MixedMaterial.create(platforms[1],stateMaterial(layer.legacy)) : mixedMaterial(layer.material);
-                if (layer.legacy) layer.setMaterial(layer.material);
+                const material=layer.legacy ? MixedMaterial.create(platforms[1],stateMaterial(layer.legacy)) : mixedMaterial(layer.material);
+                if (material!==layer.material) layer.setMaterial(material);
             }
         } else if (layer.objectLayer) {
             Object.setPrototypeOf(layer,Bo2Layer.prototype);
@@ -2266,9 +2279,10 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             combinedLayers.add(layer);
         } else if (layer.cover) {
             Object.setPrototypeOf(layer,GroundCoverLayer.prototype);
-            layer.cover.material = layer.cover.legacy
+            const material = layer.cover.legacy
                 ? MixedMaterial.create(platforms[1],stateMaterial(layer.cover.legacy))
                 : mixedMaterial(layer.cover.material);
+            if (material!==layer.cover.material) layer.setMaterial(material);
             layer.cover.noise = NoiseSettings.from(layer.cover.noise);
             layer.observeNoise();
         }
@@ -2628,8 +2642,20 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         applyLayer: layer => mapping("applyLayer", layer),
         applyTerrain: terrain => mapping("applyTerrain", terrain),
         getLayer: () => operation("getLayer", ["fromFile","withName","fromWorld"], o => {
-            if (o.fromFile==null && !o.withName) throw new ScriptException("name not set");
-            return wrapLayer(call("getLayer", worlds.get(o.fromWorld), o.withName, o.fromFile));
+            if (o.fromFile!=null) return wrapLayer(call("getLayer",null,o.fromFile));
+            const name=o.withName;
+            if (!name) throw new ScriptException("name not set");
+            if (o.fromWorld!=null) {
+                for (const dimension of o.fromWorld.getDimensions())
+                    for (const layer of dimension.getAllLayers(false))
+                        if (layer.getName()===name) return layer;
+                throw new ScriptException('World contains no layer named "'+name+'"');
+            }
+            if (name==="Biomes") return builtins.get("Biome");
+            if (name==="Annotations" || name==="Populate") return builtins.get(name);
+            const layer=layerManager.getLayer(name);
+            if (!layer) throw new ScriptException('No default layer named "'+name+'" exists and no world specified');
+            return layer;
         }),
         getTerrain: () => operation("getTerrain", ["fromFile"], o => mixedMaterial(call("getTerrain",o.fromFile))),
         installCustomTerrain(terrain) {
@@ -3171,6 +3197,15 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             return this.material === other?.material && this.occurrence === other.occurrence && Object.is(this.scale,other.scale);
         }
     }
+    function createMix(data,rows) {
+        data.index=call("mixedMaterial",{...data,rows});
+        return mixedMaterial(data,rows);
+    }
+    function copyMix(material,name,variation) {
+        return createMix({name,variation,mode:material.mode,biome:material.getBiome(),colour:material.getColour(),
+            scale:material.getScale(),xSlope:material.getLayerXSlope(),ySlope:material.getLayerYSlope(),
+            repeat:material.isRepeat()},material.getRows());
+    }
     class MixedMaterial {
         getIcon(scheme) {
             if (scheme==null) return terrainIcon("unknown_pattern");
@@ -3197,20 +3232,20 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
                 scale:mode === "BLOBS" ? Math.fround(options[0]) : 1,
                 variation:layered ? options[0] : null, xSlope:layered ? Number(options[1]) : 0,
                 ySlope:layered ? Number(options[2]) : 0, repeat:layered && !!options[3]};
-            data.index = call("mixedMaterial",{...data,rows});
-            return mixedMaterial(data,rows);
+            return createMix(data,rows);
         }
         equals(other) {
             return this === other || (other instanceof MixedMaterial && !!this.getId()?.equals(other.getId()));
         }
+        hashCode() { return this.getId().hashCode(); }
+        static duplicateNewMaterialsWhile(task) {
+            duplicateMaterials=true;
+            try { return typeof task==="function" ? task() : task.call(); }
+            finally { duplicateMaterials=false; }
+        }
         clone() {
             const name = this.name.startsWith("Copy of ") ? this.name : "Copy of "+this.name;
-            const rows = this.getRows();
-            const args = [name,this.getMode() === MaterialMode.SIMPLE ? rows[0] : rows,this.getBiome(),this.getColour()];
-            if (this.getMode() === MaterialMode.BLOBS) args.push(this.getScale());
-            if (this.getMode() === MaterialMode.LAYERED)
-                args.push(this.getVariation()?.clone() ?? null,this.getLayerXSlope(),this.getLayerYSlope(),this.isRepeat());
-            return new MixedMaterial(...args);
+            return copyMix(this,name,this.getVariation()?.clone() ?? null);
         }
         static create(name,material) {
             if (typeof material === "number") material = Material.get(material);
@@ -3218,6 +3253,42 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             return new MixedMaterial(name,new MaterialRow(material,3,1),-1,null);
         }
     }
+    let duplicateMaterials=false;
+    class MixedMaterialManager {
+        constructor() { this.byId=new Map(); }
+        static getInstance() { return materialManager; }
+        getMaterials() { return Array.from(this.byId.values()); }
+        clear(material) {
+            if (!arguments.length) this.byId.clear();
+            else if (!this.byId.delete(String(material.getId())))
+                throw new Error("IllegalArgumentException: Material "+material+" not registered");
+        }
+        register(material) {
+            const id=material.getId();
+            if (id!=null) {
+                const key=String(id);
+                if (!this.byId.has(key)) this.byId.set(key,material);
+                return this.byId.get(key);
+            }
+            // Pre-UUID materials are identified by their recipe, ignoring name and colour.
+            const rows=material.getRows(), noise=material.getVariation();
+            for (const other of this.byId.values()) {
+                if (other.getBiome()!==material.getBiome() || other.getMode()!==material.getMode() ||
+                    other.getScale()!==material.getScale() || other.isRepeat()!==material.isRepeat() ||
+                    other.getLayerXSlope()!==material.getLayerXSlope() || other.getLayerYSlope()!==material.getLayerYSlope() ||
+                    (noise==null ? other.getVariation()!=null : !noise.equals(other.getVariation()))) continue;
+                const existing=other.getRows();
+                if (rows.length===existing.length && rows.every((r,i)=>r.equals(existing[i]))) return other;
+            }
+            return this.registerAsNew(material);
+        }
+        registerAsNew(material) {
+            const copy=copyMix(material,material.getName(),material.getVariation());
+            this.byId.set(String(copy.getId()),copy);
+            return copy;
+        }
+    }
+    const materialManager=new MixedMaterialManager(), resolvedMaterials=new WeakMap();
     MixedMaterial.Row = MaterialRow;
     MixedMaterial.Mode = MaterialMode;
     // Plants.ALL_PLANTS indices are persisted in PlantLayer.settings.
@@ -3581,7 +3652,8 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             return this.aliases?.get(equalityKey(key)) ?? key;
         }
         set(key,value) {
-            if (key instanceof MinecraftCoords || key instanceof Layer || key instanceof Point || key instanceof Tile || key instanceof Path || key instanceof File || key instanceof AttributeKey) {
+            if (key instanceof MinecraftCoords || key instanceof Layer || key instanceof Point || key instanceof Tile || key instanceof Path || key instanceof File || key instanceof AttributeKey ||
+                key instanceof MixedMaterial || (uuidClass && key instanceof uuidClass)) {
                 this.aliases ??= new Map();
                 const token=equalityKey(key);
                 if (this.aliases.has(token)) key=this.aliases.get(token);
@@ -4615,6 +4687,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     Configuration.DEFAULT_PLATFORM=DefaultPlugin.JAVA_ANVIL_26_1;
     activeConfiguration=Configuration.load() ?? new Configuration();
     const entities=__entityBindings(call,HashMap,ArrayList,readOnlyList);
+    uuidClass=entities.classes.get("java.util.UUID");
     delete globalThis.__entityBindings;
     Object.assign(World2,{BorderSettings,Warning:generators.Warning,DEFAULT_OCEAN_SEED:27594263n});
     Object.assign(Dimension,{Anchor,Role,Listener:events.DimensionListener,TileVisitor,TileVisitationBuilder,Border:DimensionBorder,LayerAnchor:DimensionLayerAnchor,WallType});
@@ -4721,6 +4794,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         ["org.pepsoft.worldpainter.NoiseSettings",NoiseSettings],
         ["org.pepsoft.worldpainter.MixedMaterial$Row",MaterialRow],
         ["org.pepsoft.worldpainter.MixedMaterial", MixedMaterial],
+        ["org.pepsoft.worldpainter.MixedMaterialManager",MixedMaterialManager],
         ["org.pepsoft.worldpainter.MixedMaterial$Mode", MaterialMode],
         ["org.pepsoft.worldpainter.layers.plants.Plant", Plant],
         ["org.pepsoft.worldpainter.layers.plants.Category", PlantCategory],
@@ -4759,7 +4833,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         const base=["PineForest","DeciduousForest","SwampLand","Jungle"].includes(name)?TreeLayer:Layer;
         const type=class extends base {};
         Object.defineProperty(type,"name",{value:name});
-        const layer=wrapLayer({...call("getLayer",null,name==="NotPresentBlock" ? name : metadata.name,null),...metadata});
+        const layer=wrapLayer({...call("getLayer",name==="NotPresentBlock" ? name : metadata.name,null),...metadata});
         Object.setPrototypeOf(layer,type.prototype);
         Object.assign(type,constants);
         type.INSTANCE=layer;
@@ -4786,6 +4860,17 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     DefaultPlugin.prototype.getLayers=function() {
         return new ArrayList(platformBindings.defaultLayers.map(name=>builtins.get(name)));
     };
+    class LayerManager {
+        static getInstance() { return layerManager; }
+        constructor() {
+            this.layers=readOnlyList(platformBindings.defaultLayers.map(name=>builtins.get(name)));
+            this.byName=new Map(this.layers.map(layer=>[layer.getName(),layer]));
+        }
+        getLayers() { return this.layers; }
+        getLayer(name) { return this.byName.get(name) ?? null; }
+    }
+    const layerManager=new LayerManager();
+    types.set("org.pepsoft.worldpainter.layers.LayerManager",LayerManager);
     const exporterPackage="org.pepsoft.worldpainter.layers.exporters.";
     types.set(exporterPackage+"ExporterSettings",ExporterSettings);
     types.set(exporterPackage+"CaveSettings",CaveSettings);
