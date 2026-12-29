@@ -352,12 +352,26 @@ impl Heights {
                     };
                 }
                 let shift = |a: f32| if a == 0. { a } else { a - a.signum() / 2. };
-                let (a, b) = (shift(u), shift(v));
+                // BicubicHeightMap adds offsets to an int floor before
+                // getExtHeight converts each tap to float. Above 2^24 the
+                // conversion order changes which adjacent pixels are read.
+                let axis = |v: f32| {
+                    let shifted = shift(v);
+                    let floor = shifted.floor() as i32;
+                    let taps = [-1, 0, 1, 2].map(|i| floor.wrapping_add(i) as f32);
+                    (taps, f64::from(shifted - floor as f32))
+                };
+                let (xs, dx) = axis(u);
+                let (ys, dy) = axis(v);
                 let extend = |n: f32, size: i32| {
                     if *repeat {
                         n.rem_euclid(size as f32)
                     } else if size > 0 {
-                        n.clamp(0., (size - 1) as f32)
+                        if n >= size as f32 {
+                            size as f32 - 1.
+                        } else {
+                            n.max(0.)
+                        }
                     } else {
                         n
                     }
@@ -365,20 +379,16 @@ impl Heights {
                 let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
                 let rows = std::array::from_fn(|i| {
                     let row = std::array::from_fn(|j| {
-                        let z = point(
-                            base,
-                            extend(a.floor() + i as f32 - 1., *w),
-                            extend(b.floor() + j as f32 - 1., *h),
-                        );
+                        let z = point(base, extend(xs[i], *w), extend(ys[j], *h));
                         if (1..=2).contains(&i) && (1..=2).contains(&j) {
                             lo = lo.min(z);
                             hi = hi.max(z);
                         }
                         z
                     });
-                    cubic(row, (b - b.floor()) as f64)
+                    cubic(row, dy)
                 });
-                cubic(rows, (a - a.floor()) as f64).max(lo).min(hi)
+                cubic(rows, dx).max(lo).min(hi)
             }
             Self::Noise(noise, height, scale, n) => {
                 let mut sum = 0.;
