@@ -377,14 +377,20 @@ impl TerrainPalette for NamedPalette {
             Terrain::STONE_MIX => self.stone(seed, x, y, z),
             Terrain::BEACHES | Terrain::BARE_BEACHES => self.beaches(seed, x, y, z),
             Terrain::MESA => self.mesa(seed, p),
-            Terrain::RESOURCES => self.resources(seed, x, y, z),
+            // Unlike flood water and the WATER/LAVA terrains, the older
+            // Terrain.RESOURCES and NETHERLIKE fields return the active IDs.
+            Terrain::RESOURCES => match self.resources(seed, x, y, z) {
+                "water[level=0]" => return self.legacy_material(8, 0),
+                "lava[level=0]" => return self.legacy_material(10, 0),
+                state => state,
+            },
             Terrain::NETHERLIKE => {
                 if self.field(seed, 57861047).sample(x, y, z) > 0.4 {
                     "glowstone"
                 } else if self.field(seed, 81867522).sample(x, y, z) > 0.4 {
                     "soul_sand"
                 } else if self.field(seed, 189831882).sample(x, y, z) > 0.4 {
-                    "lava[level=0]"
+                    return self.legacy_material(10, 0);
                 } else {
                     "netherrack"
                 }
@@ -478,10 +484,13 @@ impl TerrainPalette for NamedPalette {
         Ok(result)
     }
     fn supports_cane(&self, id: MaterialId) -> bool {
-        matches!(
-            self.name(id),
-            "grass_block" | "dirt" | "sand" | "red_sand" | "sugar_cane"
-        )
+        // WorldPainterChunkFactory checks blockType, including the coarse
+        // dirt and podzol variants of block 3 and both colours of sand.
+        let number = match &self.numbers {
+            Some(ids) => ids[id as usize],
+            None => crate::numbered::numeric(self.state(id)),
+        };
+        number.is_some_and(|n| matches!(n >> 4, 2 | 3 | 12 | 83))
     }
     fn surface_object(&mut self, p: Sample, depth: i32) -> Result<Vec<Option<MaterialId>>> {
         self.surface_object_at_seed(self.seed, p, depth)
