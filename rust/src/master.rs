@@ -4,7 +4,7 @@ mod theme;
 use crate::{
     anvil::Result,
     dimension::Dimension,
-    object_stream::{Handle, Stream},
+    object_stream::Handle,
     perlin::PerlinNoise,
     tile::{
         DataSize, Layer, Tile, ANNOTATIONS, BIOME, FLOOD_WITH_LAVA, GARDEN_CATEGORY, NOT_PRESENT,
@@ -17,71 +17,8 @@ use std::{
     sync::Arc,
 };
 
-enum Heights {
-    Constant(f64),
-    Noise(Box<PerlinNoise>, f64, f64, i32),
-    Binary(fn(f64, f64) -> f64, Box<Self>, Box<Self>),
-}
-impl Heights {
-    fn load(s: &Stream, h: Handle, depth: u8) -> Option<Self> {
-        if depth > 32 {
-            return None;
-        }
-        let name = s.class_name(h)?.rsplit('.').next()?;
-        let height = s.real(h, "dHeight", s.real(h, "height", 0.));
-        match name {
-            "ConstantHeightMap" => Some(Self::Constant(height)),
-            "NoiseHeightMap" => {
-                let seed = s
-                    .number(h, "seed")
-                    .unwrap_or(0)
-                    .wrapping_add(s.number(h, "seedOffset").unwrap_or(0));
-                Some(Self::Noise(
-                    Box::new(PerlinNoise::new(seed)),
-                    height,
-                    s.real(h, "scale", 1.),
-                    s.int(h, "octaves", 1).clamp(1, 10),
-                ))
-            }
-            _ => {
-                let op: fn(f64, f64) -> f64 = match name {
-                    "SumHeightMap" => |a, b| a + b,
-                    "DifferenceHeightMap" => |a, b| a - b,
-                    "ProductHeightMap" => |a, b| a * b,
-                    "MaximisingHeightMap" => f64::max,
-                    "MinimisingHeightMap" => f64::min,
-                    _ => return None,
-                };
-                let mut children = s.elements(s.reference(h, "children"));
-                let a = children
-                    .next()
-                    .unwrap_or_else(|| s.reference(h, "heightMap1"));
-                let b = children
-                    .next()
-                    .unwrap_or_else(|| s.reference(h, "heightMap2"));
-                Some(Self::Binary(
-                    op,
-                    Box::new(Self::load(s, a, depth + 1)?),
-                    Box::new(Self::load(s, b, depth + 1)?),
-                ))
-            }
-        }
-    }
-    fn sample(&self, x: f64, y: f64) -> f64 {
-        match self {
-            Self::Constant(h) => *h,
-            Self::Binary(op, a, b) => op(a.sample(x, y), b.sample(x, y)),
-            Self::Noise(noise, height, scale, n) => {
-                let mut sum = 0.;
-                for i in 0..*n {
-                    let coord = |v: f64| (v / 65.537f32 as f64 / scale * (1 << i) as f64) as f32;
-                    sum += noise.at_2d(coord(x), coord(y)) as f64;
-                }
-                (sum / *n as f64 + 0.5) * height
-            }
-        }
-    }
-}
+mod heights;
+use heights::Heights;
 
 pub(crate) struct Master {
     pub source: Dimension,
@@ -192,8 +129,7 @@ impl Master {
                 return tile.height(u, v) as f64;
             }
             if let Some(map) = &self.height {
-                let value =
-                    (map.sample(x as f64, y as f64) as f32).clamp(min as f32, (max - 1) as f32);
+                let value = (map.sample(x, y) as f32).clamp(min as f32, (max - 1) as f32);
                 return (min as f32 + ((value - min as f32) * 256.).floor() / 256.) as f64;
             }
             d.height_at(x.clamp(x0, x0 + 7), y.clamp(y0, y0 + 7)) as f64
@@ -240,8 +176,7 @@ impl Master {
                         // Java casts scaled coordinates towards zero for discrete samples.
                         let src = d.at(x as i32, y as i32);
                         let base = self.height.as_ref().map_or(h, |map| {
-                            (map.sample(x as f64, y as f64) as f32)
-                                .clamp(min as f32, (max - 1) as f32)
+                            (map.sample_scaled(x, y) as f32).clamp(min as f32, (max - 1) as f32)
                         });
                         self.theme
                             .apply(&mut t, u, v, base, src.is_none(), &mut rng);

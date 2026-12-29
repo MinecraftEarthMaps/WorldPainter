@@ -1,0 +1,251 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! WorldPainter heightMaps used by HeightMapTileFactory.
+use super::cubic;
+use crate::{
+    object_stream::{Handle, Stream},
+    perlin::PerlinNoise,
+};
+use std::f64::consts::{PI, TAU};
+
+pub(super) enum Heights {
+    Banded([f32; 2], [f64; 2], bool),
+    NinePatch([f32; 2], f32, f32, f64),
+    Mandelbrot,
+    Shelving(Box<Self>, f64, f64),
+    Slope(Box<Self>, f64),
+    Displacement(Box<Self>, Box<Self>, Box<Self>),
+    Transform(Box<Self>, [i32; 2], [f64; 2], f64),
+    Bicubic(Box<Self>, [i32; 2], bool),
+    Product(Box<Self>, Box<Self>),
+    Constant(f64),
+    Noise(Box<PerlinNoise>, f64, f64, i32),
+    Binary(fn(f64, f64) -> f64, Box<Self>, Box<Self>),
+}
+impl Heights {
+    pub(super) fn load(s: &Stream, h: Handle, depth: u8) -> Option<Self> {
+        if depth > 32 {
+            return None;
+        }
+        let name = s.class_name(h)?.rsplit('.').next()?;
+        let height = s.real(h, "dHeight", s.real(h, "height", 0.));
+        let child = |i| {
+            let key = s
+                .elements(s.reference(h, "children"))
+                .nth(i)
+                .unwrap_or_else(|| s.reference(h, ["heightMap1", "heightMap2", "heightMap3"][i]));
+            Self::load(s, key, depth + 1).map(Box::new)
+        };
+        let num = |key| s.int(h, key, 0);
+        match name {
+            "BandedHeightMap" => Some(Self::Banded(
+                [num("segment1Length") as f32, num("segment2Length") as f32],
+                [
+                    s.real(h, "segment1EndHeight", 0.),
+                    s.real(h, "segment2EndHeight", 0.),
+                ],
+                num("smooth") != 0,
+            )),
+            "NinePatchHeightMap" => Some(Self::NinePatch(
+                [num("innerSizeX") as f32, num("innerSizeY") as f32],
+                num("borderSize") as f32,
+                num("coastSize") as f32,
+                height,
+            )),
+            "MandelbrotHeightMap" => Some(Self::Mandelbrot),
+            "ShelvingHeightMap" => Some(Self::Shelving(
+                child(0)?,
+                num("shelveHeight") as f64,
+                num("shelveStrength") as f64,
+            )),
+            "SlopeHeightMap" => Some(Self::Slope(child(0)?, s.real(h, "verticalScaling", 1.))),
+            "DisplacementHeightMap" => Some(Self::Displacement(child(0)?, child(1)?, child(2)?)),
+            "TransformingHeightMap" => Some(Self::Transform(
+                child(0)?,
+                [num("offsetX"), num("offsetY")],
+                ["scaleX", "scaleY"].map(|k| (1f32 / s.real(h, k, 1.) as f32) as f64),
+                -s.real(h, "rotation", 0.),
+            )),
+            "BicubicHeightMap" => {
+                let size = [num("width"), num("height")];
+                let repeat = num("repeat") != 0;
+                if repeat && size.iter().any(|&n| n <= 0) {
+                    return None;
+                }
+                Some(Self::Bicubic(child(0)?, size, repeat))
+            }
+            "ProductHeightMap" => Some(Self::Product(child(0)?, child(1)?)),
+            "ConstantHeightMap" => Some(Self::Constant(height)),
+            "NoiseHeightMap" => {
+                let seed = s
+                    .number(h, "seed")
+                    .unwrap_or(0)
+                    .wrapping_add(s.number(h, "seedOffset").unwrap_or(0));
+                Some(Self::Noise(
+                    Box::new(PerlinNoise::new(seed)),
+                    height,
+                    s.real(h, "scale", 1.),
+                    s.int(h, "octaves", 1).clamp(1, 10),
+                ))
+            }
+            _ => {
+                let op: fn(f64, f64) -> f64 = match name {
+                    "SumHeightMap" => |a, b| a + b,
+                    "DifferenceHeightMap" => |a, b| a - b,
+                    "MaximisingHeightMap" => f64::max,
+                    "MinimisingHeightMap" => f64::min,
+                    _ => return None,
+                };
+                Some(Self::Binary(op, child(0)?, child(1)?))
+            }
+        }
+    }
+    pub(super) fn sample_scaled(&self, x: f32, y: f32) -> f64 {
+        self.at(x as f64, y as f64, false)
+    }
+    pub(super) fn sample(&self, x: i32, y: i32) -> f64 {
+        self.at(x as f64, y as f64, true)
+    }
+    // Integer calls pass through combiners unchanged. A transformed coordinate
+    // invokes getHeight(float,float), even if its value happens to be integral.
+    fn at(&self, x: f64, y: f64, integer: bool) -> f64 {
+        let (u, v) = (x as f32, y as f32);
+        let eval = |map: &Self| map.at(x, y, integer);
+        let point = |map: &Self, a: f32, b: f32| map.at(a as f64, b as f64, false);
+        match self {
+            Self::Constant(h) => *h,
+            Self::Binary(op, a, b) => op(eval(a), eval(b)),
+            Self::Product(a, b) => {
+                let z = eval(a);
+                if z == 0. {
+                    0.
+                } else {
+                    z * eval(b)
+                }
+            }
+            Self::Mandelbrot => {
+                let (mut a, mut b) = (0f32, 0f32);
+                let mut i = 0;
+                while a * a + b * b < 4. && i < 255 {
+                    (a, b) = (a * a - b * b + u, 2. * a * b + v);
+                    i += 1;
+                }
+                i as f64
+            }
+            Self::Banded([l, r], [a, b], smooth) => {
+                let d = u.rem_euclid(l + r);
+                let (p, len, start, end) = if d < *l {
+                    (d, *l, *b, *a)
+                } else {
+                    (d - l, *r, *a, *b)
+                };
+                let factor = if *smooth {
+                    0.5 - (p as f64 * PI / len as f64).cos() / 2.
+                } else {
+                    (p / len) as f64
+                };
+                start + factor * (end - start)
+            }
+            Self::NinePatch([i, j], border, coast, h) => {
+                let dx = (u.abs() - i).max(0.);
+                let dy = (v.abs() - j).max(0.);
+                let distance = (dx * dx + dy * dy).sqrt() - border;
+                if distance < 0. {
+                    *h
+                } else if distance < *coast {
+                    (((distance / coast) as f64 * PI).cos() * (*h / 2.)) + *h / 2.
+                } else {
+                    0.
+                }
+            }
+            Self::Shelving(base, period, strength) => {
+                let z = point(base, u, v);
+                z - (z * TAU / period).sin() * strength
+            }
+            Self::Displacement(base, angle, distance) => {
+                let a = point(angle, u, v);
+                let r = point(distance, u, v);
+                point(
+                    base,
+                    (u as f64 + a.sin() * r) as f32,
+                    (v as f64 + a.cos() * r) as f32,
+                )
+            }
+            Self::Slope(base, scale) => {
+                let gradient = |dx: f32, dy: f32| {
+                    let z1 = point(base, u + dx, v + dy) / scale;
+                    let z2 = point(base, u - dx, v - dy) / scale;
+                    (z1 - z2).abs()
+                        / if dx == 0. || dy == 0. {
+                            2.
+                        } else {
+                            8f64.sqrt()
+                        }
+                };
+                gradient(1., 0.)
+                    .max(gradient(1., 1.))
+                    .max(gradient(0., 1.))
+                    .max(gradient(-1., 1.))
+                    .tan()
+                    .to_degrees()
+            }
+            Self::Transform(base, [ox, oy], [sx, sy], rotation) => {
+                if *sx == 1. && *sy == 1. && *rotation == 0. {
+                    if integer {
+                        return base
+                            .sample((x as i32).wrapping_sub(*ox), (y as i32).wrapping_sub(*oy));
+                    }
+                    return point(base, u - *ox as f32, v - *oy as f32);
+                }
+                let (sin, cos) = rotation.sin_cos();
+                let tx = sx * cos * u as f64 - sx * sin * v as f64 - sx * (*ox as f64);
+                let ty = sy * sin * u as f64 + sy * cos * v as f64 - sy * (*oy as f64);
+                point(base, tx as f32, ty as f32)
+            }
+            Self::Bicubic(base, [w, h], repeat) => {
+                if integer {
+                    return if *repeat {
+                        base.sample((x as i32).rem_euclid(*w), (y as i32).rem_euclid(*h))
+                    } else {
+                        base.sample(x as i32, y as i32)
+                    };
+                }
+                let shift = |a: f32| if a == 0. { a } else { a - a.signum() / 2. };
+                let (a, b) = (shift(u), shift(v));
+                let extend = |n: f32, size: i32| {
+                    if *repeat {
+                        n.rem_euclid(size as f32)
+                    } else if size > 0 {
+                        n.clamp(0., (size - 1) as f32)
+                    } else {
+                        n
+                    }
+                };
+                let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+                let rows = std::array::from_fn(|i| {
+                    let row = std::array::from_fn(|j| {
+                        let z = point(
+                            base,
+                            extend(a.floor() + i as f32 - 1., *w),
+                            extend(b.floor() + j as f32 - 1., *h),
+                        );
+                        if (1..=2).contains(&i) && (1..=2).contains(&j) {
+                            lo = lo.min(z);
+                            hi = hi.max(z);
+                        }
+                        z
+                    });
+                    cubic(row, (b - b.floor()) as f64)
+                });
+                cubic(rows, (a - a.floor()) as f64).max(lo).min(hi)
+            }
+            Self::Noise(noise, height, scale, n) => {
+                let mut sum = 0.;
+                for i in 0..*n {
+                    let coord = |v: f64| (v / 65.537f32 as f64 / scale * (1 << i) as f64) as f32;
+                    sum += noise.at_2d(coord(x), coord(y)) as f64;
+                }
+                (sum / *n as f64 + 0.5) * height
+            }
+        }
+    }
+}
