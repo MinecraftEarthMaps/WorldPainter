@@ -310,11 +310,10 @@ pub(crate) fn level_settings(
     let generator = s.reference(surface.source, "generator");
     let settings = s.reference(generator, "settings");
     let key = "minecraft:overworld";
-    let border = surface.dimension.border.endless_dimension(
-        key,
-        &surface.dimension,
-        s.roof_type(surface.source),
-    );
+    let border = surface
+        .dimension
+        .border
+        .endless_preset(&surface.dimension, s.roof_type(surface.source));
     let (kind, seed) = if border.is_some() {
         ("FLAT", surface.minecraft_seed)
     } else {
@@ -338,9 +337,10 @@ pub(crate) fn level_settings(
             let endless = border.is_some();
             let flat = match border {
                 Some(value) => value,
-                None => crate::border::preset(s, generator, key)?,
+                None => crate::superflat::Preset::load(s, generator, platform_version)?,
             };
-            let options = flat_options(s, settings, flat, endless, platform_version)?;
+            let options =
+                flat_options(s, settings, flat.dimension(key), endless, platform_version)?;
             let options = if platform_version <= 1343 {
                 let biome = if endless {
                     None

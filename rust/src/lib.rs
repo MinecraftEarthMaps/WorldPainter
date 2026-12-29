@@ -73,6 +73,7 @@ mod pockets;
 pub mod post_process;
 pub mod resources;
 mod river;
+mod superflat;
 mod surface_layers;
 pub mod terrain;
 pub mod tile;

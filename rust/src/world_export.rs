@@ -222,12 +222,12 @@ impl World2 {
             (2, "minecraft:the_end", "END"),
         ] {
             if let Some(project) = self.detail(id) {
-                if let Some(flat) = project.dimension.border.endless_dimension(
-                    key,
-                    &project.dimension,
-                    s.roof_type(project.source),
-                ) {
-                    dims.insert(key.to_owned(), flat);
+                if let Some(flat) = project
+                    .dimension
+                    .border
+                    .endless_preset(&project.dimension, s.roof_type(project.source))
+                {
+                    dims.insert(key.to_owned(), flat.dimension(key));
                     continue;
                 }
             }
@@ -251,7 +251,10 @@ impl World2 {
                     continue;
                 }
                 "FLAT" => {
-                    dims.insert(key.to_owned(), crate::border::preset(s, generator, key)?);
+                    dims.insert(
+                        key.to_owned(),
+                        crate::superflat::Preset::load(s, generator, version)?.dimension(key),
+                    );
                     continue;
                 }
                 "LARGE_BIOMES" => ("minecraft:overworld", "minecraft:large_biomes"),

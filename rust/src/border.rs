@@ -269,77 +269,23 @@ impl Edges {
     }
 }
 
-use fastnbt::{nbt, Value};
-
-// SuperflatPreset.toMinecraft1_18_0 and Java118Level.setGenerator
-fn flat(key: &str, biome: &str, layers: Vec<(&str, i32)>, features: bool, lakes: bool) -> Value {
-    let layers = layers
-        .into_iter()
-        .map(|(block, height)| nbt!({"block":block,"height":height}))
-        .collect::<Vec<_>>();
-    nbt!({"type":key,"generator":{"type":"minecraft:flat","settings":{
-    "biome":biome,"features":(features as i8),"lakes":(lakes as i8),"layers":layers,
-    "structures":{"stronghold":{},"structures":{}}
-    }}})
-}
-
-pub(crate) fn preset(s: &Stream, generator: Handle, key: &str) -> Result<Value> {
-    let p = s.reference(generator, "settings");
-    if p == Handle::default() {
-        return Ok(flat(
-            key,
-            "minecraft:plains",
-            vec![
-                ("minecraft:bedrock", 1),
-                ("minecraft:dirt", 2),
-                ("minecraft:grass_block", 1),
-            ],
-            false,
-            false,
-        ));
-    }
-    let biome = s
-        .string_field(p, "biomeName")
-        .or_else(|| {
-            u8::try_from(s.int(p, "biome", -1))
-                .ok()
-                .and_then(crate::mc118::modern_id)
-        })
-        .unwrap_or("minecraft:plains");
-    let mut layers = Vec::new();
-    for layer in s.list(s.reference(p, "layers"))? {
-        layers.push((
-            s.string_field(layer, "materialName")
-                .ok_or("missing Superflat layer material")?,
-            s.int(layer, "thickness", 1),
-        ));
-    }
-    Ok(flat(
-        key,
-        biome,
-        layers,
-        s.int(p, "features", 0) != 0,
-        s.int(p, "lakes", 0) != 0,
-    ))
-}
-
+use crate::superflat::Preset;
 impl Border {
-    pub(crate) fn endless_dimension(
+    pub(crate) fn endless_preset(
         &self,
-        key: &str,
         d: &Dimension,
         roof: Option<&str>,
-    ) -> Option<Value> {
+    ) -> Option<Preset<'static>> {
         if !self.endless {
             return None;
         }
         let kind = self.kind?;
         let biome = match (d.realm, kind) {
-            (Realm::Nether, _) => "minecraft:nether_wastes",
-            (Realm::End, _) => "minecraft:the_end",
-            (_, Kind::Water) => "minecraft:ocean",
-            (_, Kind::Lava) => "minecraft:plains",
-            _ => "minecraft:the_void",
+            (Realm::Nether, _) => 8,
+            (Realm::End, _) => 9,
+            (_, Kind::Water) => 0,
+            (_, Kind::Lava) => 1,
+            _ => 127,
         };
         let (min, max) = d.build_limits();
         let height = max - min;
@@ -393,12 +339,23 @@ impl Border {
                 1,
             ));
         }
-        Some(flat(
-            key,
+        let mut preset = Preset {
             biome,
             layers,
-            wet && d.realm == Realm::Normal,
-            false,
-        ))
+            ..Preset::default()
+        };
+        if wet && d.realm == Realm::Normal {
+            for name in [
+                "mineshaft",
+                "biome_1",
+                "dungeon",
+                "decoration",
+                "oceanmonument",
+            ] {
+                preset.structures.insert(name.into(), Default::default());
+            }
+            preset.features = true;
+        }
+        Some(preset)
     }
 }
