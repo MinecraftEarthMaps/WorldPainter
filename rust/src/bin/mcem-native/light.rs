@@ -3,6 +3,7 @@ use super::*;
 use fastnbt::ByteArray;
 
 type Sky = [u8; H];
+pub(super) type LightColumn = Option<Box<Sky>>;
 
 fn attenuation(name: &str) -> u8 {
     if plants::flower(name) {
@@ -24,6 +25,47 @@ fn attenuation(name: &str) -> u8 {
 }
 
 impl Map {
+    pub fn block_light(&self) -> Vec<LightColumn> {
+        let materials: Vec<_> = self
+            .palette
+            .iter()
+            .map(|v| {
+                let name = trees::name(v);
+                let emission = match name {
+                    "minecraft:lava" => 15,
+                    "minecraft:brown_mushroom" => 1,
+                    _ => 0,
+                };
+                (emission, attenuation(name).max(1))
+            })
+            .collect();
+        let mut light: Vec<LightColumn> = vec![None; self.columns.len()];
+        let mut queue = std::collections::VecDeque::new();
+        for (i, col) in self.columns.iter().enumerate() {
+            for (h, &id) in col.iter().enumerate() {
+                let value = materials[id as usize].0;
+                if value > 0 {
+                    light[i].get_or_insert_with(|| Box::new([0; H]))[h] = value;
+                    if value > 1 {
+                        queue.push_back((i, h));
+                    }
+                }
+            }
+        }
+        while let Some((i, h)) = queue.pop_front() {
+            let value = light[i].as_ref().unwrap()[h];
+            self.grid.neighbors(i, h, |p, y| {
+                let new = value.saturating_sub(materials[self.columns[p][y] as usize].1);
+                if new > 0 && light[p].as_ref().is_none_or(|col| col[y] < new) {
+                    light[p].get_or_insert_with(|| Box::new([0; H]))[y] = new;
+                    if new > 1 {
+                        queue.push_back((p, y));
+                    }
+                }
+            });
+        }
+        light
+    }
     // WPObjectExporter expands the postprocessing box by one column on
     // each side. BlockPropertiesCalculator revisits entire touched chunks,
     // expanding vertically whenever a changed block reaches the limit.
@@ -171,9 +213,7 @@ fn sky_and_lateral_spread() {
         grid: Grid::new((32, 32), 0, 0).unwrap(),
         columns: vec![[AIR; H]; 32 * 32],
         heights: vec![100; 32 * 32],
-        palette: ["air", "bedrock", "dirt", "grass_block", "water"]
-            .map(state)
-            .to_vec(),
+        palette: base_palette(),
         layered: vec![],
         habitat: vec![],
         biomes: vec![],
@@ -194,6 +234,14 @@ fn sky_and_lateral_spread() {
     }
     assert!(!map.flows(33, 101));
     let sky = map.skylight();
+    map.columns[15][50] = LAVA;
+    map.columns[16][50] = WATER;
+    map.columns[17][50] = AIR;
+    let emitted = map.block_light();
+    assert_eq!(emitted[15].as_ref().unwrap()[50], 15);
+    assert_eq!(emitted[16].as_ref().unwrap()[50], 14);
+    assert_eq!(emitted[17].as_ref().unwrap()[50], 13);
+    assert!(emitted[18].is_none());
     assert_eq!(sky[16][110], 0);
     assert_eq!(sky[16][109], 14);
     assert_eq!(sky[15][101], 15);

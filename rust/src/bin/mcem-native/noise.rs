@@ -24,7 +24,7 @@ fn grad(hash: u8, x: f32, y: f32, z: f32) -> f32 {
 }
 impl Noise {
     pub fn new(offset: i64) -> Self {
-        let mut rng = Random::new(SEED + offset);
+        let mut rng = Random::new(SEED.wrapping_add(offset));
         let mut p = std::array::from_fn(|i| i as u8);
         for i in (0..256).rev() {
             p.swap(i, rng.bounded(i as i32 + 1) as usize)

@@ -3,6 +3,7 @@
 import json
 import os
 import subprocess
+import secrets
 from pathlib import Path
 
 from mc_earth_maps.compatibility import catalogue_digest, validate_asset
@@ -26,10 +27,19 @@ BINARY = (
 )
 
 
+UNDERGROUND = ("solid_stone", "underilla", "ores_dirt", "ores_stone")
+
+
 class NativeBackend(WorldPainterBackend):
     """Reuse the installed mask and asset preparation API without Java discovery."""
 
-    def __init__(self):
+    def __init__(self, resource_seed=None):
+        # Reuse offsets across all batches including their overlapping margins.
+        self.resource_seed = (
+            secrets.randbits(63) if resource_seed is None else resource_seed
+        )
+        if not -(1 << 63) <= self.resource_seed < (1 << 63):
+            raise ValueError("Resource seed must be a signed 64-bit integer")
         self.root = resource_root().resolve()
         self.regional_props = None
 
@@ -60,10 +70,10 @@ class NativeBackend(WorldPainterBackend):
             or not -62 <= water_level <= 318
             or project.world.biome_mode != "vanilla"
             or project.minecraft.save_worldpainter
-            or project.minecraft.underground != "solid_stone"
+            or project.minecraft.underground not in UNDERGROUND
         ):
             raise ValueError(
-                "Rust currently requires chunk-aligned vanilla inputs, water level -62..318, Y -64..319, solid underground and no editable .world"
+                "Rust currently requires chunk-aligned vanilla inputs, water level -62..318, Y -64..319, a supported underground mode and no editable .world"
             )
         start = active_time(cancel)
         self.last_timings = {}
@@ -112,7 +122,13 @@ class NativeBackend(WorldPainterBackend):
             str(shift_z),
             "--water-level",
             str(water_level),
+            "--underground",
+            project.minecraft.underground,
+            "--resource-seed",
+            str(self.resource_seed),
         ]
+        if not project.minecraft.remove_lava_lakes:
+            cmd.append("--lava")
         if not project.world.climate_snow:
             cmd.append("--no-climate")
         if project.world.city_details:

@@ -6,7 +6,7 @@ from mc_earth_maps.worldpainter_backend import WorldPainterBackend
 from project import generate, parser
 
 
-def capture_inputs(backend, root):
+def capture_inputs(backend, root, underground="solid_stone"):
     original = backend._run
 
     def capture(arguments, **kwargs):
@@ -17,6 +17,7 @@ def capture_inputs(backend, root):
                 json.dumps(
                     {
                         "args": arguments,
+                        "underground": underground,
                         "env": kwargs["extra_env"],
                         "cwd": str(kwargs["cwd"]),
                     },
@@ -34,5 +35,5 @@ if __name__ == "__main__":
     args = cli.parse_args()
     backend = WorldPainterBackend()
     if args.capture:
-        capture_inputs(backend, args.root.resolve())
+        capture_inputs(backend, args.root.resolve(), args.underground)
     generate(args, backend)

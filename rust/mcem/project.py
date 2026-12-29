@@ -2,7 +2,7 @@
 
 import argparse
 import json
-from native_backend import NativeBackend
+from native_backend import NativeBackend, UNDERGROUND
 import time
 from pathlib import Path
 
@@ -20,6 +20,13 @@ def generate(args, backend):
         raise FileExistsError("Use a new project directory")
     project = MapProject(name="Sogndal", bounds=MapBounds(61.202, 7.038, 61.254, 7.169))
     project.minecraft.water_level = args.water_level
+    project.minecraft.underground = args.underground
+    project.minecraft.remove_lava_lakes = not args.lava
+    if isinstance(backend, NativeBackend) and args.underground in (
+        "ores_dirt",
+        "ores_stone",
+    ):
+        (root / "resource-seed.txt").write_text(f"{backend.resource_seed}\n")
     project.world.resolution_m = args.resolution
     project.world.vertical_exaggeration = 1.5
     project.world.city_details = args.custom
@@ -59,6 +66,8 @@ def parser():
     parser = argparse.ArgumentParser()
     parser.add_argument("root", type=Path)
     parser.add_argument("--cache", type=Path)
+    parser.add_argument("--underground", choices=UNDERGROUND, default="solid_stone")
+    parser.add_argument("--lava", action="store_true", help="Allow lava deposits")
     parser.add_argument("--water-level", type=int, default=62)
     parser.add_argument("--resolution", type=int, default=20, help="Metres per block")
     parser.add_argument(
@@ -73,4 +82,7 @@ def parser():
 
 
 if __name__ == "__main__":
-    generate(parser().parse_args(), NativeBackend())
+    cli = parser()
+    cli.add_argument("--resource-seed", type=int)
+    args = cli.parse_args()
+    generate(args, NativeBackend(args.resource_seed))

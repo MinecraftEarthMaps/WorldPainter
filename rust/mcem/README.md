@@ -20,13 +20,31 @@ Open the completed world under `saves/Sogndal`. The executable can also run dire
 
 ## Scope
 
-This ports the Sogndal vanilla export path. It covers rectangular batches of Anvil regions, Y −64 through 319, configurable sea level, surface and water profiles, biome voting, climate conversions, roads, building materials, bundled NBT and Sponge v2 trees, custom anchors and coverage, leaf distances, skylight and exposed water ticks. The project uses the solid_stone option. The Java bundle reports Dirt as its actual subsurface, which the Rust implementation follows.
+This ports the Sogndal vanilla export path. It covers rectangular batches of Anvil regions, Y −64 through 319, configurable sea level, surface and water profiles, biome voting, climate conversions, roads, building materials, bundled NBT and Sponge v2 trees, custom anchors and coverage, leaf distances, skylight and exposed water ticks. The default is `solid_stone`. See the underground options below.
 
 Use `--water-level Y` on the project driver to prepare inputs and set sea level together (default 62). For direct replay use the effective water level from the capture. Water is restored over the bathymetry mask. Additional 20 m captures at Y=80 (bundled) and Y=42 (custom) passed the same [metadata checks](../results/sogndal-water-levels.json).
 
 The origin and raster dimensions must be multiples of 16 blocks. Coordinates may be negative. Edge regions contain only the supplied chunks. MCEM retains the core regions and supplies surrounding context for features crossing borders. The current batch including its margins must fit in memory. The default is one region per side at 20 m per block. At 10 m per block Sogndal spans four regions, which fit in one batch with `--batch-regions 2`.
 
-Modded palettes, editable .world projects, other underground options, entity-bearing models and arbitrary WorldPainter layers remain outside this profile. Extra masks may be ignored. No changes to the separate MCEM checkout are required.
+Modded palettes, editable .world projects, detailed caves, entity-bearing models and arbitrary WorldPainter layers remain outside this profile. Extra masks may be ignored. No changes to the separate MCEM checkout are required.
+
+## Underground options
+
+The MCEM 1.0.10 Java bundle selects Dirt for both `solid_stone` and `underilla`. It selects the same Dirt configuration with intensity 8 resources for both `ores_stone` and `ores_dirt`. Rust follows those actual settings, including world-coordinate resource fields, overlap precedence, protected bedrock, and riverbeds above deposits. Lava deposits are disabled by default. Pass `--lava` to allow them.
+
+```sh
+"$PYTHON" mcem/project.py target/mines --cache "$CACHE" --offline --underground ores_stone --resource-seed 8844 --lava
+```
+
+The project driver chooses a random signed 64-bit resource seed when omitted and records it in resource-seed.txt for ore worlds. Every batch uses that seed, so adjacent windows share deposits. The standalone Rust CLI accepts the same underground, seed and lava options.
+
+Java draws fresh resource offsets when it creates a dimension. To compare the same fields, the following test copies a local reference capture, selects the ore configuration and reads the random offsets from Java before export. Only the test uses Java. Rust receives the offsets via `--resource-offsets`, without reading any Java world data. Use a fresh output directory. The test checks intermediate Anvil data with the same exclusions as the other metadata checks.
+
+```sh
+"$VERIFY" mcem/resources.py target/vanilla target/ore-check --lava
+```
+
+[Ore comparison results](../results/sogndal-resources.json) cover three bundled layouts and one custom layout. Both lava settings passed. The JVM-free trace also passed on a custom ore project with lava enabled and resource seed 8844.
 
 ## Intermediate save checks at 5947d98
 

@@ -3,6 +3,7 @@
 mod light;
 mod noise;
 mod plants;
+mod resources;
 mod trees;
 use fastnbt::{nbt, LongArray, Value};
 use flate2::{
@@ -49,6 +50,20 @@ impl Grid {
             z,
         })
     }
+    fn subsurface(
+        self,
+        heights: &[usize],
+        i: usize,
+        x: i32,
+        z: i32,
+        noise: &noise::Noise,
+    ) -> usize {
+        let h = heights[i];
+        let depth = 3 + ((noise.sample(x, z, h as i32 - 64) + 0.5) * 4.).round() as usize;
+        let mut bottom = h.saturating_sub(depth);
+        self.neighbors(i, h, |p, _| bottom = bottom.min(heights[p]));
+        bottom
+    }
     fn slope(self, heights: &[usize], i: usize) -> f32 {
         let x = i % self.w;
         if x == 0 || x == self.w - 1 || i < self.w || i >= self.len() - self.w {
@@ -85,7 +100,34 @@ const TUFF: u16 = 14;
 const CYAN_TERRACOTTA: u16 = 15;
 const DEEPSLATE: u16 = 16;
 const DIRT_PATH: u16 = 17;
+const LAVA: u16 = 18;
 type Column = [u16; H];
+
+fn base_palette() -> Vec<Value> {
+    [
+        "air",
+        "bedrock",
+        "dirt",
+        "grass_block[snowy=false]",
+        "water[level=0]",
+        "stone",
+        "sand",
+        "gravel",
+        "clay",
+        "sandstone",
+        "black_concrete",
+        "quartz_bricks",
+        "cobblestone",
+        "coarse_dirt",
+        "tuff",
+        "cyan_terracotta",
+        "deepslate",
+        "dirt_path",
+        "lava[level=0]",
+    ]
+    .map(state)
+    .to_vec()
+}
 
 fn raster(grid: Grid, path: &Path) -> Result<Vec<u16>> {
     let mut d = Decoder::new(BufReader::new(
@@ -305,7 +347,7 @@ impl Map {
         let roads = optional("roads_osm_mask")?;
         let buildings = optional("buildings_mask_osm_mask")?;
         let finish = read("surface_finish")?;
-        let profiles = read("water_profiles")?;
+
         let depth_noise = noise::Noise::new(180728193);
         let mut columns = vec![[AIR; H]; grid.len()];
         let mut layered = vec![false; grid.len()];
@@ -388,10 +430,7 @@ impl Map {
             {
                 let x = grid.x + (i % grid.w) as i32;
                 let z = grid.z + (i / grid.w) as i32;
-                let depth =
-                    3 + ((depth_noise.sample(x, z, h as i32 - 64) + 0.5) * 4.).round() as usize;
-                let mut bottom = h.saturating_sub(depth);
-                grid.neighbors(i, h, |p, _| bottom = bottom.min(heights[p]));
+                let bottom = grid.subsurface(&heights, i, x, z, &depth_noise);
                 if top == DIRT_PATH {
                     c[h] = top;
                 } else if top == COBBLE {
@@ -429,6 +468,23 @@ impl Map {
             if wet[i] != 0 && h < sea {
                 c[h + 1..=sea].fill(WATER)
             }
+        }
+        let palette = base_palette();
+        Ok(Self {
+            deferred: Default::default(),
+            grid,
+            columns,
+            heights,
+            habitat,
+            layered,
+            biomes,
+            palette,
+        })
+    }
+    fn water_profiles(&mut self, dir: &Path) -> Result<()> {
+        let profiles = raster(self.grid, &dir.join("water_profiles.tif"))?;
+        for (i, c) in self.columns.iter_mut().enumerate() {
+            let h = self.heights[i];
             let code = profiles[i] as usize;
             if code != 0 {
                 let depth = code % 64;
@@ -442,43 +498,12 @@ impl Map {
                 );
             }
         }
-        let palette = [
-            "air",
-            "bedrock",
-            "dirt",
-            "grass_block[snowy=false]",
-            "water[level=0]",
-            "stone",
-            "sand",
-            "gravel",
-            "clay",
-            "sandstone",
-            "black_concrete",
-            "quartz_bricks",
-            "cobblestone",
-            "coarse_dirt",
-            "tuff",
-            "cyan_terracotta",
-            "deepslate",
-            "dirt_path",
-        ]
-        .map(state)
-        .to_vec();
-        Ok(Self {
-            deferred: Default::default(),
-            grid,
-            columns,
-            heights,
-            habitat,
-            layered,
-            biomes,
-            palette,
-        })
+        Ok(())
     }
     fn flows(&self, i: usize, h: usize) -> bool {
         let grid = self.grid;
         let col = &self.columns[i];
-        if col[h] != WATER || h == 0 || col[h - 1] == WATER {
+        if !matches!(col[h], WATER | LAVA) || h == 0 || col[h - 1] == col[h] {
             return false;
         }
         // Beyond the exported world the postprocessor sees air.
@@ -492,7 +517,8 @@ impl Map {
         let mut exposed = false;
         grid.neighbors(i, h, |p, y| {
             let id = self.columns[p][y];
-            exposed |= y <= h && id != WATER && trees::soft(&self.palette[id as usize]);
+            exposed |=
+                y <= h && id != col[h] && (id == LAVA || trees::soft(&self.palette[id as usize]));
         });
         exposed
     }
@@ -501,6 +527,7 @@ impl Map {
         x: usize,
         z: usize,
         sky: &[[u8; H]],
+        block_light: &[light::LightColumn],
         random: &mut wp_slope::random::Random,
     ) -> Result<Vec<u8>> {
         let grid = self.grid;
@@ -541,15 +568,16 @@ impl Map {
             for (j, col) in cols.iter().enumerate() {
                 let i = start + j / 16 * grid.w + j % 16;
                 for h in sy * 16..sy * 16 + 16 {
-                    if trees::name(&self.palette[col[h] as usize]) == "minecraft:brown_mushroom" {
+                    if let Some(value) = block_light[i].as_ref().map(|c| c[h]).filter(|v| *v != 0) {
                         let data = emitted.get_or_insert_with(|| vec![0i8; 2048]);
-                        data[h % 16 * 128 + j / 2] |= 1 << (4 * (j % 2));
+                        data[h % 16 * 128 + j / 2] |= (value as i8) << (4 * (j % 2));
                     }
                     if self.flows(i, h) {
                         ticks.push((
                             grid.x + (i % grid.w) as i32,
                             grid.z + (i / grid.w) as i32,
                             h as i32 - 64,
+                            col[h],
                         ));
                     }
                 }
@@ -566,9 +594,14 @@ impl Map {
         ticks.sort_unstable();
         let ticks: Vec<_> = ticks
             .into_iter()
-            .map(|(x, z, y)| {
+            .map(|(x, z, y, fluid)| {
+                let id = if fluid == LAVA {
+                    "minecraft:lava"
+                } else {
+                    "minecraft:water"
+                };
                 let delay = random.bounded(30) + 1;
-                nbt!({"i":"minecraft:water","x":x,"y":y,"z":z,"t":delay,"p":0})
+                nbt!({"i":id,"x":x,"y":y,"z":z,"t":delay,"p":0})
             })
             .collect();
         let tag = nbt!({"DataVersion":2860,"xPos":grid.x/16+x as i32,"zPos":grid.z/16+z as i32,"yPos":-4,"Status":"full","isLightOn":1i8,"LastUpdate":0i64,"InhabitedTime":0i64,"Heightmaps":{},"block_entities":[],"fluid_ticks":ticks,"sections":sections});
@@ -583,12 +616,13 @@ impl Map {
 
         let grid = self.grid;
         let mut random = wp_slope::random::Random::new(ms);
+        let block_light = self.block_light();
         anvil::regions(
             &region,
             [grid.x / 16, grid.z / 16],
             [grid.w / 16, grid.d / 16],
             (ms / 1000) as u32,
-            |x, z| self.chunk(x, z, sky, &mut random),
+            |x, z| self.chunk(x, z, sky, &block_light, &mut random),
         )?;
         let mut zip = GzEncoder::new(File::create(out.join("level.dat"))?, Compression::default());
         let y = self.columns[grid.len() / 2 + grid.w / 2]
@@ -647,6 +681,10 @@ fn packed(
 }
 fn main() -> Result<()> {
     let mut args: Vec<_> = std::env::args().skip(1).collect();
+    let mut underground = "solid_stone".to_string();
+    let mut replay = None;
+    let mut resource_seed = None;
+    let mut lava = false;
     let mut climate = true;
     let mut city = false;
     let mut level = 62i32;
@@ -655,6 +693,17 @@ fn main() -> Result<()> {
         while let Some(arg) = flags.next() {
             match arg.as_str() {
                 "--city" => city = true,
+                "--underground" => underground = flags.next().ok_or("missing underground mode")?,
+                "--resource-seed" => {
+                    resource_seed = Some(
+                        flags
+                            .next()
+                            .ok_or("missing resource seed")?
+                            .parse::<i64>()?,
+                    )
+                }
+                "--resource-offsets" => replay = Some(flags.next().ok_or("missing offset file")?),
+                "--lava" => lava = true,
                 "--no-climate" => climate = false,
                 "--water-level" => level = flags.next().ok_or("missing water level")?.parse()?,
                 _ => args.push(arg),
@@ -664,10 +713,13 @@ fn main() -> Result<()> {
     if !(-62..=318).contains(&level) {
         return Err("water level must be between -62 and 318".into());
     }
+    if replay.is_some() && resource_seed.is_some() {
+        return Err("choose either a resource seed or captured offsets".into());
+    }
     let sea = (level + 64) as usize;
     if !matches!(args.len(), 4 | 6) {
         return Err(
-            "usage: mcem-native INPUTS WORLD TREE_ROOT SPECS [ORIGIN_X ORIGIN_Z] [--city] [--water-level Y] [--no-climate]".into(),
+            "usage: mcem-native INPUTS WORLD TREE_ROOT SPECS [ORIGIN_X ORIGIN_Z] [--city] [--water-level Y] [--no-climate] [--underground MODE] [--resource-seed N | --resource-offsets FILE] [--lava]".into(),
         );
     }
     let (x, z) = if args.len() == 6 {
@@ -676,6 +728,16 @@ fn main() -> Result<()> {
         (0, 0)
     };
     let mut map = Map::load(Path::new(&args[0]), x, z, sea, city, climate)?;
+    match underground.as_str() {
+        "solid_stone" | "underilla" => {}
+        "ores_stone" | "ores_dirt" => {
+            let seed = resource_seed
+                .unwrap_or(SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos() as i64);
+            map.resources(seed, replay.as_deref().map(Path::new), lava)?;
+        }
+        _ => return Err(format!("unsupported underground mode {underground}").into()),
+    }
+    map.water_profiles(Path::new(&args[0]))?;
     map.decorate(Path::new(&args[0]), sea)?;
     let sky = map.trees(Path::new(&args[0]), Path::new(&args[2]), &args[3])?;
     map.save(Path::new(&args[1]), &sky)

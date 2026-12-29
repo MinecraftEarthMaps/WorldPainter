@@ -47,7 +47,13 @@ def export(root, dest, native, *, measure=True):
             args[3],
             "--water-level",
             args[9],
+            "--underground",
+            recipe.get("underground", "solid_stone"),
         ]
+        if env.get("MCEM_REMOVE_LAVA") != "1":
+            cmd.append("--lava")
+        if recipe.get("resource_offsets"):
+            cmd.extend(["--resource-offsets", root / recipe["resource_offsets"]])
         if args[21] == "0":
             cmd.append("--no-climate")
         if args[22] == "1":
