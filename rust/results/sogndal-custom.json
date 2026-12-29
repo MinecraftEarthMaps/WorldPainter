@@ -1,0 +1,75 @@
+{
+  "tiff_sha256": "2b52a82ea3252b5199f5fe154d3cbf5cc8b7a2a844a669cdd585547db1379f12",
+  "chunks_per_pair": 1024,
+  "runs": [
+    {
+      "java": {
+        "seconds": 16.88320727500013,
+        "rss_kib": 743676
+      },
+      "hybrid": {
+        "seconds": 15.8605698880001,
+        "rss_kib": 648344
+      },
+      "passes": 137,
+      "writes": 1480479,
+      "rendered": 1398,
+      "deferred": 59,
+      "fluid_delay_differences": 444
+    },
+    {
+      "hybrid": {
+        "seconds": 15.271852439999748,
+        "rss_kib": 644812
+      },
+      "java": {
+        "seconds": 18.090472203999525,
+        "rss_kib": 758560
+      },
+      "passes": 137,
+      "writes": 1480479,
+      "rendered": 1398,
+      "deferred": 59,
+      "fluid_delay_differences": 443
+    },
+    {
+      "java": {
+        "seconds": 18.62009785599912,
+        "rss_kib": 714636
+      },
+      "hybrid": {
+        "seconds": 16.557079748001343,
+        "rss_kib": 644824
+      },
+      "passes": 137,
+      "writes": 1480479,
+      "rendered": 1398,
+      "deferred": 59,
+      "fluid_delay_differences": 438
+    },
+    {
+      "hybrid": {
+        "seconds": 16.719579888000226,
+        "rss_kib": 649548
+      },
+      "java": {
+        "seconds": 18.078365389999817,
+        "rss_kib": 753452
+      },
+      "passes": 137,
+      "writes": 1480479,
+      "rendered": 1398,
+      "deferred": 59,
+      "fluid_delay_differences": 446
+    }
+  ],
+  "java": {
+    "seconds": 18.08441879699967,
+    "rss_kib": 748564.0
+  },
+  "hybrid": {
+    "seconds": 16.20882481800072,
+    "rss_kib": 646584.0
+  },
+  "speedup": 1.1157143716499427
+}
