@@ -151,19 +151,34 @@ impl Transform {
         format!("{name}[{}]", fields.join(","))
     }
     pub fn entity(self, tag: &mut Value) {
+        // MirroredObject and RotatedObject are only wrapped when a
+        // transform was selected. Preserve an unmodified negative yaw.
+        if self.mirror == Mirror::None && self.turns == 0 {
+            return;
+        }
         let Value::Compound(fields) = tag else { return };
-        if let Some(Value::List(rot)) = fields.get_mut("Rotation") {
+        let rotation = fields
+            .entry("Rotation".to_owned())
+            .or_insert_with(|| Value::List(vec![Value::Float(0.); 2]));
+        if let Value::List(rot) = rotation {
             if let Some(Value::Float(yaw)) = rot.first_mut() {
-                let angle = match self.mirror {
-                    Mirror::X => -*yaw,
-                    Mirror::Y => 180. - *yaw,
+                *yaw = match self.mirror {
+                    Mirror::X => (-*yaw).rem_euclid(360.),
+                    Mirror::Y => (180. - *yaw).rem_euclid(360.),
                     Mirror::None => *yaw,
                 };
-                *yaw = (angle + self.turns as f32 * 90.).rem_euclid(360.);
+                if self.turns != 0 {
+                    *yaw = (*yaw + self.turns as f32 * 90.).rem_euclid(360.);
+                }
             }
         }
         if self.mirror != Mirror::None {
-            if let Some(Value::List(motion)) = fields.get_mut("Motion") {
+            // Entity.mirror negates one velocity component. Entity.rotate
+            // leaves the velocity unchanged.
+            let velocity = fields
+                .entry("Motion".to_owned())
+                .or_insert_with(|| Value::List(vec![Value::Double(0.); 3]));
+            if let Value::List(motion) = velocity {
                 if let Some(Value::Double(v)) =
                     motion.get_mut(if self.mirror == Mirror::X { 0 } else { 2 })
                 {
@@ -177,6 +192,16 @@ impl Transform {
                     *v = values[self.angle(i as i32, 4) as usize];
                 }
             }
+        }
+    }
+}
+
+/// Entity.setPos also updates the attachment block for hanging entities.
+pub(crate) fn set_position(fields: &mut std::collections::HashMap<String, Value>, pos: [f64; 3]) {
+    fields.insert("Pos".into(), Value::List(pos.map(Value::Double).to_vec()));
+    if fields.contains_key("TileX") {
+        for (key, n) in ["TileX", "TileY", "TileZ"].into_iter().zip(pos) {
+            fields.insert(key.into(), Value::Int(n.floor() as i32));
         }
     }
 }

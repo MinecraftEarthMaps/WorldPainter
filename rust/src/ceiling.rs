@@ -91,9 +91,10 @@ fn translate(
 pub(crate) fn flip_entities(chunk: &mut Chunk, axis: i32, counts: (usize, usize)) {
     for tag in &mut chunk.nbt.entities[counts.0..] {
         if let Value::Compound(fields) = tag {
-            if let Some(Value::List(pos)) = fields.get_mut("Pos") {
-                if let Some(Value::Double(y)) = pos.get_mut(1) {
-                    *y = axis as f64 - *y;
+            if let Some(Value::List(pos)) = fields.get("Pos") {
+                if let [Value::Double(x), Value::Double(y), Value::Double(z)] = pos.as_slice() {
+                    let flipped = [*x, axis as f64 - *y, *z];
+                    crate::objects::transform::set_position(fields, flipped);
                 }
             }
         }

@@ -256,10 +256,7 @@ impl Renderer<'_> {
                 let Value::Compound(fields) = &mut tag else {
                     continue;
                 };
-                fields.insert(
-                    "Pos".into(),
-                    Value::List([x, z, y].map(Value::Double).to_vec()),
-                );
+                super::transform::set_position(fields, [x, z, y]);
                 let (most, least) = uuid::Uuid::new_v4().as_u64_pair();
                 fields.remove("UUID");
                 fields.insert("UUIDMost".into(), Value::Long(most as i64));
