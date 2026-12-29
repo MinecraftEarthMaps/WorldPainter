@@ -264,7 +264,11 @@ impl SecondPassLayerExporter for Bo2LayerExporter {
         region: &mut Region,
         p: &mut NamedPalette,
     ) -> Result<()> {
-        let coords: Vec<_> = region.chunks.keys().copied().collect();
+        // Bo2LayerExporter walks the full 544-block area. A missing chunk
+        // can still supply a displaced anchor or an overhanging object.
+        let (rx, ry) = region.coords;
+        let chunks = |r: i32| (r * 32 - 1)..=(r * 32 + 32);
+        let coords = chunks(rx).flat_map(|x| chunks(ry).map(move |y| (x, y)));
         let mut w = Renderer {
             region,
             d,
@@ -284,7 +288,7 @@ impl SecondPassLayerExporter for Bo2LayerExporter {
             let mut provider = Random::new(seed);
             for dx in 0..16 {
                 for dy in 0..16 {
-                    let (xx, yy) = (cx * 16 + dx, cy * 16 + dy);
+                    let (xx, yy) = ((cx << 4) + dx, (cy << 4) + dy);
                     if xx % self.grid[0] != 0 || yy % self.grid[1] != 0 {
                         continue;
                     }
