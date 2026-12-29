@@ -19,6 +19,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+pub mod backup;
+
 pub(crate) const MC_26_1: i32 = 4786;
 
 fn write_nbt(file: &File, tag: &Value) -> Result<()> {
