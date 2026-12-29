@@ -110,7 +110,13 @@ impl PostProcessor {
                     && above >> 4 == 0
                     && sides(x, y)
                         .into_iter()
-                        .all(|(a, b)| r.block(a, b, i as i32).is_none_or(|v| v == air)) =>
+                        // Java compares only the block type. Nonzero metadata
+                        // on air does not support fire.
+                        .all(|(a, b)| {
+                            r.block(a, b, i as i32).is_none_or(|v| {
+                                p.numbers()[v as usize].is_some_and(|n| n >> 4 == 0)
+                            })
+                        }) =>
                 {
                     id = air
                 }

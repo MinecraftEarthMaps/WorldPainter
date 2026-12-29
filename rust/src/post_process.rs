@@ -47,6 +47,39 @@ fn large(name: &str) -> bool {
         "sunflower" | "lilac" | "tall_grass" | "large_fern" | "rose_bush" | "peony"
     )
 }
+// Java1_15PostProcessor repairs the legacy ID (175:8..15), not every
+// modern upper flower. A modern mismatched pair must go through the normal
+// half checks, even when the lower half belongs to a different species.
+fn legacy_upper(p: &NamedPalette, id: MaterialId, below: MaterialId) -> bool {
+    p.name(id) == "legacy:block_175"
+        && crate::numbered::identity_number(p.state(id)).is_some_and(|n| n & 8 != 0)
+        && crate::numbered::identity_number(p.state(below)).is_some_and(|n| n >> 4 == 175)
+}
+
+fn concrete_powder(name: &str) -> bool {
+    matches!(
+        name.strip_suffix("_concrete_powder"),
+        Some(
+            "white"
+                | "orange"
+                | "magenta"
+                | "light_blue"
+                | "yellow"
+                | "lime"
+                | "pink"
+                | "gray"
+                | "light_gray"
+                | "cyan"
+                | "purple"
+                | "blue"
+                | "brown"
+                | "green"
+                | "red"
+                | "black"
+        )
+    )
+}
+
 fn property<'a>(state: &'a str, key: &str) -> Option<&'a str> {
     state
         .split_once('[')?
@@ -88,16 +121,21 @@ fn valid_plant(p: &NamedPalette, below: MaterialId, id: MaterialId, above: Mater
             ),
             "wheat" => base == "farmland",
             n if large(n) => property(p.state(id), "half") != Some("lower") || soil,
-            "cactus" => matches!(base, "sand" | "red_sand" | "cactus"),
+            // These Java rules compare canonical Material constants by
+            // identity, while their other alternatives match only the name.
+            "cactus" => matches!(p.state(below), "sand" | "red_sand") || base == "cactus",
             "sugar_cane" => dirt || matches!(base, "sand" | "red_sand" | "sugar_cane"),
-            "nether_wart" => base == "soul_sand",
-            "chorus_flower" | "chorus_plant" => matches!(base, "end_stone" | "chorus_plant"),
+            "nether_wart" => p.state(below) == "soul_sand",
+            "chorus_flower" | "chorus_plant" => {
+                p.state(below) == "end_stone" || base == "chorus_plant"
+            }
             "kelp" | "kelp_plant" | "tall_seagrass" => {
                 natural || matches!(base, "kelp" | "kelp_plant" | "tall_seagrass")
             }
             "seagrass" | "sea_pickle" => natural,
             n if n
-                .trim_start_matches("dead_")
+                .strip_prefix("dead_")
+                .unwrap_or(n)
                 .split_once('_')
                 .is_some_and(|(kind, suffix)| {
                     matches!(kind, "tube" | "brain" | "bubble" | "fire" | "horn")
@@ -204,7 +242,17 @@ fn sides(x: i32, y: i32) -> [(i32, i32); 4] {
 }
 impl PostProcessor {
     pub fn load(s: &Stream, dimension: Handle) -> Self {
-        let h = s.reference(dimension, "exportSettings");
+        let settings = s.reference(dimension, "exportSettings");
+        // Both Java post-processors fall back to JavaExportSettings defaults
+        // when a different platform's settings object is attached.
+        let h = if s.instance_of(
+            settings,
+            "org.pepsoft.worldpainter.platforms.JavaExportSettings",
+        ) {
+            settings
+        } else {
+            Handle::default()
+        };
         let mode = |key, default| match s.string_field(h, key) {
             Some("DROP") => FloatMode::Drop,
             Some("SUPPORT") => FloatMode::Support,
@@ -350,7 +398,9 @@ impl PostProcessor {
                         } else {
                             "minecraft:flowing_water"
                         }
-                    } else if p.state(id).contains("level=0") || !p.state(id).contains("level=") {
+                    } else if property(p.state(id), "level")
+                        .is_none_or(|v| v.parse::<i32>() == Ok(0))
+                    {
                         "minecraft:lava"
                     } else {
                         "minecraft:flowing_lava"
@@ -409,7 +459,7 @@ impl PostProcessor {
             if matches!(
                 base,
                 "grass_block" | "mycelium" | "farmland" | "dirt_path" | "grass_path"
-            ) && (info.contains_water || p.name(id) == "ice" || info.opacity == 15)
+            ) && (info.contains_water || p.state(id) == "ice" || info.opacity == 15)
             {
                 below = p.intern("dirt")?;
                 col[i - 1] = below;
@@ -430,10 +480,7 @@ impl PostProcessor {
                     col[i - 1] = below;
                 }
             }
-            if large(p.name(id))
-                && property(p.state(id), "half") == Some("upper")
-                && large(p.name(below))
-            {
+            if legacy_upper(p, id, below) {
                 id = p.with_property(below, "half", "upper")?;
             }
             let ground = p.properties(below);
@@ -441,7 +488,7 @@ impl PostProcessor {
             let float = match name {
                 "sand" | "red_sand" => self.sand,
                 "gravel" => self.gravel,
-                n if !n.contains(':') && n.ends_with("_concrete_powder") => self.cement,
+                n if concrete_powder(n) => self.cement,
                 _ => FloatMode::Leave,
             };
             if ground.very_insubstantial && float != FloatMode::Leave {
@@ -452,14 +499,16 @@ impl PostProcessor {
                     continue;
                 }
                 id = p.intern(match name {
-                    "sand" => "sandstone",
-                    "red_sand" => "red_sandstone",
+                    "red_sand" if p.state(id) == "red_sand" => "red_sandstone",
+                    "sand" | "red_sand" => "sandstone",
                     _ => "stone",
                 })?;
             } else if name == "lava" && ground.very_insubstantial && !ground.lava {
                 drop_fluid(col, i, p, self.lava)?;
             } else if (name == "snow"
-                && (ground.empty || matches!(p.name(below), "ice" | "snow" | "packed_ice")))
+                && (ground.empty
+                    || p.name(below) == "snow"
+                    || matches!(p.state(below), "ice" | "packed_ice")))
                 || (name == "fire"
                     && ground.empty
                     && p.properties(above).empty
