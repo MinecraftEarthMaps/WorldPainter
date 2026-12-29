@@ -99,9 +99,6 @@ impl World2 {
                 nbt!({"dimension":"minecraft:overworld","pos":pos,"yaw":0i32,"pitch":0i32}),
             );
         }
-        if version >= 3837 {
-            data.remove("SpawnDimension");
-        }
         data.insert("DataVersion".into(), Value::Int(version));
         data.insert(
             "Version".into(),
@@ -131,6 +128,8 @@ impl World2 {
             "Difficulty".into(),
             Value::Byte(if hard {
                 3
+            } else if s.int(w, "wpVersion", 0) < 2 {
+                2
             } else {
                 s.int(w, "difficulty", 2) as i8
             }),
@@ -165,6 +164,7 @@ impl World2 {
         );
         let seed = surface.minecraft_seed;
         if version == 0 {
+            data.retain(|key, _| !key.starts_with("Border"));
             data.remove("Version");
             data.remove("DataVersion");
             data.insert("version".into(), Value::Int(0x4abc));
