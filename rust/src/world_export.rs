@@ -155,7 +155,8 @@ impl World2 {
 
     fn passes<'a>(
         &self,
-        project: &'a ProjectDimension,
+        project: &ProjectDimension,
+        d: &'a crate::dimension::Dimension,
     ) -> Result<(
         WorldPainterChunkFactory<'a>,
         NamedPalette,
@@ -163,7 +164,6 @@ impl World2 {
     )> {
         let s = &self.stream;
         let h = project.source;
-        let d = &project.dimension;
         let mut factory = WorldPainterChunkFactory::new(d);
         factory.supports_population = true;
         factory.top_relative = s.string_field(h, "topLayerAnchor") == Some("TERRAIN");
@@ -212,24 +212,29 @@ impl World2 {
                 _ => return Err("unsupported realm".into()),
             };
             let h = project.source;
-            let (mut factory, mut palette, mut second_pass) = self.passes(project)?;
+            let surface = self.expanded_dimension(&project.dimension)?;
+            let (mut factory, mut palette, mut second_pass) = self.passes(project, &surface)?;
             let ceiling_project = self.dimensions.get(&crate::world_io::Anchor {
                 invert: true,
                 ..a.clone()
             });
-            let mut ceiling = if let Some(upper) = ceiling_project {
-                let (factory, palette, layers) = self.passes(upper)?;
-                Some(crate::ceiling::Ceiling {
-                    factory,
-                    palette,
-                    layers,
-                    height: upper.ceiling_height,
-                    to_floor: Vec::new(),
-                    to_ceiling: Vec::new(),
-                })
-            } else {
-                None
-            };
+            let upper_dimension = ceiling_project
+                .map(|upper| self.expanded_dimension(&upper.dimension))
+                .transpose()?;
+            let mut ceiling =
+                if let (Some(upper), Some(dim)) = (ceiling_project, upper_dimension.as_deref()) {
+                    let (factory, palette, layers) = self.passes(upper, dim)?;
+                    Some(crate::ceiling::Ceiling {
+                        factory,
+                        palette,
+                        layers,
+                        height: upper.ceiling_height,
+                        to_floor: Vec::new(),
+                        to_ceiling: Vec::new(),
+                    })
+                } else {
+                    None
+                };
             for field in ["border", "wallType"] {
                 if s.reference(h, field) != Handle::default() {
                     pending.insert(format!("dimension {} {field}", a.dim));
@@ -242,6 +247,7 @@ impl World2 {
                         "Resources"
                             | "Frost"
                             | "Bo2Layer"
+                            | "CombinedLayer"
                             | "PineForest"
                             | "DeciduousForest"
                             | "SwampLand"

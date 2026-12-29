@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! WPCore Dimension. Coordinates are WorldPainter X/Y with vertical Z.
 use crate::{perlin::PerlinNoise, terrain::Terrain, tile::*};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Realm {
@@ -10,6 +10,7 @@ pub enum Realm {
     End,
 }
 
+#[derive(Clone)]
 pub struct TopLayer {
     pub minimum: i32,
     pub variation: i32,
@@ -48,6 +49,7 @@ impl TopLayer {
     }
 }
 
+#[derive(Clone)]
 pub struct Dimension {
     pub realm: Realm,
     pub top_layer: TopLayer,
@@ -58,7 +60,7 @@ pub struct Dimension {
     seed: i64,
     min: i32,
     max: i32,
-    tiles: BTreeMap<(i32, i32), Tile>,
+    tiles: BTreeMap<(i32, i32), Arc<Tile>>,
     terrain_biomes: [Option<u8>; 256],
 }
 impl Dimension {
@@ -88,7 +90,7 @@ impl Dimension {
         self.terrain_biomes[terrain.0 as usize] = biome;
     }
     pub fn tiles(&self) -> impl Iterator<Item = &Tile> {
-        self.tiles.values()
+        self.tiles.values().map(Arc::as_ref)
     }
     pub(crate) fn tiles_in(
         &self,
@@ -98,18 +100,20 @@ impl Dimension {
         self.tiles
             .range((x0, i32::MIN)..=(x1, i32::MAX))
             .filter(move |((_, y), _)| (y0..=y1).contains(y))
-            .map(|(_, tile)| tile)
+            .map(|(_, tile)| tile.as_ref())
     }
     pub fn ensure_tile(&mut self, tx: i32, ty: i32) -> &mut Tile {
-        self.tiles
-            .entry((tx, ty))
-            .or_insert_with(|| Tile::new(tx, ty, self.min, self.max))
+        Arc::make_mut(
+            self.tiles
+                .entry((tx, ty))
+                .or_insert_with(|| Arc::new(Tile::new(tx, ty, self.min, self.max))),
+        )
     }
     pub fn remove_tile(&mut self, tx: i32, ty: i32) -> Option<Tile> {
-        self.tiles.remove(&(tx, ty))
+        self.tiles.remove(&(tx, ty)).map(Arc::unwrap_or_clone)
     }
     pub fn tile(&self, tx: i32, ty: i32) -> Option<&Tile> {
-        self.tiles.get(&(tx, ty))
+        self.tiles.get(&(tx, ty)).map(Arc::as_ref)
     }
     pub fn at(&self, x: i32, y: i32) -> Option<(&Tile, usize, usize)> {
         Some((
@@ -120,7 +124,7 @@ impl Dimension {
     }
     pub fn at_mut(&mut self, x: i32, y: i32) -> Option<(&mut Tile, usize, usize)> {
         Some((
-            self.tiles.get_mut(&(x >> 7, y >> 7))?,
+            Arc::make_mut(self.tiles.get_mut(&(x >> 7, y >> 7))?),
             (x & 127) as usize,
             (y & 127) as usize,
         ))

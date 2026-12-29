@@ -2,6 +2,7 @@
 //! WorldPainter FastPerlin 3D noise with Java float rounding.
 use crate::random::Random;
 const SCALE: f32 = 16.411;
+#[derive(Clone)]
 pub struct PerlinNoise([u8; 256]);
 fn fade(t: f32) -> f32 {
     t * t * t * t.mul_add(t.mul_add(6., -15.), 10.)

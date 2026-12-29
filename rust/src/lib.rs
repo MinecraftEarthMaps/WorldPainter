@@ -45,6 +45,7 @@ pub mod random;
 pub mod block_properties;
 pub mod ceiling;
 pub mod chunk_factory;
+pub mod combined;
 pub mod dimension;
 pub mod export;
 pub mod frost;

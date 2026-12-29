@@ -86,8 +86,8 @@ impl Stream {
     }
 }
 
-type Layers = HashMap<String, (Layer, Handle)>;
-fn layer(s: &Stream, h: Handle, layers: &mut Layers) -> Result<Layer> {
+pub(crate) type Layers = HashMap<String, (Layer, Handle)>;
+pub(crate) fn layer(s: &Stream, h: Handle, layers: &mut Layers) -> Result<Layer> {
     let class = s.class_name(h).ok_or("missing layer class")?;
     let id = s
         .string_field(h, "id")
@@ -296,6 +296,7 @@ impl World2 {
         if dimensions.is_empty() {
             return Err("world has no dimensions".into());
         }
+        crate::combined::register_children(&s, &mut layers)?;
         Ok(Self {
             name,
             spawn,
