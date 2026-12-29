@@ -67,6 +67,14 @@ translations. Dimension scaling currently requires a height map tile factory
 with a supported theme. Progress callbacks report completion per dimension.
 They cannot interrupt a native transformation partway through a dimension.
 
+Scripts can construct `World2` and `Dimension` objects and add or remove
+dimensions. Both `visitTiles()` and `visitTilesForEditing()` accept filters,
+brush bounds and progress callbacks. They snapshot tile coordinates before
+calling the visitor. As in Java, `forFilter()` can skip whole tiles, but the
+visitor must still apply the filter to individual blocks. Block and chunk
+selection masks persist in saved projects. Event inhibition tracks nesting
+during edits. Java listener notifications are not implemented.
+
 Scripts can create and edit `TunnelLayer` objects, including their ordered
 floor and roof decoration lists. The floor update methods operate on an
 existing cave or floating floor dimension. They use WorldPainter's separate

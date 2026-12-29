@@ -172,6 +172,11 @@ impl Dimension {
     pub fn tile_count(&self) -> usize {
         self.tiles.len()
     }
+    pub fn visit_order(&self) -> Vec<(i32, i32)> {
+        let mut coords = self.ordered_tiles();
+        crate::export::point_order::sort_copy(&mut coords);
+        coords
+    }
     pub fn ordered_tiles(&self) -> Vec<(i32, i32)> {
         let mut keys = self.live_tile_order();
         if let Some(table) = &self.edited_order {

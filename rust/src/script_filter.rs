@@ -6,8 +6,10 @@ use crate::{
     anvil::Result,
     dimension::Dimension,
     terrain::Terrain,
-    tile::{round_height, DataSize, Layer, ANNOTATIONS, BIOME, FLOOD_WITH_LAVA},
-    world_io::World2,
+    tile::{
+        round_height, DataSize, Layer, ANNOTATIONS, BIOME, FLOOD_WITH_LAVA, SELECTION_BLOCK,
+        SELECTION_CHUNK,
+    },
 };
 
 #[derive(Clone, Copy)]
@@ -82,7 +84,6 @@ pub struct ScriptFilter {
     feather: bool,
     slope: Option<(f32, bool)>,
     in_selection: Option<bool>,
-    selections: [Option<Layer>; 2],
 }
 
 impl ScriptFilter {
@@ -191,26 +192,13 @@ impl ScriptFilter {
         Ok(())
     }
 
-    /// Resolve the selection masks in the target project before mapping.
-    /// Projects without these layers have an empty selection.
-    pub fn bind_world(&mut self, world: &World2) {
-        self.selections = [
-            "org.pepsoft.worldpainter.selection.SelectionChunk",
-            "org.pepsoft.worldpainter.selection.SelectionBlock",
-        ]
-        .map(|id| world.layers.get(id).map(|&(layer, _)| layer));
-    }
-
     pub fn modify_strength(&self, d: &Dimension, x: i32, y: i32, strength: f32) -> f32 {
         if strength <= 0.0 || strength.is_nan() {
             return 0.0;
         }
         if let Some(inside) = self.in_selection {
-            let selected = self
-                .selections
-                .iter()
-                .flatten()
-                .any(|&l| d.value(l, x, y) != 0);
+            let selected =
+                d.value(SELECTION_CHUNK, x, y) != 0 || d.value(SELECTION_BLOCK, x, y) != 0;
             if inside != selected {
                 return 0.0;
             }

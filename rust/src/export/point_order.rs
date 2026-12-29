@@ -73,6 +73,13 @@ pub(crate) fn sort(points: &mut [Coordinates]) {
     sort_with_capacity(points, 16);
 }
 
+// HashSet(Collection) starts with a HashMap sized for at least twelve
+// entries, with the source key set supplying the insertion order.
+pub(crate) fn sort_copy(points: &mut [Coordinates]) {
+    let capacity = (points.len().max(12) * 4).div_ceil(3).next_power_of_two();
+    sort_with_capacity(points, capacity);
+}
+
 // HashSet.readObject sizes its backing map from the serialized count.
 // Unlike a default-constructed HashSet this can start below 16 buckets.
 pub(crate) fn sort_saved(points: &mut [Coordinates]) {

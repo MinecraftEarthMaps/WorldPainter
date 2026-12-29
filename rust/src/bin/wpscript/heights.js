@@ -7,6 +7,11 @@ globalThis.__heightMaps = function(call,NoiseSettings,File,BufferedImage) {
             if (x instanceof Rectangle) ({x,y,width,height} = x);
             Object.assign(this,{x:x|0,y:y|0,width:width|0,height:height|0});
         }
+        setBounds(x,y,width,height) {
+            if (x instanceof Rectangle) ({x,y,width,height}=x);
+            Object.assign(this,{x:x|0,y:y|0,width:width|0,height:height|0});
+        }
+        clone() { return new Rectangle(this); }
         getX() { return this.x; }
         getY() { return this.y; }
         getWidth() { return this.width; }

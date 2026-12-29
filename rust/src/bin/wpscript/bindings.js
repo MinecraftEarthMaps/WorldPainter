@@ -118,6 +118,12 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     class Tile {
         constructor(x,y,min,max) { return newTile(null,x,y,min,max); }
         getClass() { return Tile; }
+        isEventsInhibited() { return !!this.inhibited; }
+        inhibitEvents() { this.inhibited=(this.inhibited ?? 0)+1; }
+        releaseEvents() {
+            if (!this.inhibited) throw new Error("Events not inhibited");
+            this.inhibited--;
+        }
         transform(t) {
             if (t.isScaling()) throw new Error("Scaling tiles not supported");
             const [slot,x,y] = this.invoke("tileTransform",[this.x,this.y,t.turns,t.dx,t.dy]);
@@ -314,12 +320,76 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         }
         forEach(fn) { for (const item of this) fn(item); }
     }
+    class TileVisitor {
+        constructor(visitor) {
+            this.visit=typeof visitor==="function" ? visitor : visitor.visit.bind(visitor);
+        }
+    }
+    class TileVisitationBuilder {
+        constructor(d,readOnly,snapshot) {
+            this.dimension=d;
+            this.readOnly=readOnly;
+            this.snapshot=snapshot;
+            this.selection=false;
+        }
+        forFilter(filter) { this.filter=filter; return this; }
+        forBrush(brush,x,y) { this.brush=brush; this.x=x|0; this.y=y|0; return this; }
+        forSelection() { this.selection=true; return this; }
+        andDo(visitor,progress) {
+            const d=this.dimension;
+            const f=this.filter instanceof DefaultFilter ? this.filter : null;
+            // Dimension.TileVisitationBuilder only checks the selection masks
+            // for inSelection filters when forSelection() has not been called.
+            const selected=!this.selection && f?.isInSelection();
+            const only=f?.getOnlyOnLayer(), except=f?.getExceptOnLayer();
+            const total=d.getTileCount();
+            let left=-2147483648,top=left,right=2147483647,bottom=right;
+            if (this.brush!=null) {
+                const r=this.brush.getBoundingBox();
+                const x=(this.x+r.x)|0, y=(this.y+r.y)|0;
+                left=x>>7; top=y>>7;
+                right=(x+r.width-1)>>7; bottom=(y+r.height-1)>>7;
+            }
+            const {coords,get}=this.snapshot(this.readOnly);
+            const visit=typeof visitor==="function" ? visitor : t=>visitor.visit(t);
+            let count=0;
+            // Snapshot coordinates only. A callback may change the contents of
+            // a later tile or add tiles that are outside this visitation.
+            for (const [x,y] of coords) {
+                const tile=get(x,y);
+                if (!tile) throw new Error("Missing tile during visitation");
+                if (x>=left && x<=right && y>=top && y<=bottom &&
+                    (!selected || tile.containsOneOf(builtins.get("SelectionBlock"),builtins.get("SelectionChunk"))) &&
+                    (!only || tile.hasLayer(only)) && (!except || !tile.hasLayer(except))) {
+                    if (this.readOnly) visit(tile);
+                    else {
+                        tile.inhibitEvents();
+                        try { visit(tile); } finally { tile.releaseEvents(); }
+                    }
+                }
+                count++;
+                progress?.setProgress(Math.fround(Math.fround(count)/Math.fround(total)));
+            }
+        }
+    }
     const dimensionIds = new WeakMap();
     function dimension(world, id, loose=null) {
         const route=[world,loose==null ? id : {...id,loose}];
         const finish = (dir,x,y,sediment) => invoke("finish", String(dir), [x,y,Number(sediment)]);
         const invoke = (method, ...args) => call("dimension", world, route[1], method, ...args);
         if (!invoke("exists")) return null;
+        let dirtyTiles=null;
+        function inhibit(tile) {
+            if (dirtyTiles && tile && !tile.isEventsInhibited()) {
+                tile.inhibitEvents();
+                dirtyTiles.add(tile);
+            }
+            return tile;
+        }
+        function editing(x,y) {
+            const [u,v]=coordinates(x,y);
+            api.getTileForEditing(u>>7,v>>7);
+        }
         const settingsCache=new Map();
         const saveSettings=settings=>invoke("setLayerSettings",settings.layerName,settings.data);
         function bindSettings(name,settings) {
@@ -335,6 +405,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         const api = {
             finish,
             setWaterLevelAt(x,y,z) {
+                if (dirtyTiles) editing(x,y);
                 const error = typeof x === "object" ? setWater(Number(x.x), Number(x.y), Number(y))
                     : setWater(Number(x), Number(y), Number(z));
                 if (error) throw new Error(error);
@@ -447,7 +518,23 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             setMinecraftSeed: seed => invoke("setMinecraftSeed", String(seed)),
             isPopulate: () => invoke("isPopulate"),
             setPopulate: value => invoke("setPopulate", value),
-            clearLayerData(layer) {
+            isEventsInhibited: ()=>dirtyTiles!==null,
+            setEventsInhibited(value) {
+                if (!!value===(dirtyTiles!==null)) throw new Error("eventsInhibited already "+value);
+                if (value) dirtyTiles=new Set();
+                else {
+                    const changed=dirtyTiles;
+                    dirtyTiles=null;
+                    for (const tile of changed) tile.releaseEvents();
+                }
+            },
+            clearLayerData(layer,y,excluded) {
+                if (arguments.length>1) {
+                    const tile=api.getTileForEditing(layer>>7,y>>7);
+                    if (tile) tile.clearLayerData(layer&127,y&127,excluded);
+                    return;
+                }
+                if (dirtyTiles) for (const tile of api.getTiles()) if (tile.hasLayer(layer)) inhibit(tile);
                 if (layer === populate) invoke("clearPopulate");
                 else invoke("clearLayer", layer.index);
             }
@@ -468,12 +555,14 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         for (const method of ["setHeightAt","setRawHeightAt","setTerrainAt"]) {
             api[method] = (x,y,v) => {
                 const value = typeof x === "object" ? y : v;
+                if (dirtyTiles) editing(x,y);
                 return invoke(method,...coordinates(x,y),method === "setTerrainAt" ? value.ordinal() : Number(value));
             };
         }
         for (const method of ["getLayerValueAt","setLayerValueAt","getBitLayerValueAt","setBitLayerValueAt","getBitLayerCount","getDistanceToEdge"]) {
             api[method] = (layer,x,y,v) => {
                 const value = typeof x === "object" ? y : v;
+                if (dirtyTiles && method.startsWith("set")) editing(x,y);
                 return invoke(method,layer.index,...coordinates(x,y),method === "setBitLayerValueAt" ? !!value : Number(value));
             };
         }
@@ -540,10 +629,23 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             if (!tiles.has(key)) tiles.set(key,Object.assign(Object.create(Tile.prototype),{d:api,invoke,x,y}));
             return tiles.get(key);
         }
-        api.getTile = api.getTileForEditing = (x,y) => {
+        api.getTile = (x,y) => {
             const [tx,ty] = coordinates(x,y);
             return api.isTilePresent(tx,ty) ? tile(tx,ty) : null;
         };
+        api.getTileForEditing = (x,y) => inhibit(api.getTile(x,y));
+        function snapshot(readOnly) {
+            const version=revision;
+            const coords=invoke("visitOrder");
+            // Avoid a host call per coordinate until a callback changes the tile set.
+            function get(x,y) {
+                const current=version===revision ? tile(x,y) : api.getTile(x,y);
+                return readOnly ? current : inhibit(current);
+            }
+            return {coords,get};
+        }
+        api.visitTiles = () => new TileVisitationBuilder(api,true,snapshot);
+        api.visitTilesForEditing = () => new TileVisitationBuilder(api,false,snapshot);
         bindBiomes(api,invoke);
         generators.bind(api,invoke);
         api.getTiles = () => new TileView(api,invoke,tile,Tile,()=>revision);
@@ -1492,6 +1594,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     // Filter.and prepends the argument. CombinedFilter.and appends it.
     // Preserve the original filter objects so later setDimension calls apply.
     class Filter {
+        static build(d) { return new FilterBuilder(d); }
         and(other) {
             return new CombinedFilter(other instanceof CombinedFilter ? [...other.children,this] : [other,this]);
         }
@@ -3454,7 +3557,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     const entities=__entityBindings(call,HashMap,ArrayList,readOnlyList);
     delete globalThis.__entityBindings;
     Object.assign(World2,{BorderSettings,Warning:generators.Warning,DEFAULT_OCEAN_SEED:27594263n});
-    Object.assign(Dimension,{Anchor,Role,Border:DimensionBorder,LayerAnchor:DimensionLayerAnchor,WallType});
+    Object.assign(Dimension,{Anchor,Role,TileVisitor,TileVisitationBuilder,Border:DimensionBorder,LayerAnchor:DimensionLayerAnchor,WallType});
     const types = new Map([
         ...entities.classes,
         ["org.pepsoft.minecraft.Constants",platformBindings.minecraft],
@@ -3519,6 +3622,8 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         ["org.pepsoft.worldpainter.plugins.CustomObjectManager", CustomObjectManager],
         ["org.pepsoft.worldpainter.Terrain", Terrain],
         ["org.pepsoft.worldpainter.Tile", Tile],
+        ["org.pepsoft.worldpainter.Dimension$TileVisitor",TileVisitor],
+        ["org.pepsoft.worldpainter.Dimension$TileVisitationBuilder",TileVisitationBuilder],
         ["org.pepsoft.worldpainter.CoordinateTransform", CoordinateTransform],
         ["org.pepsoft.worldpainter.Translation", Translation],
         ["java.awt.Point",Point],
@@ -3582,7 +3687,8 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         Object.assign(type,constants);
         type.INSTANCE=layer;
         builtins.set(name,layer);
-        types.set("org.pepsoft.worldpainter.layers."+name,type);
+        const pkg=name.startsWith("Selection") ? "selection." : "layers.";
+        types.set("org.pepsoft.worldpainter."+pkg+name,type);
     }
     const tunnels=__tunnelBindings({call,enumType,ScalarLayer,CustomLayer,CombinedLayer,UndergroundPocketsLayer,
         wrapLayer,mixedMaterial,NoiseSettings,ArrayList,Anchor,Role,Capability,heightMaps,dimensionIds,builtins,types});
@@ -3638,6 +3744,8 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             layer["getDefault"+key[0].toUpperCase()+key.slice(1)]=()=>defaults[key];
     }
     platformBindings.register(types);
+    __brushBindings(types,enumType,heightMaps.Rectangle);
+    delete globalThis.__brushBindings;
     generators.register(types);
     heightMaps.register(types);
     themes.register(types);

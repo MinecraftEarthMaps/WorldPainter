@@ -29,6 +29,8 @@ pub fn builtin(name: &str) -> Option<Layer> {
     Some(match name {
         "Biomes" | "Biome" => BIOME,
         "Read Only" => READ_ONLY,
+        "SelectionBlock" => SELECTION_BLOCK,
+        "SelectionChunk" => SELECTION_CHUNK,
         "Not Present" => NOT_PRESENT,
         "NotPresentBlock" => NOT_PRESENT_BLOCK,
         "River" => RIVER,

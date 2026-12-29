@@ -73,7 +73,7 @@ impl<'a> Chain<'a> {
                         };
                         filter.push(name, *n, layer)?;
                     }
-                    filter.bind_world(worlds.get(id).ok_or("unknown filter world")?);
+                    worlds.get(id).ok_or("unknown filter world")?;
                     // A detached source can share its anchor with the mapping
                     // target, but never shares its buffers.
                     if let Some(slot) = dim.loose {

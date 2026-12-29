@@ -1808,6 +1808,7 @@ impl Host {
                         return Ok(Value::Array(values));
                     }
                     "getAllTerrains" => return Ok(super::dimension::terrain_set(d.tiles())),
+                    "visitOrder" => return Ok(json!(d.visit_order())),
                     "tileCoords" => return Ok(json!(d.ordered_tiles())),
                     "tileCount" => return Ok(json!(d.tile_count())),
                     "extent" => return Ok(super::dimension::extent(d)),

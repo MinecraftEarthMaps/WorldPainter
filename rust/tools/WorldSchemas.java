@@ -57,8 +57,8 @@ class WorldSchemas {
                 }
             }
             for (String name : ("Biome GardenCategory Annotations Caves Caverns Chasms Frost Resources River FloodWithLava "
-                    + "PineForest DeciduousForest SwampLand Jungle ReadOnly NotPresent NotPresentBlock Populate Void").split(" ")) {
-                var c = Class.forName(WP+"layers."+name);
+                    + "PineForest DeciduousForest SwampLand Jungle ReadOnly NotPresent NotPresentBlock Populate Void SelectionBlock SelectionChunk").split(" ")) {
+                var c = Class.forName(WP + (name.startsWith("Selection") ? "selection." : "layers.") + name);
                 emit("layer."+name, c.getField("INSTANCE").get(null));
             }
             for (var decoration : org.pepsoft.worldpainter.layers.exporters.AbstractCavesExporter.CaveDecorationSettings.Decoration.values())

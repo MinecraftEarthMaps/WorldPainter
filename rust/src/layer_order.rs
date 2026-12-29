@@ -150,6 +150,7 @@ impl Layer {
             ANNOTATIONS => 65,
             BIOME => 70,
             GARDEN_CATEGORY => 80,
+            SELECTION_BLOCK | SELECTION_CHUNK => 85,
             READ_ONLY => 90,
             NOT_PRESENT | NOT_PRESENT_BLOCK => 91,
             _ => 0,

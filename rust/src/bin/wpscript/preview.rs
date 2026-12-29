@@ -273,6 +273,7 @@ impl Renderer {
             CAVES | CHASMS => mix(0xc000ff, rgb, v * 256 / 15),
             CAVERNS => mix(0xff00ff, rgb, v * 256 / 15),
             RIVER => half(0xff, rgb),
+            SELECTION_CHUNK | SELECTION_BLOCK => half(0xffff00, rgb),
             DECIDUOUS | PINE | SWAMP | JUNGLE => {
                 let (bits, c) = self.trees[match l {
                     DECIDUOUS => 0,
@@ -354,6 +355,7 @@ impl Renderer {
                             FROST => 60,
                             ANNOTATIONS => 65,
                             BIOME => 70,
+                            SELECTION_CHUNK | SELECTION_BLOCK => 85,
                             READ_ONLY => 90,
                             _ => 50,
                         },

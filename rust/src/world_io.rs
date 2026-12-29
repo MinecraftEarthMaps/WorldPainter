@@ -107,6 +107,8 @@ impl Stream {
                 "SwampLand" => SWAMP,
                 "Jungle" => JUNGLE,
                 "ReadOnly" => READ_ONLY,
+                "org.pepsoft.worldpainter.selection.SelectionBlock" => SELECTION_BLOCK,
+                "org.pepsoft.worldpainter.selection.SelectionChunk" => SELECTION_CHUNK,
                 "NotPresent" => NOT_PRESENT,
                 "NotPresentBlock" => NOT_PRESENT_BLOCK,
                 "Populate" => POPULATE,
