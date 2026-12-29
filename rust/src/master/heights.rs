@@ -158,10 +158,16 @@ impl Heights {
             "ProductHeightMap" => Some(Self::Product(child(0)?, child(1)?)),
             "ConstantHeightMap" => Some(Self::Constant(height)),
             "NoiseHeightMap" => {
-                let seed = seed(h)
-                    .or_else(|| s.number(h, "seed"))
-                    .unwrap_or(0)
-                    .wrapping_add(s.number(h, "seedOffset").unwrap_or(0));
+                // NoiseHeightMap.setSeed only updates the embedded generator
+                // if the requested seed differs from AbstractHeightMap.seed.
+                let saved = s.number(h, "seed").unwrap_or(0);
+                let offset = s.number(h, "seedOffset").unwrap_or(0);
+                let seed = match seed(h) {
+                    Some(next) if next != saved => next.wrapping_add(offset),
+                    _ => s
+                        .number(s.reference(h, "perlinNoise"), "seed")
+                        .unwrap_or_else(|| saved.wrapping_add(offset)),
+                };
                 Some(Self::Noise(
                     Box::new(PerlinNoise::new(seed)),
                     height,
