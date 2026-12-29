@@ -258,7 +258,10 @@ globalThis.print = (...args) => __print(args.join(" "));
                 const entries = invoke("getLayersAt",...coordinates(x,y));
                 return entries && new HashMap(entries.map(e => [wrapLayer(e),e.value]));
             },
-            getAllLayers: expand => new HashSet(invoke("getAllLayers",!!expand).map(wrapLayer)),
+            getAllLayers(expand) {
+                syncCombined(world);
+                return new HashSet(invoke("getAllLayers",!!expand).map(wrapLayer));
+            },
             getLayerSettings(layer) {
                 const name = layer.getName();
                 const data = invoke("getLayerSettings",name);
@@ -445,6 +448,7 @@ globalThis.print = (...args) => __print(args.join(" "));
         });
     }
     function syncWorld(world) {
+        syncCombined(worlds.get(world));
         const packs = packState.get(world);
         if (packs) {
             const entries = packEntries(packs.files);
@@ -708,7 +712,116 @@ globalThis.print = (...args) => __print(args.join(" "));
     }
     const EdgeShape = enumType(["SHEER","LINEAR","SMOOTH","ROUNDED"]);
     const LayerAnchor = enumType(["BEDROCK","TERRAIN","TOP_OF_LAYER"]);
-    class GroundCoverLayer {
+    class CustomLayer {
+        get settings() { return this.cover ?? this.combined; }
+        getPaint() { return new Color(this.settings.colour); }
+        setPaint(paint) { this.update("colour",paint == null ? -1 : paint.getRGB()); }
+        getOpacity() { return this.settings.opacity; }
+        setOpacity(n) {
+            n = Math.fround(n);
+            if (!(n >= 0 && n <= 1)) throw new RangeError("Invalid opacity");
+            this.update("opacity",n);
+        }
+        getBiome() { return this.settings.biome; }
+        setBiome(i) { this.update("biome",Number(i)|0); }
+        getPalette() { return this.settings.palette; }
+        setPalette(palette) { this.update("palette",palette == null ? null : String(palette)); }
+        getPaletteIndex() { return this.settings.paletteIndex; }
+        setPaletteIndex(i) { this.update("paletteIndex",i == null ? null : Number(i)|0); }
+        isExport() { return this.settings.export; }
+        setExport(value) { this.update("export",!!value); }
+        isHide() { return this.settings.hide; }
+        setHide(value) { this.update("hide",!!value); }
+        getExportIndex() { return this.settings.exportIndex ?? null; }
+        setExportIndex(i) { this.update("exportIndex",i == null ? null : Number(i)|0); }
+    }
+    const combinedLayers = new Set();
+    // Java retains the actual List and Map passed to its setters. Capture
+    // their current contents when a native operation consumes the definition.
+    function syncCombined(wi,explicit=null) {
+        if (!combinedLayers.size) return;
+        const defs = [];
+        for (const layer of combinedLayers) {
+            if (!layer.members) continue;
+            const {layers,factors} = layer.members;
+            defs.push([layer.index,layer.combined,Array.from(layers,l => l.index),
+                Array.from(factors,([child,factor]) => [child.index,Math.fround(factor)])]);
+        }
+        if (defs.length) call("syncCombined",wi,defs,explicit);
+    }
+    class CombinedLayer extends CustomLayer {
+        constructor(name,description,paint) {
+            name = String(name);
+            const {id,index} = call("newCombined",name);
+            const combined = {name,description:description ?? null,colour:paint == null ? -1 : paint.getRGB(),
+                biome:-1,opacity:1,hide:false,export:true,exportIndex:null,palette:"Custom Layers",
+                paletteIndex:null,terrain:null,paint:true};
+            const layer = wrapLayer({index,id,name,description,combined,priority:55,size:"NIBBLE"});
+            layer.members = {layers:readOnlyList([]),factors:fixedMap(),present:false,material:null};
+            return layer;
+        }
+        getType() { return "Combined Layer"; }
+        readMembers() {
+            if (!this.members) {
+                const data = call("combinedMembers",this.index);
+                this.members = {layers:ArrayList.from(data.layers,wrapLayer),
+                    factors:new HashMap(data.factors.map(([l,f]) => [wrapLayer(l),f])),
+                    present:data.present,material:mixedMaterial(data.material)};
+            }
+            return this.members;
+        }
+        update(key,value) { this.readMembers(); this.combined[key] = value; }
+        getLayers() { return this.readMembers().layers; }
+        setLayers(layers) {
+            if (layers == null) throw new TypeError("layers");
+            let i = 0;
+            for (const l of layers) {
+                if (l == null || l.index == null) throw new TypeError("Invalid layer at "+i);
+                i++;
+            }
+            this.readMembers().layers = layers;
+        }
+        getFactors() { return this.readMembers().factors; }
+        setFactors(factors) {
+            if (!(factors instanceof Map)) throw new TypeError("Expected layer factor map");
+            this.readMembers().factors = factors;
+        }
+        getTerrain() { return this.combined.terrain == null ? null : Terrain.valueOf(this.combined.terrain); }
+        setTerrain(t) { this.update("terrain",t == null ? null : Terrain.valueOf(t.name()).name()); }
+        isApplyTerrainAndBiomeOnExport() { return this.combined.paint; }
+        setApplyTerrainAndBiomeOnExport(value) { this.update("paint",!!value); }
+        setName(name) { this.update("name",String(name)); this.name = String(name); }
+        restoreCustomTerrain() {
+            const {present,material} = this.readMembers();
+            if (!present) return !this.getTerrain()?.isCustom();
+            if (material != null) {
+                let slot = customMaterials.findIndex(m => material.equals(m));
+                if (slot < 0) slot = customMaterials.indexOf(null);
+                if (slot >= 0) {
+                    Terrain.setCustomMaterial(slot,material);
+                    this.setTerrain(Terrain.getCustomTerrain(slot));
+                    return true;
+                }
+            }
+            this.setTerrain(null);
+            return false;
+        }
+        clone() {
+            const copy = new CombinedLayer(this.name,this.description,this.getPaint());
+            Object.assign(copy.combined,this.combined,{hide:false});
+            const members = this.readMembers();
+            copy.members = {...members,layers:new ArrayList(members.layers),factors:new HashMap(members.factors)};
+            return copy;
+        }
+        apply(target,selected=null) {
+            const tile = target instanceof Tile;
+            const [wi,anchor] = dimensionIds.get(tile ? target.d : target);
+            const coords = tile ? [[target.x,target.y]] : selected == null ? null : Array.from(selected,p => coordinates(p));
+            syncCombined(wi,this.index);
+            return new HashSet(call("applyCombined",wi,anchor,this.index,coords).map(wrapLayer));
+        }
+    }
+    class GroundCoverLayer extends CustomLayer {
         constructor(name,material,paint) {
             if (!(material instanceof MixedMaterial)) throw new TypeError("Expected MixedMaterial");
             const colour = paint == null ? -1 : paint.getRGB();
@@ -719,24 +832,6 @@ globalThis.print = (...args) => __print(args.join(" "));
                     anchor:"TERRAIN",shape:"SHEER",smooth:false,noise:null,width:1,thickness:1}});
         }
         getType() { return "Ground Cover"; }
-        getPaint() { return new Color(this.cover.colour); }
-        setPaint(paint) { this.update("colour",paint == null ? -1 : paint.getRGB()); }
-        getOpacity() { return this.cover.opacity; }
-        setOpacity(n) {
-            n = Math.fround(n);
-            if (!(n >= 0 && n <= 1)) throw new RangeError("Invalid opacity");
-            this.update("opacity",n);
-        }
-        getBiome() { return this.cover.biome; }
-        setBiome(i) { this.update("biome",Number(i)|0); }
-        getPalette() { return this.cover.palette; }
-        setPalette(palette) { this.update("palette",palette == null ? null : String(palette)); }
-        getPaletteIndex() { return this.cover.paletteIndex; }
-        setPaletteIndex(i) { this.update("paletteIndex",i == null ? null : Number(i)|0); }
-        isExport() { return this.cover.export; }
-        setExport(value) { this.update("export",!!value); }
-        isHide() { return this.cover.hide; }
-        setHide(value) { this.update("hide",!!value); }
         clone() {
             const copy = new GroundCoverLayer(this.name,this.getMaterial().clone(),this.getPaint());
             copy.setThickness(this.getThickness());
@@ -756,7 +851,6 @@ globalThis.print = (...args) => __print(args.join(" "));
         getLayerAnchor() { return LayerAnchor.valueOf(this.cover.anchor); }
         getEdgeShape() { return EdgeShape.valueOf(this.cover.shape); }
         getNoiseSettings() { return this.cover.noise; }
-        getExportIndex() { return this.cover.exportIndex ?? null; }
         isSmooth() { return this.cover.smooth; }
         getMaterial() { return this.cover.material; }
         getThickness() { return this.cover.thickness; }
@@ -769,7 +863,6 @@ globalThis.print = (...args) => __print(args.join(" "));
             if (!(material instanceof MixedMaterial)) throw new TypeError("Expected MixedMaterial");
             this.update("material",material);
         }
-        setExportIndex(i) { this.update("exportIndex",i == null ? null : Number(i)|0); }
         setLayerAnchor(a) { this.update("anchor",LayerAnchor.valueOf(a).name()); }
         setEdgeShape(shape) { this.update("shape",EdgeShape.valueOf(shape).name()); }
         setSmooth(value) { this.update("smooth",!!value); }
@@ -796,7 +889,7 @@ globalThis.print = (...args) => __print(args.join(" "));
     GroundCoverLayer.EdgeShape = EdgeShape;
     function wrapLayer(data) {
         let layer = layerHandles.get(data.index);
-        if (layer instanceof PlantLayer || layer instanceof Bo2Layer || layer instanceof GroundCoverLayer) return layer;
+        if (layer instanceof PlantLayer || layer instanceof Bo2Layer || layer instanceof CustomLayer) return layer;
         if (!layer) {
             layer = {index:data.index};
             layerHandles.set(data.index,layer);
@@ -811,7 +904,10 @@ globalThis.print = (...args) => __print(args.join(" "));
         layer.getDataSize = () => LayerDataSize.valueOf(layer.size);
         layer.toString = () => layer.name;
         layer.equals = other => other?.getId?.() === layer.getId();
-        if (layer.cover) {
+        if (layer.combined) {
+            Object.setPrototypeOf(layer,CombinedLayer.prototype);
+            combinedLayers.add(layer);
+        } else if (layer.cover) {
             Object.setPrototypeOf(layer,GroundCoverLayer.prototype);
             layer.cover.material = layer.cover.legacy
                 ? MixedMaterial.create(platforms[1],stateMaterial(layer.cover.legacy))
@@ -1007,7 +1103,7 @@ globalThis.print = (...args) => __print(args.join(" "));
         saveWorld: world => operation("saveWorld", ["toFile"], o => {
             if (o.toFile == null) throw new Error("Missing project filename");
             syncWorld(world);
-            call("saveWorld", worlds.get(world), String(o.toFile), savedHistory(world));
+            call("saveWorld", worlds.get(world), String(o.toFile), savedHistory(world),customMaterials);
         }),
         exportWorld(world) {
             if (!worlds.has(world)) throw new Error("world may not be null");
@@ -1389,6 +1485,14 @@ globalThis.print = (...args) => __print(args.join(" "));
             if (!Number.isInteger(value) || value < 0 || value > this.length) throw new RangeError("Invalid index");
             this.splice(value,0,item);
         }
+        addAll(index,values) {
+            if (arguments.length === 1) { values = index; index = this.length; }
+            if (!Number.isInteger(index) || index < 0 || index > this.length) throw new RangeError("Invalid index");
+            const items = Array.from(values);
+            if (!items.length) return false;
+            this.splice(index,0,...items);
+            return true;
+        }
         set(index,value) {
             if (!Number.isInteger(index) || index < 0 || index >= this.length) throw new RangeError("Invalid index");
             const previous = this[index];
@@ -1429,6 +1533,28 @@ globalThis.print = (...args) => __print(args.join(" "));
         get(key) { return super.get(key) ?? null; }
         put(key,value) { const old = this.get(key); this.set(key,value); return old; }
     }
+    function fixedMap(...pairs) {
+        if (pairs.length % 2) throw new TypeError("Expected key/value pairs");
+        const map = new HashMap();
+        for (let i = 0; i < pairs.length; i += 2) {
+            if (pairs[i] == null || pairs[i+1] == null) throw new TypeError("Null key or value");
+            if (map.has(pairs[i])) throw new Error("Duplicate key");
+            map.set(pairs[i],pairs[i+1]);
+        }
+        const immutable = () => { throw new Error("UnsupportedOperationException"); };
+        for (const method of ["put","set","delete","remove","putAll","clear"])
+            Object.defineProperty(map,method,{value:immutable});
+        return map;
+    }
+    class JavaFloat extends Number {
+        constructor(n) { super(Math.fround(n)); }
+        static valueOf(n) { return Math.fround(n); }
+        static parseFloat(n) { return Math.fround(Number(n)); }
+        floatValue() { return Number(this); }
+        doubleValue() { return Number(this); }
+        intValue() { return Number(this)|0; }
+    }
+    JavaFloat.TYPE = "float";
     // ScriptingTool installs params and DataSize as Map bindings. Preserve
     // property-style reads and writes alongside calls such as params.get().
     function stringMap(entries) {
@@ -1632,6 +1758,9 @@ globalThis.print = (...args) => __print(args.join(" "));
         ["org.pepsoft.worldpainter.layers.groundcover.GroundCoverLayer$EdgeShape", EdgeShape],
         ["javax.vecmath.Point3i", Point3i],
         ["java.lang.Integer", Integer],
+        ["java.lang.Float",JavaFloat],
+        ["org.pepsoft.worldpainter.layers.CustomLayer",CustomLayer],
+        ["org.pepsoft.worldpainter.layers.CombinedLayer",CombinedLayer],
         ["org.pepsoft.worldpainter.platforms.JavaExportSettings", JavaExportSettings],
         ["org.pepsoft.worldpainter.objects.WPObject", WPObject],
         ["org.pepsoft.worldpainter.layers.Bo2Layer", Bo2Layer],
@@ -1646,7 +1775,11 @@ globalThis.print = (...args) => __print(args.join(" "));
         ["java.util.HashSet",HashSet],
         ["java.util.LinkedHashSet",LinkedHashSet],
         ["java.util.Set",{of:fixedSet,copyOf:values => fixedSet(...new LinkedHashSet(values))}],
-        ["java.util.Collections",{emptySet:() => fixedSet(),singleton:v => fixedSet(v)}],
+        ["java.util.List",{of:(...items) => readOnlyList(items),copyOf:readOnlyList}],
+        ["java.util.Map",{of:fixedMap,copyOf:source => fixedMap(...Array.from(source).flat())}],
+        ["java.util.Collections",{emptySet:() => fixedSet(),singleton:v => fixedSet(v),
+            emptyList:() => readOnlyList([]),singletonList:v => readOnlyList([v]),
+            emptyMap:() => fixedMap(),singletonMap:(k,v) => fixedMap(k,v)}],
         ["java.util.EnumSet",EnumSet],
         ["org.pepsoft.worldpainter.history.HistoryEntry",HistoryEntry],
         ["org.pepsoft.worldpainter.exporting.WorldExportSettings",WorldExportSettings],

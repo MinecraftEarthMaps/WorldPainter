@@ -14,6 +14,7 @@ pub fn save(
     file: &str,
     backups: usize,
     history: Option<&[serde_json::Value]>,
+    mut material: impl FnMut(usize) -> Result<Option<Vec<u8>>>,
 ) -> Result<()> {
     let path = Path::new(file);
     let dir = path
@@ -40,7 +41,7 @@ pub fn save(
     let mut tmp = NamedTempFile::new_in(dir)?;
     {
         let mut out = BufWriter::new(tmp.as_file_mut());
-        world.save_with_history(&mut out, history)?;
+        world.save_with_script_state(&mut out, history, Some(&mut material))?;
         out.flush()?;
     }
     if let Some(m) = &existing {

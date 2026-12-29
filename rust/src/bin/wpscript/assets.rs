@@ -17,6 +17,7 @@ enum Source {
         material: String,
         colour: i32,
     },
+    Combined(String, String),
     Builtin(Layer),
     Project(usize, Layer),
     File(Vec<u8>),
@@ -72,6 +73,68 @@ impl LayerAsset {
         self.source = Source::Plants(config);
         Ok(())
     }
+    pub fn new_combined(id: String, name: String) -> Self {
+        Self {
+            source: Source::Combined(id, name),
+            bound: HashMap::new(),
+            edits: Default::default(),
+        }
+    }
+    pub fn is_bound(&self, wi: usize) -> bool {
+        self.bound.contains_key(&wi)
+    }
+    pub fn file_stream(&self) -> Result<Stream> {
+        let Source::File(data) = &self.source else {
+            return Err("expected layer file".into());
+        };
+        Stream::read(GzDecoder::new(data.as_slice()))
+    }
+    pub fn embedded(
+        s: &Stream,
+        h: wp_slope::object_stream::Handle,
+        terrains: &mut Vec<Vec<u8>>,
+    ) -> Result<(Self, Value)> {
+        let mut writer = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        s.write_part(&mut writer, &[h])?;
+        let data = writer.finish()?;
+        let info = Self::file_info(&data, terrains)?;
+        Ok((
+            Self {
+                source: Source::File(data),
+                bound: HashMap::new(),
+                edits: Default::default(),
+            },
+            info,
+        ))
+    }
+    fn file_info(bytes: &[u8], terrains: &mut Vec<Vec<u8>>) -> Result<Value> {
+        let s = Stream::read(GzDecoder::new(bytes))?;
+        let &h = s.roots.first().ok_or("empty layer")?;
+        let size = s.text(s.reference(h, "dataSize")).ok_or("not a layer")?;
+        let mut info = json!({"name":s.text(s.reference(h,"name")),"size":size,
+                "id":s.text(s.reference(h,"id")),"priority":s.number(h,"priority"),
+                "description":s.text(s.reference(h,"description"))});
+        let mixed = s.reference(h, "mixedMaterial");
+        if mixed != Default::default() {
+            // A layer can be inspected and its material installed in another
+            // world before the layer itself has been painted.
+            let mut writer = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            s.write_part(&mut writer, &[mixed])?;
+            let mut material = super::host::material_info(&s, mixed);
+            material["index"] = json!(terrains.len());
+            terrains.push(writer.finish()?);
+            info["cover"] = super::host::cover_info(&s, h, material);
+        } else if s.class_name(h)
+            == Some("org.pepsoft.worldpainter.layers.groundcover.GroundCoverLayer")
+        {
+            info["cover"] = super::host::cover_info(&s, h, Value::Null);
+        }
+
+        if s.class_name(h) == Some(wp_slope::world_io::script_combined::CLASS) {
+            info["combined"] = json!(s.combined_settings(h));
+        }
+        Ok(info)
+    }
     pub fn load(
         worlds: &[World2],
         terrains: &mut Vec<Vec<u8>>,
@@ -81,28 +144,7 @@ impl LayerAsset {
     ) -> Result<(Self, Value)> {
         let (source, info) = if let Some(file) = file {
             let bytes = fs::read(file).map_err(|e| format!("{file}: {e}"))?;
-            let s = Stream::read(GzDecoder::new(bytes.as_slice()))?;
-            let &h = s.roots.first().ok_or("empty layer")?;
-            let size = s.text(s.reference(h, "dataSize")).ok_or("not a layer")?;
-            let mut info = json!({"name":s.text(s.reference(h,"name")),"size":size,
-                "id":s.text(s.reference(h,"id")),"priority":s.number(h,"priority"),
-                "description":s.text(s.reference(h,"description"))});
-            let mixed = s.reference(h, "mixedMaterial");
-            if mixed != Default::default() {
-                // A layer can be inspected and its material installed in another
-                // world before the layer itself has been painted.
-                let mut writer =
-                    flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
-                s.write_part(&mut writer, &[mixed])?;
-                let mut material = super::host::material_info(&s, mixed);
-                material["index"] = json!(terrains.len());
-                terrains.push(writer.finish()?);
-                info["cover"] = super::host::cover_info(&s, h, material);
-            } else if s.class_name(h)
-                == Some("org.pepsoft.worldpainter.layers.groundcover.GroundCoverLayer")
-            {
-                info["cover"] = super::host::cover_info(&s, h, Value::Null);
-            }
+            let info = Self::file_info(&bytes, terrains)?;
             (Source::File(bytes), info)
         } else {
             let name = name.ok_or("name not set")?;
@@ -150,6 +192,7 @@ impl LayerAsset {
                 material,
                 colour,
             } => world.new_cover(id, name, material, *colour)?,
+            Source::Combined(id, name) => world.new_combined(id, name)?,
             Source::Plants(config) => world.plant_layer(config, None)?,
             Source::Builtin(l) => *l,
             Source::Project(i, l) if *i == id => *l,
@@ -199,23 +242,30 @@ impl LayerAsset {
             None
         }
     }
-    pub fn reference(assets: &mut Vec<Self>, wi: usize, key: Layer) -> usize {
-        if let Some(i) = assets.iter().position(|asset| {
-            asset.bound.get(&wi) == Some(&key)
-                || match asset.source {
-                    Source::Builtin(l) => l == key,
-                    Source::Project(id, l) => id == wi && l == key,
-                    _ => false,
-                }
-        }) {
+    pub fn builtin_reference(assets: &mut Vec<Self>, key: Layer) -> usize {
+        if let Some(i) = assets.iter().position(|a| a.builtin_key() == Some(key)) {
             return i;
         }
-        let source = match key.id {
-            wp_slope::tile::LayerId::Builtin(_) => Source::Builtin(key),
-            _ => Source::Project(wi, key),
-        };
         assets.push(Self {
-            source,
+            source: Source::Builtin(key),
+            bound: HashMap::new(),
+            edits: Default::default(),
+        });
+        assets.len() - 1
+    }
+    pub fn reference(assets: &mut Vec<Self>, wi: usize, key: Layer) -> usize {
+        if matches!(key.id, wp_slope::tile::LayerId::Builtin(_)) {
+            return Self::builtin_reference(assets, key);
+        }
+
+        if let Some(i) = assets
+            .iter()
+            .position(|asset| asset.bound.get(&wi) == Some(&key))
+        {
+            return i;
+        }
+        assets.push(Self {
+            source: Source::Project(wi, key),
             bound: HashMap::from([(wi, key)]),
             edits: Default::default(),
         });

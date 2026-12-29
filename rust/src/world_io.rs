@@ -5,6 +5,7 @@ pub mod import;
 mod layer_settings;
 mod properties;
 mod save;
+pub mod script_combined;
 pub mod script_material;
 pub mod scripted;
 use crate::{
@@ -71,34 +72,45 @@ impl Stream {
 }
 
 pub(crate) type Layers = HashMap<String, (Layer, Handle)>;
+impl Stream {
+    pub fn builtin_layer(&self, h: Handle) -> Option<Layer> {
+        let class = self.class_name(h)?;
+        Some(
+            match class
+                .strip_prefix("org.pepsoft.worldpainter.layers.")
+                .unwrap_or(class)
+            {
+                "Biome" => BIOME,
+                "GardenCategory" => GARDEN_CATEGORY,
+                "Annotations" => ANNOTATIONS,
+                "Caves" => CAVES,
+                "Caverns" => CAVERNS,
+                "Chasms" => CHASMS,
+                "Frost" => FROST,
+                "Resources" => RESOURCES,
+                "River" => RIVER,
+                "FloodWithLava" => FLOOD_WITH_LAVA,
+                "PineForest" => PINE,
+                "DeciduousForest" => DECIDUOUS,
+                "SwampLand" => SWAMP,
+                "Jungle" => JUNGLE,
+                "ReadOnly" => READ_ONLY,
+                "NotPresent" => NOT_PRESENT,
+                "Populate" => POPULATE,
+                "Void" => VOID,
+                _ => return None,
+            },
+        )
+    }
+}
 pub(crate) fn layer(s: &Stream, h: Handle, layers: &mut Layers) -> Result<Layer> {
-    let class = s.class_name(h).ok_or("missing layer class")?;
+    s.class_name(h).ok_or("missing layer class")?;
     let id = s.layer_id(h)?;
     if let Some(&(key, _)) = layers.get(id) {
         return Ok(key);
     }
-    let key = match class
-        .strip_prefix("org.pepsoft.worldpainter.layers.")
-        .unwrap_or(class)
-    {
-        "Biome" => BIOME,
-        "GardenCategory" => GARDEN_CATEGORY,
-        "Annotations" => ANNOTATIONS,
-        "Caves" => CAVES,
-        "Caverns" => CAVERNS,
-        "Chasms" => CHASMS,
-        "Frost" => FROST,
-        "Resources" => RESOURCES,
-        "River" => RIVER,
-        "FloodWithLava" => FLOOD_WITH_LAVA,
-        "PineForest" => PINE,
-        "DeciduousForest" => DECIDUOUS,
-        "SwampLand" => SWAMP,
-        "Jungle" => JUNGLE,
-        "ReadOnly" => READ_ONLY,
-        "NotPresent" => NOT_PRESENT,
-        "Populate" => POPULATE,
-        "Void" => VOID,
+    let key = match s.builtin_layer(h) {
+        Some(key) => key,
         _ => {
             let size = match s.string_field(h, "dataSize") {
                 Some("BIT") => DataSize::Bit,

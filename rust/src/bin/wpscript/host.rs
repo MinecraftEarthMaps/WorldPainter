@@ -20,6 +20,7 @@ pub struct Host {
     worlds: Vec<World2>,
     script_packs: std::collections::HashMap<usize, Vec<std::path::PathBuf>>,
     layers: Vec<super::assets::LayerAsset>,
+    combined_snapshots: std::collections::HashMap<(usize, usize), Value>,
     terrains: Vec<Vec<u8>>,
     material_refs: Vec<(usize, Handle)>,
     sample_palette: Option<wp_slope::materials::NamedPalette>,
@@ -106,6 +107,9 @@ fn layer_info(
         "default":key.default, "priority":s.number(h,"priority").unwrap_or(key.script_priority().into()),
         "id":text("id").unwrap_or(name), "description":text("description")
     });
+    if s.class_name(h) == Some(wp_slope::world_io::script_combined::CLASS) {
+        info["combined"] = json!(s.combined_settings(h));
+    }
     let mixed = s.reference(h, "mixedMaterial");
     if mixed != Handle::default() {
         let mut material = material_info(s, mixed);
@@ -568,6 +572,40 @@ impl Host {
                 self.terrains.push(mix.encode()?);
                 Ok(json!(self.terrains.len() - 1))
             }
+            "newCombined" => {
+                let name = string(&a[1])?;
+                let id = format!(
+                    "{name}.{:x}",
+                    wp_slope::random::Random::unseeded().next_long()
+                );
+                self.layers.push(super::assets::LayerAsset::new_combined(
+                    id.clone(),
+                    name.into(),
+                ));
+                Ok(json!({"index":self.layers.len()-1,"id":id}))
+            }
+            "combinedMembers" => self.combined_members(index(&a[1])?),
+            "syncCombined" => self.sync_combined(index(&a[1])?, &a[2], &a[3]),
+            "applyCombined" => {
+                let wi = index(&a[1])?;
+                let w = self.worlds.get_mut(wi).ok_or("unknown world")?;
+                let key = self
+                    .layers
+                    .get_mut(index(&a[3])?)
+                    .ok_or("unknown layer")?
+                    .bind(wi, w)?;
+                let added = w.apply_combined(
+                    &serde_json::from_value(a[2].clone())?,
+                    key,
+                    serde_json::from_value(a[4].clone())?,
+                )?;
+                Ok(Value::Array(
+                    added
+                        .into_iter()
+                        .map(|l| layer_info(w, wi, l, &mut self.layers, &mut self.material_refs))
+                        .collect(),
+                ))
+            }
             "newCover" => {
                 let data = self.material_bytes(&a[2])?;
                 let name = string(&a[1])?;
@@ -804,6 +842,12 @@ impl Host {
                     string(&a[2])?,
                     self.selected.map_or(3, |i| self.configs[i].1),
                     a.get(3).and_then(Value::as_array).map(Vec::as_slice),
+                    |slot| {
+                        a[4].get(slot)
+                            .filter(|m| !m.is_null())
+                            .map(|m| self.material_bytes(m))
+                            .transpose()
+                    },
                 )?;
                 Ok(Value::Null)
             }
@@ -1032,3 +1076,6 @@ impl Host {
         }
     }
 }
+
+#[path = "combined.rs"]
+mod combined;

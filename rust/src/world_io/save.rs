@@ -311,6 +311,14 @@ impl World2 {
         out: impl Write,
         history: Option<&[serde_json::Value]>,
     ) -> Result<()> {
+        self.save_with_script_state(out, history, None)
+    }
+    pub fn save_with_script_state(
+        &self,
+        out: impl Write,
+        history: Option<&[serde_json::Value]>,
+        mut material: Option<&mut dyn FnMut(usize) -> Result<Option<Vec<u8>>>>,
+    ) -> Result<()> {
         let source = self.source;
         if self.stream.legacy_world(source) {
             return Err("pre-World2 projects require migration before saving".into());
@@ -394,6 +402,51 @@ impl World2 {
         }
         let roots = [metadata, source];
         graph.complete(&roots)?;
+        let mut slots = HashMap::new();
+        for &h in layers.values() {
+            if graph.s.class_name(h) == Some("org.pepsoft.worldpainter.layers.CombinedLayer")
+                && !graph.synthetic(h)
+            {
+                let slot = graph
+                    .s
+                    .string_field(h, "terrain")
+                    .and_then(|name| name.strip_prefix("CUSTOM_"))
+                    .and_then(|n| n.parse::<usize>().ok())
+                    .and_then(|n| n.checked_sub(1));
+                // CombinedLayer.writeObject uses Terrain's static registry,
+                // which can differ from World2's installed custom slots.
+                let payload = if let Some(i) = slot {
+                    if let Some(ref mut get) = material {
+                        let value = match slots.entry(i) {
+                            std::collections::hash_map::Entry::Occupied(e) => *e.get(),
+                            std::collections::hash_map::Entry::Vacant(e) => {
+                                let v = match get(i)? {
+                                    Some(bytes) => *graph
+                                        .s
+                                        .read_part(GzDecoder::new(bytes.as_slice()))?
+                                        .first()
+                                        .ok_or("empty material")?,
+                                    None => Handle::default(),
+                                };
+                                *e.insert(v)
+                            }
+                        };
+                        Some(value)
+                    } else {
+                        Some(
+                            graph
+                                .s
+                                .elements(graph.s.reference(source, "mixedMaterials"))
+                                .nth(i)
+                                .unwrap_or_default(),
+                        )
+                    }
+                } else {
+                    None
+                };
+                graph.combined_terrain(h, payload)?;
+            }
+        }
         let mut gzip = GzEncoder::new(out, Compression::default());
         graph.s.write_part(&mut gzip, &roots)?;
         gzip.finish()?;

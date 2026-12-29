@@ -21,7 +21,7 @@ class WorldSchemas {
             out = stream;
             for (Class<?> c : new Class<?>[] {HashMap.class, LinkedHashMap.class, LinkedHashSet.class, TreeMap.class, ArrayList.class, BitSet.class, Date.class,
                     WorldExportSettings.class, World2.BorderSettings.class, GameType.class, Dimension.Anchor.class, Dimension.Role.class,
-                    UUID.class, File.class, Serializable[].class, Integer.class, Boolean.class, java.awt.Point.class, javax.vecmath.Point3i.class,
+                    UUID.class, File.class, Serializable[].class, Integer.class, Float.class, Terrain.class, Boolean.class, java.awt.Point.class, javax.vecmath.Point3i.class,
                     byte[].class, short[].class, int[].class, long[].class, double[].class, Object[].class,
                     MixedMaterial[].class, MixedMaterial.Row[].class, Terrain[].class,
                     org.pepsoft.minecraft.Material[].class,
@@ -29,7 +29,7 @@ class WorldSchemas {
                 emit(c.getName(), c);
             }
             for (String name : ("World2 Dimension Tile NoiseSettings history.HistoryEntry MixedMaterial MixedMaterial$Row MixedMaterial$Mode "
-                    + "layers.Layer$DataSize layers.plants.PlantLayer layers.plants.PlantLayer$PlantSettings "
+                    + "layers.Layer$DataSize layers.CombinedLayer layers.plants.PlantLayer layers.plants.PlantLayer$PlantSettings "
                     + "layers.groundcover.GroundCoverLayer layers.groundcover.GroundCoverLayer$LayerAnchor "
                     + "layers.groundcover.GroundCoverLayer$EdgeShape layers.Bo2Layer layers.bo2.Bo2ObjectTube "
                     + "layers.exporters.ResourcesExporter$ResourcesExporterSettings layers.exporters.ResourcesExporter$ResourceSettings "

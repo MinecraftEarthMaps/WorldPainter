@@ -40,8 +40,16 @@ pub(crate) fn register_children(s: &Stream, layers: &mut Layers) -> Result<()> {
     while let Some(parent) = stack.pop() {
         // An excluded tunnel can still be painted on a custom floor.
         let children = match s.class_name(parent) {
-            Some(CLASS) if s.exports_custom_layer(parent) => {
-                s.list(s.reference(parent, "layers"))?
+            Some(CLASS) => {
+                let mut children = s.list(s.reference(parent, "layers"))?;
+                // setLayers and setFactors are independent. Retain map keys
+                // even when the script has removed a child from the list.
+                children.extend(
+                    s.entries(s.reference(parent, "factors"))?
+                        .into_iter()
+                        .map(|(k, _)| k),
+                );
+                children
             }
             Some("org.pepsoft.worldpainter.layers.tunnel.TunnelLayer") => {
                 let mut children = Vec::new();
@@ -111,10 +119,12 @@ impl Combined {
             children,
         })
     }
+    // Only request mutable access after seeing paint on the tile. In
+    // particular, a read-only export may still be borrowing its dimension.
     fn apply_dimension(
         &self,
         key: Layer,
-        dimension: &mut Cow<'_, Dimension>,
+        dimension: &mut impl PaintTarget,
         positions: &[(i32, i32)],
         rng: &mut Random,
         hash: impl Fn(&Layer) -> usize,
@@ -122,12 +132,13 @@ impl Combined {
         let mut added = Vec::new();
         for &(x, y) in positions {
             if !dimension
+                .view()
                 .tile(x, y)
                 .is_some_and(|t| t.layers().any(|l| l == key))
             {
                 continue;
             }
-            let mut painted = self.apply(key, dimension.to_mut().ensure_tile(x, y), rng);
+            let mut painted = self.apply(key, dimension.edit().ensure_tile(x, y), rng);
             let mask = capacity(painted.len()) - 1;
             painted.sort_by_key(|l| hash(l) & mask);
             for child in painted {
@@ -369,5 +380,62 @@ impl World2 {
             }
         }
         Err("cyclic combined layer definitions".into())
+    }
+}
+
+// Unlike setupDimensionForExport, CombinedLayer.apply edits the actual tiles
+// and leaves any nested combined layers for a subsequent explicit application.
+impl World2 {
+    pub fn apply_combined(
+        &mut self,
+        anchor: &crate::world_io::Anchor,
+        key: Layer,
+        selection: Option<Vec<(i32, i32)>>,
+    ) -> Result<Vec<Layer>> {
+        let h = self.script_layer_handle(key);
+        if self.stream.class_name(h) != Some(CLASS) {
+            return Err("expected CombinedLayer".into());
+        }
+        let d = &self
+            .dimensions
+            .get(anchor)
+            .ok_or("missing dimension")?
+            .dimension;
+        let positions = selection.unwrap_or_else(|| d.ordered_tiles());
+        if !positions
+            .iter()
+            .any(|&(x, y)| d.tile(x, y).is_some_and(|t| t.layers().any(|l| l == key)))
+        {
+            return Ok(vec![]);
+        }
+        let rule = Combined::load(self, h)?;
+        let hashes = self
+            .layers
+            .iter()
+            .map(|(id, &(l, _))| (l, layer_hash(id)))
+            .collect::<BTreeMap<_, _>>();
+        let d = &mut self.dimensions.get_mut(anchor).unwrap().dimension;
+        Ok(rule.apply_dimension(key, d, &positions, &mut Random::unseeded(), |k| hashes[k]))
+    }
+}
+
+trait PaintTarget {
+    fn view(&self) -> &Dimension;
+    fn edit(&mut self) -> &mut Dimension;
+}
+impl PaintTarget for Dimension {
+    fn view(&self) -> &Dimension {
+        self
+    }
+    fn edit(&mut self) -> &mut Dimension {
+        self
+    }
+}
+impl PaintTarget for Cow<'_, Dimension> {
+    fn view(&self) -> &Dimension {
+        self.as_ref()
+    }
+    fn edit(&mut self) -> &mut Dimension {
+        self.to_mut()
     }
 }

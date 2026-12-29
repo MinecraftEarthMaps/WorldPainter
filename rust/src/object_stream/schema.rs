@@ -249,6 +249,7 @@ impl Graph {
             .instance_of(h, "org.pepsoft.worldpainter.layers.CustomLayer")
         {
             let priority = match name.rsplit('.').next() {
+                Some("CombinedLayer") => 55,
                 Some("Bo2Layer") => 50,
                 Some("PlantLayer") => 35,
                 _ => 30,
@@ -296,6 +297,26 @@ impl Graph {
             _ => {}
         }
         Ok(h)
+    }
+    // CombinedLayer.writeObject appends a material only for CUSTOM_n.
+    pub fn combined_terrain(&mut self, h: Handle, material: Option<Handle>) -> Result<()> {
+        self.s
+            .set_field(h, "customTerrainPresent", Number(material.is_some().into()))?;
+        let Node::Object {
+            annotations,
+            annotation_ends,
+            ..
+        } = &mut self.s.nodes[h.0]
+        else {
+            return Err("missing combined layer".into());
+        };
+        let Some((last, previous)) = annotation_ends.split_last_mut() else {
+            return Err("missing CombinedLayer.writeObject".into());
+        };
+        annotations.truncate(previous.last().copied().unwrap_or(0));
+        annotations.extend(material);
+        *last = annotations.len();
+        Ok(())
     }
     pub fn complete(&mut self, roots: &[Handle]) -> Result<()> {
         let mut pending = roots.to_vec();
