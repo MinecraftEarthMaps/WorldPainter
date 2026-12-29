@@ -6,27 +6,10 @@ use crate::{
 };
 use std::cmp::Ordering;
 
-/// Tile.getLayers appends the bit-layer map after the numeric map, then
-/// sorts stably. Keep that encounter order for layers that compare equal.
-#[derive(Clone, Copy, Default)]
-pub(crate) struct LayerOrigin {
-    pub tile: u8,
-    pub bits: bool,
-    pub mask: u32,
-}
-
-impl LayerOrigin {
-    pub fn order(self, hash: u32) -> (u8, bool, u32) {
-        (self.tile, self.bits, hash & self.mask)
-    }
-}
-
 #[derive(Clone)]
 pub struct LayerOrder<S> {
     pub(crate) index: Option<i32>,
     pub(crate) priority: i32,
-    // Layer.hashCode uses the persistent id, even when the layer is renamed.
-    id_hash: Option<u32>,
     thickness: Option<u32>,
     palette: Option<S>,
     pub(crate) name: S,
@@ -42,7 +25,6 @@ impl LayerOrder<String> {
         Self {
             index: s.number(s.reference(h, "index"), "value").map(|n| n as i32),
             priority: s.int(h, "priority", priority),
-            id_hash: s.layer_id(h).ok().map(crate::object_stream::string_hash),
             thickness: (s.class_name(h)
                 == Some("org.pepsoft.worldpainter.layers.groundcover.GroundCoverLayer"))
             .then(|| s.int(h, "thickness", 1).unsigned_abs().max(1)),
@@ -54,7 +36,6 @@ impl LayerOrder<String> {
         LayerOrder {
             index: self.index,
             priority: self.priority,
-            id_hash: self.id_hash,
             thickness: self.thickness,
             palette: self.palette.as_deref(),
             name: &self.name,
@@ -71,17 +52,10 @@ impl LayerOrder<&str> {
         Self {
             index,
             priority,
-            id_hash: None,
             thickness: None,
             palette: None,
             name,
         }
-    }
-    pub(crate) fn spread(&self) -> u32 {
-        let hash = self
-            .id_hash
-            .unwrap_or_else(|| crate::object_stream::string_hash(self.name));
-        hash ^ (hash >> 16)
     }
     pub(crate) fn compare(self, other: Self) -> Ordering {
         match (self.index, other.index) {
@@ -115,11 +89,11 @@ impl crate::world_io::World2 {
         expand: bool,
     ) -> crate::anvil::Result<Vec<Layer>> {
         use std::collections::{BTreeMap, BTreeSet};
-        let mut pending = layers.collect::<BTreeSet<_>>();
+        let mut pending = layers.collect::<std::collections::VecDeque<_>>();
         let mut visited = BTreeSet::new();
         let mut ordered = Vec::new();
         let mut custom = BTreeMap::new();
-        while let Some(layer) = pending.pop_first() {
+        while let Some(layer) = pending.pop_front() {
             if !visited.insert(layer) {
                 continue;
             }
@@ -132,7 +106,7 @@ impl crate::world_io::World2 {
                     for child in self.stream.list(self.stream.reference(h, "layers"))? {
                         let id = self.stream.layer_id(child)?;
                         if let Some(&(key, _)) = self.layers.get(id) {
-                            pending.insert(key);
+                            pending.push_back(key);
                         }
                     }
                     continue;

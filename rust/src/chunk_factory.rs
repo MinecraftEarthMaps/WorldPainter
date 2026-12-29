@@ -317,11 +317,18 @@ pub(crate) fn render_tile_layers(
     mut render: impl FnMut(&mut dyn FirstPassLayerExporter) -> Result<()>,
 ) -> Result<()> {
     for group in exporters.chunk_by_mut(|a, b| a.order().compare(b.order()).is_eq()) {
-        if let Some(exporter) = group
-            .iter_mut()
-            .find(|e| e.apply_everywhere() || tile.layers().any(|layer| layer == e.layer()))
-        {
-            render(exporter.as_mut())?;
+        // TreeSet(additionalLayers) takes precedence. Equal painted
+        // layers are then encountered in Tile.getLayers order.
+        let selected = if let [only] = group {
+            (only.apply_everywhere() || tile.has_layer(only.layer())).then_some(0)
+        } else {
+            group.iter().position(|e| e.apply_everywhere()).or_else(|| {
+                tile.layers()
+                    .find_map(|key| group.iter().position(|e| e.layer() == key))
+            })
+        };
+        if let Some(index) = selected {
+            render(group[index].as_mut())?;
         }
     }
     Ok(())

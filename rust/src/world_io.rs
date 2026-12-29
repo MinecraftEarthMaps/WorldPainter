@@ -155,11 +155,7 @@ pub(crate) fn layer(s: &Stream, h: Handle, layers: &mut Layers) -> Result<Layer>
                 Some("BYTE") => DataSize::Byte,
                 _ => return Err(format!("unknown data size for {id}").into()),
             };
-            Layer {
-                id: LayerId::Project(layers.len()),
-                size,
-                default: 0,
-            }
+            Layer::project(layers.len(), id, size, 0)
         }
     };
     layers.insert(id.into(), (key, h));
@@ -243,7 +239,10 @@ fn read_tile(
             tile.set_water_level(u, v, base.saturating_add(level).clamp(min, max - 1));
         }
     }
-    for (key, value) in s.entries(s.reference(h, "layerData"))? {
+    let numeric = s.entries(s.reference(h, "layerData"))?;
+    let bits = s.entries(s.reference(h, "bitLayerData"))?;
+    tile.prepare_layer_load(numeric.len(), bits.len());
+    for (key, value) in numeric {
         let Node::PrimitiveArray(b'B', data, _) = s.node(value) else {
             return Err("expected layer bytes".into());
         };
@@ -260,7 +259,7 @@ fn read_tile(
             tile.load_layer(l, data.clone())?;
         }
     }
-    for (key, value) in s.entries(s.reference(h, "bitLayerData"))? {
+    for (key, value) in bits {
         let mut data = s.array(value, "bits", b'J')?.to_vec();
         for word in data.chunks_exact_mut(8) {
             word.reverse();

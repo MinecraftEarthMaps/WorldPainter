@@ -31,6 +31,7 @@ pub struct Layer {
     pub id: LayerId,
     pub size: DataSize,
     pub default: u8,
+    project_hash: u32,
 }
 impl Layer {
     pub const fn new(id: &'static str, size: DataSize, default: u8) -> Self {
@@ -41,9 +42,29 @@ impl Layer {
         }
         Self {
             id: LayerId::Builtin(id),
+            project_hash: 0,
             size,
             default,
         }
+    }
+    pub fn project(index: usize, id: &str, size: DataSize, default: u8) -> Self {
+        Self {
+            id: LayerId::Project(index),
+            size,
+            default,
+            project_hash: crate::object_stream::string_hash(id),
+        }
+    }
+    // Layer.hashCode uses the persistent ID, even after a rename.
+    pub(crate) fn spread(self) -> u32 {
+        let hash = match self.id {
+            LayerId::Builtin(id) => crate::object_stream::string_hash(id),
+            LayerId::Project(_) => self.project_hash,
+        };
+        hash ^ (hash >> 16)
+    }
+    fn map_index(self) -> usize {
+        usize::from(matches!(self.size, DataSize::Bit | DataSize::BitPerChunk))
     }
     fn default_byte(self) -> u8 {
         match self.size {
@@ -111,6 +132,51 @@ enum Elevations {
     Tall { height: Vec<i32>, water: Vec<u16> },
 }
 
+/// Tile.getLayers traverses layerData before bitLayerData and sorts stably.
+/// Retain each Java HashMap's bucket order, including insertion order within
+/// a bucket and capacity after removal. Update only on membership changes.
+#[derive(Clone)]
+struct LayerKeys {
+    mask: u32,
+    keys: Vec<Layer>,
+}
+impl Default for LayerKeys {
+    fn default() -> Self {
+        Self {
+            mask: 15,
+            keys: Vec::new(),
+        }
+    }
+}
+impl LayerKeys {
+    fn insert(&mut self, layer: Layer) {
+        let hash = layer.spread();
+        let mut mask = self
+            .mask
+            .max(crate::object_stream::map_mask(self.keys.len() + 1));
+        // HashMap.treeifyBin resizes small tables on the ninth collision.
+        if self.mask < 63
+            && self.keys.len() >= 8
+            && self
+                .keys
+                .iter()
+                .filter(|k| k.spread() & self.mask == hash & self.mask)
+                .count()
+                >= 8
+        {
+            mask = self.mask * 2 + 1;
+        }
+        if mask != self.mask {
+            self.mask = mask;
+            self.keys.sort_by_key(|k| k.spread() & mask);
+        }
+        let pos = self
+            .keys
+            .partition_point(|k| k.spread() & mask <= hash & mask);
+        self.keys.insert(pos, layer);
+    }
+}
+
 #[derive(Clone)]
 pub struct Tile {
     pub x: i32,
@@ -122,6 +188,7 @@ pub struct Tile {
     elevations: Elevations,
     terrain: Vec<u8>,
     layers: BTreeMap<Layer, Vec<u8>>,
+    layer_keys: [LayerKeys; 2],
 }
 
 impl Elevations {
@@ -153,6 +220,7 @@ impl Tile {
             elevations,
             terrain: vec![0; AREA],
             layers: BTreeMap::new(),
+            layer_keys: Default::default(),
         }
     }
     pub fn build_limits(&self) -> (i32, i32) {
@@ -273,9 +341,7 @@ impl Tile {
         self.terrain[index(x, y)] = ordinal;
     }
     pub(crate) fn packed_layers(&self) -> impl Iterator<Item = (Layer, &[u8])> {
-        self.layers
-            .iter()
-            .map(|(&key, data)| (key, data.as_slice()))
+        self.layers().map(|key| (key, self.layers[&key].as_slice()))
     }
     /// Tile.readObject leaves the raw buffers intact. The caller validates
     /// array lengths and handles legacy build limit conversions separately.
@@ -312,7 +378,18 @@ impl Tile {
         self.layers.contains_key(&layer)
     }
     pub fn layers(&self) -> impl Iterator<Item = Layer> + '_ {
-        self.layers.keys().copied()
+        self.layer_keys
+            .iter()
+            .flat_map(|map| map.keys.iter().copied())
+    }
+    // JDK 17 HashMap.readObject ignores the capacity in the stream. It
+    // adds one after dividing by loadFactor, before rounding up to a
+    // power of two. At 12 entries this starts at 32, unlike a fresh map.
+    pub(crate) fn prepare_layer_load(&mut self, numeric: usize, bits: usize) {
+        for (map, len) in self.layer_keys.iter_mut().zip([numeric, bits]) {
+            map.mask = (len * 4 / 3 + 1).next_power_of_two().max(16) as u32 - 1;
+            map.keys.reserve(len);
+        }
     }
     pub(crate) fn load_layer(
         &mut self,
@@ -332,18 +409,40 @@ impl Tile {
         } else if data.len() != len {
             return Err("invalid tile layer length".into());
         }
-        self.layers.insert(layer, data);
+        self.put_layer(layer, data);
         Ok(())
+    }
+    fn put_layer(&mut self, layer: Layer, data: Vec<u8>) {
+        if self.layers.insert(layer, data).is_none() {
+            self.layer_keys[layer.map_index()].insert(layer);
+        }
+    }
+    fn layer_buffer(&mut self, layer: Layer) -> &mut Vec<u8> {
+        self.layers.entry(layer).or_insert_with(|| {
+            self.layer_keys[layer.map_index()].insert(layer);
+            layer.storage()
+        })
     }
     /// Translate project-local keys together, including when IDs are swapped.
     pub fn remap_layers(&mut self, mapping: &BTreeMap<Layer, Layer>) {
-        self.layers = std::mem::take(&mut self.layers)
-            .into_iter()
-            .map(|(key, data)| (mapping.get(&key).copied().unwrap_or(key), data))
-            .collect();
+        let mut data = std::mem::take(&mut self.layers);
+        let maps = std::mem::take(&mut self.layer_keys);
+        for (map, old) in self.layer_keys.iter_mut().zip(&maps) {
+            map.mask = old.mask;
+        }
+        for key in maps.into_iter().flat_map(|map| map.keys) {
+            self.put_layer(
+                mapping.get(&key).copied().unwrap_or(key),
+                data.remove(&key).unwrap(),
+            );
+        }
     }
     pub fn clear_layer(&mut self, layer: Layer) {
-        self.layers.remove(&layer);
+        if self.layers.remove(&layer).is_some() {
+            self.layer_keys[layer.map_index()]
+                .keys
+                .retain(|&k| k != layer);
+        }
     }
     /// Resolve the packed layer once for a scan within this tile.
     pub(crate) fn layer_reader(&self, layer: Layer) -> Option<impl Fn(usize, usize) -> u8 + '_> {
@@ -392,7 +491,7 @@ impl Tile {
         if value == layer.default && !self.layers.contains_key(&layer) {
             return false;
         }
-        let byte = &mut self.layers.entry(layer).or_insert_with(|| layer.storage())[offset];
+        let byte = &mut self.layer_buffer(layer)[offset];
         *byte = (*byte & !(mask << shift)) | (value << shift);
         true
     }
@@ -404,7 +503,7 @@ impl Tile {
         self.set_value(layer, x, y, layer.default)
     }
     pub(crate) fn include_layer(&mut self, key: Layer) {
-        self.layers.entry(key).or_insert_with(|| key.storage());
+        self.layer_buffer(key);
     }
     /// FlatteningDimension.FlatteningTile snapshots a source index per chunk.
     /// A lower read-only chunk overrides even a present higher chunk. The
@@ -520,7 +619,7 @@ impl Tile {
                 }
             }
             // Skip defaults even if a painted layer was later cleared.
-            for (&layer, bytes) in &self.layers {
+            for (layer, bytes) in self.packed_layers() {
                 let step = if layer.size == DataSize::BitPerChunk {
                     16
                 } else {
@@ -573,7 +672,7 @@ impl Tile {
             .get(&NOT_PRESENT_BLOCK)
             .map_or_else(|| mask.iter().any(|&b| b != 0), |old| old != &mask);
         if changed {
-            self.layers.insert(NOT_PRESENT_BLOCK, mask);
+            self.put_layer(NOT_PRESENT_BLOCK, mask);
         }
         (any, changed)
     }

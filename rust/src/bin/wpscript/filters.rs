@@ -216,16 +216,17 @@ fn view_filter(json: &str, kind: &str) -> Result<ScriptFilter> {
         "Biome" => Some(BIOME),
         "Annotations" => Some(ANNOTATIONS),
         "" => None,
-        size => Some(Layer {
-            id: LayerId::Project(0),
-            size: match size {
+        size => Some(Layer::project(
+            0,
+            "layer",
+            match size {
                 "BIT" => DataSize::Bit,
                 "BIT_PER_CHUNK" => DataSize::BitPerChunk,
                 "NIBBLE" => DataSize::Nibble,
                 _ => DataSize::Byte,
             },
-            default: 0,
-        }),
+            0,
+        )),
     };
     let mut filter = ScriptFilter::default();
     for (name, value, _) in steps {

@@ -386,40 +386,29 @@ impl Dimension {
     }
     /// AbstractWorldExporter.getExportersForRegion includes a ring of
     /// neighbouring tiles even when the export selects individual tiles.
-    pub(crate) fn region_layers(
-        &self,
-        (rx, ry): (i32, i32),
-    ) -> BTreeMap<Layer, crate::layer_order::LayerOrigin> {
-        use crate::{layer_order::LayerOrigin, object_stream::map_mask};
+    pub(crate) fn region_layers(&self, (rx, ry): (i32, i32)) -> BTreeMap<Layer, usize> {
+        // Only layers comparing equal can reach this tie breaker. Tile's
+        // stable sort preserves their relative map traversal order.
         let mut present = BTreeMap::new();
+        let mut include = |layer| {
+            let rank = present.len();
+            present.entry(layer).or_insert(rank);
+        };
         for &layer in &self.minimum_layers {
-            present.insert(layer, LayerOrigin::default());
+            include(layer);
         }
-        let mut index = 0;
         for x in rx * 4 - 1..=rx * 4 + 4 {
             for y in ry * 4 - 1..=ry * 4 + 4 {
                 let Some(tile) = self.export_tile(x, y) else {
                     continue;
                 };
-                index += 1;
-                let bits = |l: Layer| matches!(l.size, DataSize::Bit | DataSize::BitPerChunk);
-                let mut counts = [0; 2];
                 for layer in tile.layers() {
-                    counts[bits(layer) as usize] += 1;
-                }
-                let masks = counts.map(map_mask);
-                for layer in tile.layers() {
-                    let origin = LayerOrigin {
-                        tile: index,
-                        bits: bits(layer),
-                        mask: masks[bits(layer) as usize],
-                    };
                     if let Some(members) = self.combined_members.get(&layer) {
                         for &member in members {
-                            present.entry(member).or_insert(origin);
+                            include(member);
                         }
                     } else {
-                        present.entry(layer).or_insert(origin);
+                        include(layer);
                     }
                 }
             }

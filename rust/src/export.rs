@@ -178,13 +178,13 @@ impl Region {
         for group in active.chunk_by_mut(|a, b| a.order().compare(b.order()).is_eq()) {
             if group.len() > 1 {
                 group.sort_by_key(|e| {
-                    let hash = e.order().spread();
+                    let hash = e.timing_layer().map_or(0, |l| l.spread());
                     let origin = e
                         .timing_layer()
                         .and_then(|l| present.get(&l))
                         .copied()
                         .unwrap_or_default();
-                    (hash & exporters_mask, hash & all_mask, origin.order(hash))
+                    (hash & exporters_mask, hash & all_mask, origin)
                 });
             }
         }
