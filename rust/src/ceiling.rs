@@ -133,7 +133,9 @@ impl Ceiling<'_> {
                 columns: vec![vec![p.materials().air; (source.max - min) as usize]; 256],
                 biomes: vec![[0; 16]; source.biomes.len()],
                 heights: [min; 256],
-                terrain_populated: true,
+                // A ceiling merged into a hole starts with a fresh platform
+                // chunk. Only the named-block constructors initialise it as full.
+                terrain_populated: !p.numbered(),
                 nbt: crate::mc118::ChunkData {
                     biome_sections: Some(vec![false; source.biomes.len().div_ceil(4)]),
                     named_biomes: self.factory.named_biomes,
