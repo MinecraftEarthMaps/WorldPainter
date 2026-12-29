@@ -17,7 +17,7 @@ const SIDES: [(i32, i32, &str, &str); 4] = [
     (1, 0, "east", "west"),
     (0, 1, "south", "north"),
 ];
-fn connects(p: &NamedPalette, a: MaterialId, b: MaterialId) -> bool {
+pub(super) fn connects(p: &NamedPalette, a: MaterialId, b: MaterialId) -> bool {
     let (first, second) = (p.properties(a), p.properties(b));
     if first.very_insubstantial || second.very_insubstantial {
         return false;

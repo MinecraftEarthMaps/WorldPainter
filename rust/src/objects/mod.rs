@@ -285,9 +285,58 @@ impl Object {
             let [x, y, z] = xyz;
             object.entities.push(([x, z, y], tag));
         }
+        if (matches!(class, "Bo2Object" | "Schematic") && version < 3)
+            || (class == "Bo3Object" && version < 2)
+        {
+            object.guess_connect_blocks(p);
+        }
         object.blocks.sort_unstable_by_key(|b| b.pos);
         Ok(object)
     }
+    // WPObject.guessConnectBlocks visits the saved object before placement.
+    // A single explicit connection vetoes the guess for the entire object.
+    fn guess_connect_blocks(&mut self, p: &NamedPalette) {
+        let mut by_pos = None;
+        let mut inferred = false;
+        for block in &self.blocks {
+            let id = block.sample();
+            if !p.properties(id).connecting {
+                continue;
+            }
+            if p.state(id).split(['[', ',', ']']).any(|field| {
+                matches!(
+                    field,
+                    "west=true" | "north=true" | "east=true" | "south=true"
+                )
+            }) {
+                return;
+            }
+            let blocks = by_pos.get_or_insert_with(|| {
+                self.blocks
+                    .iter()
+                    .map(|b| (b.pos, b))
+                    .collect::<HashMap<_, _>>()
+            });
+            let [x, y, z] = block.pos;
+            if [(-1, 0), (0, -1), (1, 0), (0, 1)]
+                .into_iter()
+                .any(|(dx, dy)| {
+                    let (u, v) = (x.wrapping_add(dx), y.wrapping_add(dy));
+                    (0..self.size[0]).contains(&u)
+                        && (0..self.size[1]).contains(&v)
+                        && blocks
+                            .get(&[u, v, z])
+                            .is_some_and(|b| render::connects(p, id, b.sample()))
+                })
+            {
+                inferred = true;
+            }
+        }
+        if inferred {
+            self.attributes.insert("connectBlocks".into(), 1);
+        }
+    }
+
     // Bo2Object.readObject moves the old text properties to typed attributes.
     fn migrate_bo2(&mut self, s: &Stream, h: Handle, version: i32) -> Result<()> {
         if version < 1 {
