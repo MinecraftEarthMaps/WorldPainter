@@ -147,7 +147,18 @@ pub fn export_with_ceiling(
     selection: Option<&HashSet<Coordinates>>,
     palette: &mut NamedPalette,
     layers: &mut [Box<dyn SecondPassLayerExporter + '_>],
+    ceiling: Option<&mut crate::ceiling::Ceiling<'_>>,
+    save: impl FnMut(&mut Region, &mut NamedPalette) -> Result<()>,
+) -> Result<ExportStats> {
+    export_pipeline(factory, selection, palette, layers, ceiling, None, save)
+}
+pub(crate) fn export_pipeline(
+    factory: &mut WorldPainterChunkFactory<'_>,
+    selection: Option<&HashSet<Coordinates>>,
+    palette: &mut NamedPalette,
+    layers: &mut [Box<dyn SecondPassLayerExporter + '_>],
     mut ceiling: Option<&mut crate::ceiling::Ceiling<'_>>,
+    post: Option<&crate::post_process::PostProcessor>,
     mut save: impl FnMut(&mut Region, &mut NamedPalette) -> Result<()>,
 ) -> Result<ExportStats> {
     let mut stats = ExportStats::default();
@@ -174,7 +185,15 @@ pub fn export_with_ceiling(
     let upper = ceiling.as_ref().map(|c| c.factory.dimension);
     let edges = crate::border::Edges::new(factory.dimension, selection.is_none());
     let walls = edges.walls(factory.dimension);
-    for (rx, rz) in region_order(factory.dimension, upper, selection, &edges, &walls) {
+    let order = region_order(factory.dimension, upper, selection, &edges, &walls);
+    let mut staged = if layers.iter().any(|l| l.defers_objects()) {
+        Some(store::Store::new()?)
+    } else {
+        None
+    };
+    let mut batches = Vec::new();
+    let mut generated = Vec::new();
+    for (rx, rz) in order {
         let mut region = Region {
             coords: (rx, rz),
             chunks: BTreeMap::new(),
@@ -257,20 +276,76 @@ pub fn export_with_ceiling(
         if let Some(c) = ceiling.as_mut() {
             c.features(&mut region, palette)?;
         }
+        let mut jobs = Vec::new();
         for layer in layers.iter_mut() {
+            layer.take_objects(&mut jobs);
             layer.finish(dimension, &mut region, palette)?;
         }
-        if !region.object_fixups.is_empty() {
-            for layer in layers.iter_mut() {
-                layer.after_fixups(dimension, &mut region, palette)?;
+        if let Some(post) = post {
+            post.apply(&mut region, palette)?;
+        }
+        if let Some(store) = staged.as_mut() {
+            generated.push(region.coords);
+            if !jobs.is_empty() {
+                batches.push((region.coords, jobs));
+            }
+            for (_, chunk) in region.chunks {
+                if (chunk.x >> 5, chunk.z >> 5) == (rx, rz) {
+                    store.put(chunk)?;
+                }
+            }
+        } else {
+            save(&mut region, palette)?;
+        }
+    }
+    if let Some(mut store) = staged {
+        // All exported chunks now exist, including those belonging to a later
+        // row. Every fixup sees the accepted writes of preceding batches.
+        let mut cache = std::collections::HashMap::new();
+        for (coords, jobs) in batches {
+            let mut window = Region {
+                coords,
+                chunks: BTreeMap::new(),
+                object_fixups: vec![],
+            };
+            let mut touched = HashSet::new();
+            for job in jobs {
+                let (lo, hi) = job.bounds()?;
+                let x0 = lo[0].saturating_sub(1) >> 4;
+                let y0 = lo[1].saturating_sub(1) >> 4;
+                let x1 = hi[0].saturating_add(1) >> 4;
+                let y1 = hi[1].saturating_add(1) >> 4;
+                store.load(&mut window, [x0, y0, x1, y1])?;
+                let d = factory.dimension.region_view([x0, y0], [x1, y1]);
+                if job.apply(&d, &mut window, palette, &mut cache)? {
+                    for layer in layers.iter_mut() {
+                        layer.after_fixups(&d, &mut window, palette)?;
+                    }
+                    window.object_fixups.clear();
+                    touched.extend(
+                        window
+                            .chunks
+                            .range((x0, i32::MIN)..=(x1, i32::MAX))
+                            .filter_map(|(&key, _)| (y0..=y1).contains(&key.1).then_some(key)),
+                    );
+                }
+            }
+            for (key, c) in window.chunks {
+                if touched.contains(&key) {
+                    store.put(c)?;
+                }
             }
         }
-        if margin > 1 {
-            region.chunks.retain(|&(x, z), _| {
-                (ox - 1..=ox + 32).contains(&x) && (oz - 1..=oz + 32).contains(&z)
-            });
+        for coords in generated {
+            let mut region = Region {
+                coords,
+                chunks: BTreeMap::new(),
+                object_fixups: vec![],
+            };
+            let (x, y) = (coords.0 * 32, coords.1 * 32);
+            store.load(&mut region, [x - 1, y - 1, x + 32, y + 32])?;
+            save(&mut region, palette)?;
         }
-        save(&mut region, palette)?;
     }
     Ok(stats)
 }

@@ -3,7 +3,7 @@
 use crate::{
     anvil::{self, Result},
     chunk_factory::WorldPainterChunkFactory,
-    export::{export_with_ceiling, ExportStats},
+    export::{export_pipeline, ExportStats},
     export_settings::{Step, WorldExportSettings},
     materials::NamedPalette,
     mc118::AnvilWriter,
@@ -512,14 +512,14 @@ impl World2 {
             let properties = crate::lighting::BlockPropertiesCalculator::load(s, h)
                 .numbered(version <= 1343)
                 .with_settings(options);
-            let stats = export_with_ceiling(
+            let stats = export_pipeline(
                 &mut factory,
                 (!options.tiles.is_empty()).then_some(&options.tiles),
                 &mut palette,
                 &mut second_pass,
                 ceiling.as_mut(),
+                Some(&post),
                 |region, p| {
-                    post.apply(region, p)?;
                     properties.calculate(region, p)?;
                     for c in region.chunks.values_mut() {
                         crate::block_entities::normalise(c, p);
