@@ -2,7 +2,7 @@
 //! Native WPObject representations decoded from the saved project.
 use crate::{
     anvil::Result,
-    chunk_factory::MaterialId,
+    chunk_factory::{MaterialId, TerrainPalette},
     materials::NamedPalette,
     object_stream::{Handle, Node, Stream},
 };
@@ -172,6 +172,9 @@ impl Object {
             tile_entities: Vec::new(),
             replace: None,
         };
+        // Schem and Structure compare with the canonical Material.AIR
+        // instance. Other air states can be part of the placement mask.
+        let air = p.materials().air;
         let ignore_air = object.read_attributes(s, h, p)?;
         let version = s.int(h, "version", 0);
         if class == "Bo2Object" {
@@ -211,7 +214,7 @@ impl Object {
                 for (i, bytes) in data.chunks_exact(4).enumerate() {
                     let index = u32::from_be_bytes(bytes.try_into()?) as usize;
                     if let Some(&Some(id)) = palette.get(index) {
-                        if p.name(id) != "air" {
+                        if id != air {
                             object.blocks.push(dense(i, id));
                         }
                     } else if index >= palette.len() {
@@ -282,8 +285,11 @@ impl Object {
                     }
                     let mut choices = Vec::new();
                     let material = if class == "Structure" {
+                        if ignore_air && spec == Handle::default() {
+                            continue;
+                        }
                         let id = s.object_material(p, spec)?;
-                        if ignore_air && p.name(id) == "air" {
+                        if ignore_air && id == air {
                             continue;
                         }
                         id

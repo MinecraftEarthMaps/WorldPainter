@@ -58,6 +58,8 @@ impl Transform {
             (z + anchor[2] as i64).try_into().ok()?,
         ])
     }
+    /// Transform about the anchor block centre. Saved entity positions use
+    /// the object's dimensions and Java's separate offset arithmetic below.
     pub fn position(self, local: [f64; 3], offset: Point, anchor: Point) -> [f64; 3] {
         let [mut x, mut y, z] = std::array::from_fn(|i| local[i] + offset[i] as f64);
         match self.mirror {
@@ -74,6 +76,49 @@ impl Transform {
             z + anchor[2] as f64,
         ]
     }
+    // MirroredObject and RotatedObject transform relPos inside the box,
+    // and keep the integer placement offset separate. Combining these first
+    // changes rounding at block and chunk boundaries.
+    fn relative_entity(
+        self,
+        [mut x, mut y, z]: [f64; 3],
+        size: Point,
+        mut offset: Point,
+    ) -> ([f64; 3], Point) {
+        let [width, length, _] = size.map(f64::from);
+        let flip = |axis: usize| 1_i32.wrapping_sub(size[axis]).wrapping_sub(offset[axis]);
+        match self.mirror {
+            Mirror::X => {
+                x = width - x;
+                offset[0] = flip(0);
+            }
+            Mirror::Y => {
+                y = length - y;
+                offset[1] = flip(1);
+            }
+            Mirror::None => {}
+        }
+        let [ox, oy, oz] = offset;
+        let reverse_x = 1_i32.wrapping_sub(size[0]).wrapping_sub(ox);
+        let reverse_y = 1_i32.wrapping_sub(size[1]).wrapping_sub(oy);
+        match self.turns {
+            1 => ([length - y, x, z], [reverse_y, ox, oz]),
+            2 => ([width - x, length - y, z], [reverse_x, reverse_y, oz]),
+            3 => ([y, width - x, z], [oy, reverse_x, oz]),
+            _ => ([x, y, z], offset),
+        }
+    }
+
+    pub(super) fn entity_position(
+        self,
+        local: [f64; 3],
+        object: &Object,
+        anchor: Point,
+    ) -> [f64; 3] {
+        let (relative, offset) = self.relative_entity(local, object.size, object.offset);
+        std::array::from_fn(|i| f64::from(anchor[i]) + relative[i] + f64::from(offset[i]))
+    }
+
     fn angle(self, i: i32, units: i32) -> i32 {
         let mirrored = match self.mirror {
             Mirror::X => -i,
@@ -138,23 +183,13 @@ impl Transform {
     /// checks each independent property against all alternatives. Mirroring
     /// runs first, so rotation starts from the already mirrored material.
     fn numbered_state(self, state: &str, specified: Option<&str>) -> String {
-        let mut result = state.to_owned();
         if self.mirror != Mirror::None {
             let axes = [Mirror::X, Mirror::Y].map(|mirror| Self { mirror, turns: 0 });
-            result = Self { turns: 0, ..self }.legacy_step(&result, &axes, specified);
+            self.legacy_step(state, &axes, specified)
+        } else {
+            let turns = [1, 2, 3].map(|turns| Self { turns, ..self });
+            self.legacy_step(state, &turns, specified)
         }
-        if self.turns != 0 {
-            let turns = [1, 2, 3].map(|turns| Self {
-                mirror: Mirror::None,
-                turns,
-            });
-            result = Self {
-                mirror: Mirror::None,
-                ..self
-            }
-            .legacy_step(&result, &turns, specified);
-        }
-        result
     }
     fn legacy_step(self, state: &str, alternatives: &[Self], specified: Option<&str>) -> String {
         if let Some(s) = specified {
@@ -339,6 +374,23 @@ impl Transform {
         raw: MaterialId,
         numbered: bool,
     ) -> Result<MaterialId> {
+        // Each wrapper returns a Material. A mirrored state may match a
+        // different discriminator and therefore use another rotation scheme.
+        let mut raw = raw;
+        if self.mirror != Mirror::None {
+            raw = Self { turns: 0, ..self }.orient(p, raw, numbered)?;
+        }
+        if self.turns != 0 {
+            raw = Self {
+                mirror: Mirror::None,
+                ..self
+            }
+            .orient(p, raw, numbered)?;
+        }
+        Ok(raw)
+    }
+
+    fn orient(self, p: &mut NamedPalette, raw: MaterialId, numbered: bool) -> Result<MaterialId> {
         let scheme = p.properties(raw).horizontal;
         let state = match (numbered, scheme) {
             (_, Some("none")) => return Ok(raw),
@@ -392,6 +444,11 @@ impl Object {
                 let delta = ["dx", "dy"].map(|k| s.int(h, k, 0).min(0));
                 // Invert SkewedObject.translate to move only masked blocks.
                 self.blocks.retain_mut(|b| {
+                    // getMask rejects translated coordinates outside the
+                    // original object, even if its sparse map has an entry.
+                    if !(0..2).all(|i| (0..self.size[i]).contains(&b.pos[i])) {
+                        return false;
+                    }
                     for i in 0..2 {
                         b.pos[i] = b.pos[i]
                             .wrapping_add((b.pos[2] as f32 * skew[i]) as i32)
@@ -444,7 +501,7 @@ impl Object {
             *pos = local(*pos)?;
         }
         for (pos, tag) in &mut self.entities {
-            *pos = transform.position(*pos, [0; 3], shift);
+            *pos = transform.relative_entity(*pos, self.size, [0; 3]).0;
             transform.entity(tag);
         }
         self.size = size;

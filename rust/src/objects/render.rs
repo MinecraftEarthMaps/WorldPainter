@@ -39,7 +39,7 @@ impl Placement {
         local: [f64; 3],
         fixup: bool,
     ) -> ([f64; 3], (i32, i32)) {
-        let pos = self.transform.position(local, o.offset, self.anchor);
+        let pos = self.transform.entity_position(local, o, self.anchor);
         // CachingMinecraftWorld casts towards zero during fixups.
         // WorldRegion floors coordinates during initial placement.
         let chunk = |n: f64| (if fixup { n } else { n.floor() }) as i32 >> 4;
