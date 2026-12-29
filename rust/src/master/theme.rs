@@ -315,6 +315,53 @@ pub(crate) fn sample_bit(level: u8) -> bool {
 }
 
 impl Simple {
+    // A fractional bit strength consumes SimpleTheme's shared random
+    // stream. Defer the entire column (including repeated layer writes)
+    // so draws can be replayed in importer order. Chunk bits also share
+    // storage across columns and need the serial path.
+    pub(crate) fn deferred_heights(&self) -> Option<Vec<bool>> {
+        let mut pending = vec![false; self.terrain.len()];
+        for (layer, values) in &self.levels {
+            match layer.size {
+                DataSize::BitPerChunk => return None,
+                DataSize::Bit => {
+                    for (flag, &value) in pending.iter_mut().zip(values) {
+                        *flag |= value != 0 && value != 15;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Some(pending)
+    }
+
+    pub(crate) fn apply_import_column(
+        &self,
+        tile: &mut Tile,
+        u: usize,
+        v: usize,
+        deferred: &[bool],
+        pending: &mut Vec<u16>,
+    ) {
+        let (z, terrain) = self.column(tile, u, v);
+        tile.set_terrain(u, v, terrain.0);
+        if deferred[(z - self.min) as usize] {
+            pending.push((u * 128 + v) as u16);
+        } else {
+            self.apply_layers(tile, u, v, z);
+        }
+    }
+
+    pub(crate) fn finish_import(&self, tile: &mut Tile, pending: Vec<u16>) {
+        for index in pending {
+            let (u, v) = (usize::from(index) / 128, usize::from(index) % 128);
+            let z = tile
+                .int_height(u, v)
+                .clamp(self.min, self.min + self.terrain.len() as i32 - 1);
+            self.apply_layers(tile, u, v, z);
+        }
+    }
+
     fn apply(&self, t: &mut Tile, u: usize, v: usize) {
         let (z, terrain) = self.column(t, u, v);
         t.set_terrain(u, v, terrain.0);

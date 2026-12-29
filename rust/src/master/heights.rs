@@ -471,16 +471,21 @@ impl Heights {
         if scale == [1.; 2] && rotation == 0. {
             return Self::Translate(base, offsets);
         }
+        Self::Transform(base, Self::transform_matrix(scale, offsets, rotation))
+    }
+
+    pub(crate) fn transform_matrix(
+        scale: [f32; 2],
+        offsets: [i32; 2],
+        rotation: f32,
+    ) -> [[f64; 3]; 2] {
         let [sx, sy] = scale.map(|n| f64::from(1f32 / n));
         let [dx, dy] = offsets.map(|n| f64::from(n.wrapping_neg()));
         let (sin, cos) = (-f64::from(rotation)).sin_cos();
-        Self::Transform(
-            base,
-            [
-                [sx * cos, -sx * sin, sx * dx],
-                [sy * sin, sy * cos, sy * dy],
-            ],
-        )
+        [
+            [sx * cos, -sx * sin, sx * dx],
+            [sy * sin, sy * cos, sy * dy],
+        ]
     }
     pub fn colour(&self, x: i32, y: i32) -> crate::anvil::Result<u32> {
         match self {
@@ -523,31 +528,36 @@ impl Heights {
                 let [x, y, w, h] = base.extent()?;
                 Some([x.wrapping_add(*a), y.wrapping_add(*b), w, h])
             }
-            Self::Transform(base, [[a, b, c], [d, e, f]]) => {
-                let [x, y, w, h] = base.extent()?.map(f64::from);
-                let det = a * e - b * d;
-                let mut min = [f64::INFINITY; 2];
-                let mut max = [f64::NEG_INFINITY; 2];
-                for (u, v) in [(x, y), (x + w, y), (x, y + h), (x + w, y + h)] {
-                    let (u, v) = (u - c, v - f);
-                    let p = if *b == 0. && *d == 0. {
-                        [u / a, v / e]
-                    } else {
-                        [(u * e - v * b) / det, (v * a - u * d) / det]
-                    };
-                    for i in 0..2 {
-                        min[i] = min[i].min(p[i]);
-                        max[i] = max[i].max(p[i]);
-                    }
-                }
-                Some([
-                    min[0] as i32,
-                    min[1] as i32,
-                    (max[0] - min[0]).ceil() as i32,
-                    (max[1] - min[1]).ceil() as i32,
-                ])
-            }
+            Self::Transform(base, matrix) => Some(Self::transform_extent(matrix, base.extent()?)),
             _ => None,
         }
+    }
+
+    pub(crate) fn transform_extent(
+        [[a, b, c], [d, e, f]]: &[[f64; 3]; 2],
+        extent: [i32; 4],
+    ) -> [i32; 4] {
+        let [x, y, w, h] = extent.map(f64::from);
+        let det = a * e - b * d;
+        let mut min = [f64::INFINITY; 2];
+        let mut max = [f64::NEG_INFINITY; 2];
+        for (u, v) in [(x, y), (x + w, y), (x, y + h), (x + w, y + h)] {
+            let (u, v) = (u - c, v - f);
+            let p = if *b == 0. && *d == 0. {
+                [u / a, v / e]
+            } else {
+                [(u * e - v * b) / det, (v * a - u * d) / det]
+            };
+            for i in 0..2 {
+                min[i] = min[i].min(p[i]);
+                max[i] = max[i].max(p[i]);
+            }
+        }
+        [
+            min[0] as i32,
+            min[1] as i32,
+            (max[0] - min[0]).ceil() as i32,
+            (max[1] - min[1]).ceil() as i32,
+        ]
     }
 }

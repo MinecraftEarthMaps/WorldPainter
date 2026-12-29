@@ -2,10 +2,14 @@
 //! ImportHeightMapOp and HeightMapImporter.importToNewWorld.
 use super::*;
 use crate::{
-    master::{heights::bicubic, theme::Theme},
+    master::{
+        heights::{bicubic, Heights},
+        theme::Theme,
+    },
     object_stream::Field::{Float, Number, Ref},
     perlin::PerlinNoise,
 };
+use rayon::prelude::*;
 use std::collections::BTreeSet;
 
 #[derive(serde::Deserialize, Default)]
@@ -62,7 +66,7 @@ impl World2 {
         seed: i64,
         options: ImportOptions,
         config: Option<&[u8]>,
-        sample: impl Fn(i32, i32) -> f64,
+        sample: impl Fn(i32, i32) -> f64 + Sync,
     ) -> Result<Self> {
         let mut world = Self::prepare_height_import(name, config)?;
         world.populate_height_import(size, seed, options, None, sample)?;
@@ -93,7 +97,7 @@ impl World2 {
         seed: i64,
         options: ImportOptions,
         theme_override: Option<Handle>,
-        sample: impl Fn(i32, i32) -> f64,
+        sample: impl Fn(i32, i32) -> f64 + Sync,
     ) -> Result<()> {
         let s = &mut self.stream;
         let cfg = s.roots.first().copied().unwrap_or_default();
@@ -215,9 +219,14 @@ impl World2 {
         if scale <= 0 || size.iter().any(|&n| n <= 0) {
             return Err("invalid image size or scale".into());
         }
-        let inverse = f64::from(1.0f32 / (scale as f32 / 100.));
-        let [x0, y0] = options.shift;
-        let [width, height] = size.map(|n| (n as f64 / inverse).ceil() as i32);
+        let [dx, dy] = options.shift;
+        let [w, h] = size;
+        let matrix = Heights::transform_matrix([scale as f32 / 100.; 2], options.shift, 0.);
+        let [x0, y0, width, height] = if scale == 100 {
+            [dx, dy, w, h]
+        } else {
+            Heights::transform_extent(&matrix, [0, 0, w, h])
+        };
         let x1 = x0
             .checked_add(width - 1)
             .ok_or("image exceeds coordinate range")?;
@@ -234,54 +243,86 @@ impl World2 {
         );
         world.stream.set_field(dim, "lastViewPosition", Ref(view))?;
         let from = options.from_levels.unwrap_or([0, 255]);
-        let ratio = (levels[1] as f64 - levels[0] as f64) / (from[1] as f64 - from[0] as f64);
+        let ratio =
+            f64::from(levels[1].wrapping_sub(levels[0])) / (from[1] as f64 - from[0] as f64);
 
-        let floor = water.saturating_sub(20).max(min);
-        let variation = (water.saturating_sub(floor) / 2).min(15);
+        let floor = water.wrapping_sub(20).max(min);
+        let variation = (water.wrapping_sub(floor) / 2).min(15);
         let noise = PerlinNoise::new(seed);
         let initialise_layers = theme.needs_import_pass();
-        for tx in x0 >> 7..=x1 >> 7 {
-            for ty in y0 >> 7..=y1 >> 7 {
-                let tile = d.ensure_tile(tx, ty);
-                if initialise_layers {
-                    theme.initialise_import_tile(tile, &noise, min, max);
-                }
-                for u in 0..128 {
-                    for v in 0..128 {
-                        let x = tx * 128 + u as i32;
-                        let y = ty * 128 + v as i32;
-                        tile.set_water_level(u, v, water);
-                        if x < x0 || x > x1 || y < y0 || y > y1 {
-                            let z = floor as f32
-                                + (noise.at_2d(x as f32 / 32.771, y as f32 / 32.771) + 0.5)
-                                    * variation as f32;
-                            tile.set_height(u, v, z);
-                            tile.set_terrain(u, v, Terrain::BEACHES.0);
+        let parallel = match &theme {
+            Theme::Simple(simple) if !initialise_layers && rayon::current_num_threads() > 1 => {
+                simple.deferred_heights().map(|heights| (simple, heights))
+            }
+            _ => None,
+        };
+        let generate = |(tx, ty)| {
+            let mut result = Tile::new(tx, ty, min, max);
+            let tile = &mut result;
+            let mut pending = Vec::new();
+            if initialise_layers {
+                theme.initialise_import_tile(tile, &noise, min, max);
+            }
+            for u in 0..128 {
+                for v in 0..128 {
+                    let x = tx * 128 + u as i32;
+                    let y = ty * 128 + v as i32;
+                    tile.set_water_level(u, v, water);
+                    if x < x0 || x > x1 || y < y0 || y > y1 {
+                        let z = floor as f32
+                            + (noise.at_2d(x as f32 / 32.771, y as f32 / 32.771) + 0.5)
+                                * variation as f32;
+                        tile.set_height(u, v, z);
+                        tile.set_terrain(u, v, Terrain::BEACHES.0);
+                    } else {
+                        let image = if scale == 100 {
+                            sample(x - dx, y - dy)
                         } else {
-                            let image = if scale == 100 {
-                                sample(x - x0, y - y0)
+                            let [[sx, _, ox], [_, sy, oy]] = matrix;
+                            let a = (f64::from(x as f32) * sx + ox) as f32;
+                            let b = (f64::from(y as f32) * sy + oy) as f32;
+                            bicubic(a, b, size, false, |a, b| sample(a as i32, b as i32))
+                        };
+                        let z = if !high_res && from == levels {
+                            if scale == 100 {
+                                image - 0.4375
                             } else {
-                                let axis = |n: i32, offset: i32| {
-                                    (n as f32 as f64 * inverse - offset as f64 * inverse) as f32
-                                };
-                                bicubic(axis(x, x0), axis(y, y0), size, false, |a, b| {
-                                    sample(a as i32, b as i32)
-                                })
-                            };
-                            let z = if !high_res && from == levels {
-                                if scale == 100 {
-                                    image - 0.4375
-                                } else {
-                                    image
-                                }
-                            } else {
-                                (image - from[0] as f64) * ratio + levels[0] as f64
-                            };
-                            tile.set_height(u, v, (z as f32).clamp(min as f32, (max - 1) as f32));
+                                image
+                            }
+                        } else {
+                            (image - from[0] as f64) * ratio + levels[0] as f64
+                        };
+                        tile.set_height(u, v, (z as f32).clamp(min as f32, (max - 1) as f32));
+                        if let Some((simple, deferred)) = &parallel {
+                            simple.apply_import_column(tile, u, v, deferred, &mut pending);
+                        } else {
                             theme.apply(tile, u, v);
                         }
                     }
                 }
+            }
+            (result, pending)
+        };
+        let mut positions =
+            (x0 >> 7..=x1 >> 7).flat_map(|tx| (y0 >> 7..=y1 >> 7).map(move |ty| (tx, ty)));
+        if let Some((simple, _)) = &parallel {
+            // Bound temporary storage even for continent-sized imports.
+            // Indexed parallel collection retains Java's X-major tile order.
+            let batch_size = rayon::current_num_threads() * 4;
+            loop {
+                let batch: Vec<_> = positions.by_ref().take(batch_size).collect();
+                if batch.is_empty() {
+                    break;
+                }
+                let tiles: Vec<_> = batch.into_par_iter().map(&generate).collect();
+                for (mut tile, pending) in tiles {
+                    simple.finish_import(&mut tile, pending);
+                    d.insert_tile(tile);
+                }
+            }
+        } else {
+            for position in positions {
+                d.insert_tile(generate(position).0);
             }
         }
         world.dimensions.insert(anchor.clone(), project);

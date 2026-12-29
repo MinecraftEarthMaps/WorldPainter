@@ -41,6 +41,14 @@ when its value is empty. For manual MC Earth Maps calls outside the backend,
 set `WP_MCEM_ENGINE=1` on the command. Ordinary WorldPainter scripts use
 random import seeds and process pending objects as neighboring regions finish.
 
+The same worker count controls height map imports through `wp.createWorld()`.
+For simple themes without chunk layers or a separate initial painting pass,
+Rust builds batches of tiles in parallel. It applies fractional bit layer
+choices and inserts the tiles in WorldPainter's original order. Other themes
+use sequential imports. WorldPainter draws fractional choices from a shared
+random stream, so matching the terrain seed alone cannot guarantee identical
+snow placement across runs.
+
 The native bindings for `WorldPainterSupport.finish()` and `ForestFloor.apply()`
 read the original TIFF masks in row order. Without listeners or undo tracking,
 Rust writes the tiles directly and reports the number of edits, including any

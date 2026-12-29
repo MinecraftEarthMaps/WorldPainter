@@ -2653,12 +2653,12 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             };
             builder.withMapFormat = format => { opts.platform = format.id; return builder; };
             for (const key of ["scale", "withWaterLevel", "withLowerBuildLimit", "withUpperBuildLimit"]) {
-                builder[key] = value => { opts[key] = Number(value); return builder; };
+                builder[key] = value => { opts[key] = Number(value) | 0; return builder; };
             }
             for (const key of ["shift", "fromLevels", "toLevels"]) {
                 builder[key] = (a, b) => {
                     if (key !== "shift" && opts[key]) throw new ScriptException("Only one mapped range supported, for now");
-                    opts[key] = [Number(a), Number(b)];
+                    opts[key] = [Number(a) | 0, Number(b) | 0];
                     return builder;
                 };
             }
