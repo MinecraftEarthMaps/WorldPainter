@@ -161,3 +161,105 @@ impl Host {
         Ok(Value::Null)
     }
 }
+
+#[derive(serde::Deserialize)]
+struct ImportTile {
+    map: usize,
+    position: [i32; 2],
+    limits: [i32; 2],
+    image: [f64; 2],
+    levels: [i32; 2],
+    water: i32,
+    scaled: bool,
+    seed: String,
+    void: Option<f64>,
+    // A new detached tile with no observers can be painted in place.
+    target: Option<(usize, usize, Option<usize>)>,
+}
+
+impl Host {
+    pub(super) fn import_tile(&mut self, request: Value) -> Result<Value> {
+        use wp_slope::{terrain::Terrain, tile::VOID, world_io::import::HeightMapping};
+        let options: ImportTile = serde_json::from_value(request)?;
+        let [tx, ty] = options.position;
+        let map = self.height_maps.get(options.map)?;
+        let [x0, y0, w, h] = map.extent().ok_or("Height map must have an extent")?;
+        if options.limits[0] >= options.limits[1] {
+            return Err("invalid import limits".into());
+        }
+        let mapping = HeightMapping::new(
+            options.limits,
+            options.image,
+            options.levels,
+            options.water,
+            options.scaled,
+            options.seed.parse()?,
+        );
+        let mut target = if let Some((wi, slot, compiled)) = options.target {
+            let (tile, _, _) = self
+                .detached
+                .get(slot, wi)?
+                .at_mut(tx << 7, ty << 7)
+                .ok_or("unknown import tile")?;
+            let theme = compiled
+                .map(|id| {
+                    self.compiled_themes
+                        .get(id)
+                        .and_then(Option::as_ref)
+                        .filter(|(owner, _)| *owner == wi)
+                        .map(|(_, theme)| theme)
+                        .ok_or("unknown compiled theme")
+                })
+                .transpose()?;
+            Some((tile, theme))
+        } else {
+            None
+        };
+        let mut heights = Vec::new();
+        let mut voids = Vec::new();
+        for u in 0..128 {
+            let x = (tx << 7) | u as i32;
+            for v in 0..128 {
+                let y = (ty << 7) | v as i32;
+                let inside =
+                    (0..w).contains(&x.wrapping_sub(x0)) && (0..h).contains(&y.wrapping_sub(y0));
+                let (height, void) = if inside {
+                    let level = map.sample(x, y);
+                    (
+                        mapping.height(level),
+                        options.void.is_some_and(|limit| level <= limit),
+                    )
+                } else {
+                    (mapping.edge(x, y), options.void.is_some())
+                };
+                if let Some((tile, theme)) = &mut target {
+                    tile.set_height(u, v, height);
+                    if !inside {
+                        tile.set_terrain(u, v, Terrain::BEACHES.0);
+                    }
+                    tile.set_water_level(u, v, options.water);
+                    if void {
+                        tile.set_value(VOID, u, v, 1);
+                    }
+                    if inside {
+                        if let Some(theme) = theme {
+                            theme.apply(tile, u, v);
+                        }
+                    }
+                } else {
+                    // Existing tiles go through the binding's setters for
+                    // change tracking, inhibited events and undo snapshots.
+                    heights.push(height);
+                    if void {
+                        voids.push(u * 128 + v);
+                    }
+                }
+            }
+        }
+        if target.is_some() {
+            Ok(Value::Null)
+        } else {
+            Ok(json!([heights, voids]))
+        }
+    }
+}

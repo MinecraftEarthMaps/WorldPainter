@@ -59,6 +59,58 @@ impl ImportOptions {
     }
 }
 
+/// HeightMapImporter.calculateFlags and calculateHeight. Direct callers
+/// can supply fractional image levels even though ImportHeightMapOp takes ints.
+pub struct HeightMapping {
+    min: i32,
+    max: i32,
+    image_low: f64,
+    world_low: i32,
+    ratio: f64,
+    offset: Option<f64>,
+    floor: i32,
+    variation: i32,
+    noise: PerlinNoise,
+}
+
+impl HeightMapping {
+    pub fn new(
+        [min, max]: [i32; 2],
+        [low, high]: [f64; 2],
+        [bottom, top]: [i32; 2],
+        water: i32,
+        scaled: bool,
+        seed: i64,
+    ) -> Self {
+        let floor = water.wrapping_sub(20).max(min);
+        let one_to_one = low == f64::from(bottom) && high == f64::from(top);
+        Self {
+            min,
+            max,
+            image_low: low,
+            world_low: bottom,
+            ratio: f64::from(top.wrapping_sub(bottom)) / (high - low),
+            offset: one_to_one.then_some(if scaled { 0. } else { 0.4375 }),
+            floor,
+            variation: (water.wrapping_sub(floor) / 2).min(15),
+            noise: PerlinNoise::new(seed),
+        }
+    }
+
+    pub fn height(&self, image: f64) -> f32 {
+        let z = match self.offset {
+            Some(offset) => image - offset,
+            None => (image - self.image_low) * self.ratio + f64::from(self.world_low),
+        };
+        (z as f32).clamp(self.min as f32, (self.max - 1) as f32)
+    }
+
+    pub fn edge(&self, x: i32, y: i32) -> f32 {
+        self.floor as f32
+            + (self.noise.at_2d(x as f32 / 32.771, y as f32 / 32.771) + 0.5) * self.variation as f32
+    }
+}
+
 impl World2 {
     pub fn import_height_map(
         name: String,
@@ -243,12 +295,14 @@ impl World2 {
         );
         world.stream.set_field(dim, "lastViewPosition", Ref(view))?;
         let from = options.from_levels.unwrap_or([0, 255]);
-        let ratio =
-            f64::from(levels[1].wrapping_sub(levels[0])) / (from[1] as f64 - from[0] as f64);
-
-        let floor = water.wrapping_sub(20).max(min);
-        let variation = (water.wrapping_sub(floor) / 2).min(15);
-        let noise = PerlinNoise::new(seed);
+        let mapping = HeightMapping::new(
+            [min, max],
+            from.map(f64::from),
+            levels,
+            water,
+            scale != 100,
+            seed,
+        );
         let initialise_layers = theme.needs_import_pass();
         let parallel = match &theme {
             Theme::Simple(simple) if !initialise_layers && rayon::current_num_threads() > 1 => {
@@ -261,7 +315,7 @@ impl World2 {
             let tile = &mut result;
             let mut pending = Vec::new();
             if initialise_layers {
-                theme.initialise_import_tile(tile, &noise, min, max);
+                theme.initialise_import_tile(tile, &mapping.noise, min, max);
             }
             for u in 0..128 {
                 for v in 0..128 {
@@ -269,10 +323,7 @@ impl World2 {
                     let y = ty * 128 + v as i32;
                     tile.set_water_level(u, v, water);
                     if x < x0 || x > x1 || y < y0 || y > y1 {
-                        let z = floor as f32
-                            + (noise.at_2d(x as f32 / 32.771, y as f32 / 32.771) + 0.5)
-                                * variation as f32;
-                        tile.set_height(u, v, z);
+                        tile.set_height(u, v, mapping.edge(x, y));
                         tile.set_terrain(u, v, Terrain::BEACHES.0);
                     } else {
                         let image = if scale == 100 {
@@ -283,16 +334,7 @@ impl World2 {
                             let b = (f64::from(y as f32) * sy + oy) as f32;
                             bicubic(a, b, size, false, |a, b| sample(a as i32, b as i32))
                         };
-                        let z = if !high_res && from == levels {
-                            if scale == 100 {
-                                image - 0.4375
-                            } else {
-                                image
-                            }
-                        } else {
-                            (image - from[0] as f64) * ratio + levels[0] as f64
-                        };
-                        tile.set_height(u, v, (z as f32).clamp(min as f32, (max - 1) as f32));
+                        tile.set_height(u, v, mapping.height(image));
                         if let Some((simple, deferred)) = &parallel {
                             simple.apply_import_column(tile, u, v, deferred, &mut pending);
                         } else {

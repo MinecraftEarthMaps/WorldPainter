@@ -1505,6 +1505,7 @@ impl Host {
                 Ok(result)
             }
             "tileRegistry" => self.tile_registry(),
+            "importHeightTile" => self.import_tile(a[1].clone()),
             "newTile" => self.new_tile(&a),
             "compileFancy" => {
                 let wi = index(&a[1])?;
@@ -1567,6 +1568,34 @@ impl Host {
                     &mut self.layers,
                     &mut self.material_refs,
                 ))
+            }
+            "configLayerSettings" => {
+                let bytes = self
+                    .configs
+                    .get(index(&a[1])?)
+                    .ok_or("unknown configuration")?;
+                let s = Stream::read(bytes.as_slice())?;
+                let root = *s.roots.first().ok_or("empty configuration")?;
+                let source = s.reference(root, "defaultTerrainAndLayerSettings");
+                let mut out = json!({});
+                for name in a[2].as_array().ok_or("expected layer names")? {
+                    let name = string(name)?;
+                    let mut data = World2::config_settings(&s, name)?;
+                    if data.is_null() {
+                        continue;
+                    }
+                    if name == "River" {
+                        let bed = World2::river_bed_at(&s, source)?;
+                        if bed != Handle::default() {
+                            let mut material = material_info(&s, bed);
+                            material["index"] = json!(self.terrains.len());
+                            self.terrains.push(s.encode_mixed(bed)?);
+                            data["riverBedMaterial"] = material;
+                        }
+                    }
+                    out[name] = data;
+                }
+                Ok(out)
             }
             "configTheme" => self.config_theme(index(&a[1])?),
             "createWorld" => {

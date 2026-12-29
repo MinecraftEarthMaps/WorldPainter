@@ -2644,6 +2644,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
                     d.getTileFactory().setTheme(configuration.theme);
                 }
                 world.getDimension(0).setGenerator(configuration.getDefaultGenerator());
+                configuration.applyImportSettings(world.getDimension(0));
                 return world;
             });
             builder.fromHeightMap = value => {
@@ -2785,6 +2786,43 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             this.terrainSettings={
                 getSubsurfaceMaterial:()=>Terrain.valueOf(defaults.subsurfaceMaterial),
                 setSubsurfaceMaterial:terrain=>{ defaults.subsurfaceMaterial=terrain.name(); }
+            };
+            // Decode saved exporter settings on first access. Keep the
+            // script objects alive so later imports see edits to a setting.
+            let saved;
+            const load=()=>{
+                if (saved) return saved;
+                const data=index==null?{}:call("configLayerSettings",index,Array.from(settingTypes.keys()));
+                saved=new HashMap();
+                for (const [name,values] of Object.entries(data)) {
+                    const {layer,type}=settingTypes.get(name);
+                    saved.set(layer,Object.assign(Object.create(type.prototype),
+                        {layerName:name,data:values,owners:new Set()}));
+                }
+                return saved;
+            };
+            this.terrainSettings.getLayerSettings=layer=>load().get(layer) ?? null;
+            this.terrainSettings.getAllLayerSettings=()=>fixedMap(...Array.from(load()).flat());
+            this.terrainSettings.setLayerSettings=(layer,settings)=>{
+                if (settings!=null && (!(settings instanceof ExporterSettings) || settings.getLayer()!==layer))
+                    throw new Error("Settings do not match "+layer.getName());
+                const entries=load();
+                if (settings==null) entries.delete(layer);
+                else entries.set(layer,settings);
+                this.editedLayers ??= new Set();
+                this.editedLayers.add(layer);
+            };
+            this.applyImportSettings=d=>{
+                // Unopened settings already travelled with the native stream.
+                if (!saved) return;
+                for (const layer of this.editedLayers ?? []) {
+                    if (!saved.has(layer)) d.setLayerSettings(layer,null);
+                }
+                for (const [layer,settings] of saved) {
+                    const copy=settings.clone();
+                    if (layer===builtins.get("Resources")) copy.setMinimumLevel(this.getDefaultResourcesMinimumLevel());
+                    d.setLayerSettings(layer,copy);
+                }
             };
             dimensionEnums(this.terrainSettings,key=>defaults[key],(key,value)=>{defaults[key]=value;},false);
             for (const key of ["topLayerMinDepth","topLayerVariation","bottomless","populate","borderSize"])
@@ -4704,6 +4742,9 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     generators.register(types);
     heightMaps.register(types);
     themes.register(types);
+    __heightImporter({call,types,heightMaps,themes,Configuration,World2,Dimension,Anchor,Role,HistoryEntry,
+        Terrain,Point,FrostSettings,builtins,dimensionIds,events,undo});
+    delete globalThis.__heightImporter;
     const arrayTypes = new Map(Object.entries({
         "byte[]":Int8Array,"short[]":Int16Array,"int[]":Int32Array,"long[]":BigInt64Array,
         "float[]":Float32Array,"double[]":Float64Array,"char[]":Uint16Array

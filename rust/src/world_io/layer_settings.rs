@@ -20,30 +20,47 @@ struct Resource {
 impl World2 {
     pub fn script_settings(&self, anchor: &Anchor, name: &str) -> Result<Value> {
         let p = self.dimensions.get(anchor).ok_or("unknown dimension")?;
-        let s = &self.stream;
+        Self::read_settings(&self.stream, p.source, name, Some((self, p)))
+    }
+
+    pub fn config_settings(s: &Stream, name: &str) -> Result<Value> {
+        let config = s.roots.first().copied().unwrap_or_default();
+        let source = s.reference(config, "defaultTerrainAndLayerSettings");
+        Self::read_settings(s, source, name, None)
+    }
+
+    fn read_settings(
+        s: &Stream,
+        source: Handle,
+        name: &str,
+        world: Option<(&Self, &ProjectDimension)>,
+    ) -> Result<Value> {
         let Some((_, class, everywhere)) = layer_info(name) else {
             return Ok(Value::Null);
         };
         let class = format!("org.pepsoft.worldpainter.layers.{class}");
         let h = s
-            .entries(s.reference(p.source, "layerSettings"))?
+            .entries(s.reference(source, "layerSettings"))?
             .into_iter()
             .find(|(k, _)| s.class_name(*k) == Some(&class))
             .map(|(_, v)| v)
             .unwrap_or_default();
         match name {
             "Resources" => {
-                let Some(minimum) = resources::configured_minimum(s, p.source, h) else {
+                let Some(minimum) = resources::configured_minimum(s, source, h) else {
                     return Ok(Value::Null);
                 };
                 let rows = if h == Handle::default() {
-                    resources::defaults(&p.dimension, self.export_version()?, false)
+                    let Some((world, p)) = world else {
+                        return Ok(Value::Null);
+                    };
+                    resources::defaults(&p.dimension, world.export_version()?, false)
                 } else {
                     resources::saved(s, h)?
                 };
                 Ok(resource_data(minimum, rows))
             }
-            "Frost" if h != Handle::default() || s.int(p.source, "importFlatSnow", 0) != 0 => Ok(
+            "Frost" if h != Handle::default() || s.int(source, "importFlatSnow", 0) != 0 => Ok(
                 json!({"mode":s.int(h,"mode",0),"snowUnderTrees":s.int(h,"snowUnderTrees",1)!=0,"frostEverywhere":s.int(h,"frostEverywhere",0)!=0}),
             ),
             _ if h == Handle::default() => Ok(Value::Null),
@@ -89,7 +106,10 @@ impl World2 {
             .get(anchor)
             .ok_or("unknown dimension")?
             .source;
-        let s = &self.stream;
+        Self::river_bed_at(&self.stream, src)
+    }
+
+    pub fn river_bed_at(s: &Stream, src: Handle) -> Result<Handle> {
         let (_, h) = s
             .entries(s.reference(src, "layerSettings"))?
             .into_iter()

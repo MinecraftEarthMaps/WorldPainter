@@ -49,6 +49,14 @@ use sequential imports. WorldPainter draws fractional choices from a shared
 random stream, so matching the terrain seed alone cannot guarantee identical
 snow placement across runs.
 
+Scripts using `Java.type("org.pepsoft.worldpainter.importing.HeightMapImporter")`
+can supply a finite height map, a tile factory and a theme to
+`importToNewWorld` or `importToDimension`. The latter can skip missing tiles
+and raise existing terrain without changing water or Void masks. Both paths
+share elevation and edge calculations with `wp.createWorld()`. Existing tile
+edits use the script setters for undo and events. The graphical preview
+provider is still unavailable.
+
 The native bindings for `WorldPainterSupport.finish()` and `ForestFloor.apply()`
 read the original TIFF masks in row order. Without listeners or undo tracking,
 Rust writes the tiles directly and reports the number of edits, including any
