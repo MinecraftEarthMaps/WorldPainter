@@ -341,6 +341,10 @@ pub(crate) fn export_pipeline(
                 region.chunks.insert((x, z), chunk);
             }
         }
+        // AbstractWorldExporter.exportRegion runs features for either pass,
+        // but returns the surface pass's chunksGenerated flag to the saver.
+        let save_region = stats.chunks != before;
+        let mut ceiling_generated = false;
         if let (Some(c), Some(edges)) = (ceiling.as_mut(), ceiling_edges.as_ref()) {
             for (x, z) in candidates {
                 let d = c.factory.dimension;
@@ -349,14 +353,17 @@ pub(crate) fn export_pipeline(
                     None => edges.create(&mut c.factory, d, x, z, &mut c.palette)?,
                 };
                 if let Some(chunk) = chunk {
-                    if region.owns(x, z) && !region.chunks.contains_key(&(x, z)) {
-                        stats.chunks += 1;
+                    if region.owns(x, z) {
+                        ceiling_generated = true;
+                        if save_region && !region.chunks.contains_key(&(x, z)) {
+                            stats.chunks += 1;
+                        }
                     }
                     c.merge(&mut region, palette, chunk, dimension.bottomless)?;
                 }
             }
         }
-        if stats.chunks != before {
+        if save_region || ceiling_generated {
             let mut active = region.active_exporters(dimension, layers);
             for stage in [Stage::Carve, Stage::AddFeatures] {
                 for layer in active.iter_mut().filter(|l| l.supports(stage)) {
@@ -377,7 +384,9 @@ pub(crate) fn export_pipeline(
                 calc.calculate(&mut region, palette)?;
             }
             if let Some(store) = staged.as_mut() {
-                generated.push(region.coords);
+                if save_region {
+                    generated.push(region.coords);
+                }
                 if !jobs.is_empty() {
                     // Wait for the eight scheduled neighbours. A displaced or oversized
                     // object may also need chunks beyond that ring for light samples.
@@ -406,12 +415,14 @@ pub(crate) fn export_pipeline(
                         .or_default()
                         .push((region.coords, jobs));
                 }
-                for (_, chunk) in region.chunks {
-                    if (chunk.x >> 5, chunk.z >> 5) == (rx, rz) {
-                        store.put(chunk)?;
+                if save_region {
+                    for (_, chunk) in region.chunks {
+                        if (chunk.x >> 5, chunk.z >> 5) == (rx, rz) {
+                            store.put(chunk)?;
+                        }
                     }
                 }
-            } else {
+            } else if save_region {
                 save(&mut region, palette)?;
             }
         }
