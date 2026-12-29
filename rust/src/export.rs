@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! AbstractWorldExporter region scheduling and landscape passes.
+mod store;
 use crate::{
     anvil::{self, Result},
     chunk_factory::{Chunk, MaterialId, WorldPainterChunkFactory},
