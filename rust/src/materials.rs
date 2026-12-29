@@ -13,6 +13,7 @@ use std::collections::HashMap;
 pub struct NamedPalette {
     numbers: Option<Vec<Option<u16>>>,
     exact_ids: HashMap<u16, MaterialId>,
+    raised: HashMap<MaterialId, MaterialId>,
     seed: i64,
     states: Vec<String>,
     properties: Vec<Properties>,
@@ -82,6 +83,7 @@ impl NamedPalette {
         Self {
             numbers: None,
             exact_ids: HashMap::new(),
+            raised: HashMap::new(),
             seed,
             properties: states.iter().map(|s| Properties::resolve(s)).collect(),
             states,
@@ -432,6 +434,25 @@ impl TerrainPalette for NamedPalette {
     }
     fn solid(&self, id: MaterialId) -> bool {
         !self.properties(id).very_insubstantial
+    }
+    fn double_slab(&mut self, id: MaterialId) -> Result<MaterialId> {
+        if let Some(&result) = self.raised.get(&id) {
+            return Ok(result);
+        }
+        // WorldPainterChunkFactory.applyTopLayer uses Material.get(blockType - 1,
+        // material.data). The upper-half bit matters, e.g. 44:8 becomes smooth stone.
+        let number = match &self.numbers {
+            Some(ids) => ids[id as usize],
+            None => crate::numbered::numeric(self.state(id)),
+        };
+        let result = match number {
+            Some(n) if matches!(n >> 4, 44 | 126 | 182) => {
+                self.legacy_material(i64::from(n >> 4) - 1, i64::from(n & 15))?
+            }
+            _ => id,
+        };
+        self.raised.insert(id, result);
+        Ok(result)
     }
     fn supports_cane(&self, id: MaterialId) -> bool {
         matches!(

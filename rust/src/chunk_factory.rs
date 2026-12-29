@@ -59,8 +59,8 @@ pub trait TerrainPalette {
     fn pattern_height(&self, _terrain: Terrain) -> Option<i32> {
         None
     }
-    fn double_slab(&self, id: MaterialId) -> MaterialId {
-        id
+    fn double_slab(&mut self, id: MaterialId) -> Result<MaterialId> {
+        Ok(id)
     }
 }
 
@@ -338,7 +338,7 @@ impl<'a> WorldPainterChunkFactory<'a> {
                     },
                 )?;
                 if z == h && !flooded && point.z > h as f32 {
-                    palette.double_slab(id)
+                    palette.double_slab(id)?
                 } else {
                     id
                 }
