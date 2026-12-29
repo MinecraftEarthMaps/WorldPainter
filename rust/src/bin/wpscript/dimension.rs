@@ -4,10 +4,37 @@
 use serde_json::{json, Value};
 use wp_slope::{
     anvil::Result,
-    dimension::Dimension,
-    tile::{DataSize, Layer, Tile},
+    dimension::{infer_biome, BiomeInput, Dimension, Realm},
+    tile::{DataSize, Layer, LayerId, Tile},
     world_io::World2,
 };
+
+// Snapshot tiles acquire undo buffers lazily. Call the tile's accessors
+// only as needed, outside any borrow of Host, using the native classifier.
+pub fn install(globals: &rquickjs::Object<'_>) -> rquickjs::Result<()> {
+    use rquickjs::{function::Func, Function};
+    globals.set(
+        "__snapshotBiome",
+        Func::from(|read: Function, default: i32| {
+            infer_biome(Realm::Normal, default, |input| -> rquickjs::Result<i32> {
+                let name = match input {
+                    BiomeInput::Layer(l) => match l.id {
+                        LayerId::Builtin("Deciduous") => "DeciduousForest",
+                        LayerId::Builtin("Pine") => "PineForest",
+                        LayerId::Builtin("Swamp") => "SwampLand",
+                        LayerId::Builtin(name) => name,
+                        LayerId::Project(_) => unreachable!(),
+                    },
+                    BiomeInput::WaterLevel => "water",
+                    BiomeInput::Height => "height",
+                    BiomeInput::WaterTerrain => "waterTerrain",
+                    BiomeInput::TerrainBiome => "terrainBiome",
+                };
+                read.call((name,))
+            })
+        }),
+    )
+}
 
 pub fn biome(name: &str, world: Option<&World2>) -> Result<i32> {
     for line in include_str!("biomes.tsv").lines() {
@@ -110,6 +137,28 @@ pub fn cell(
         "getTopLayerDepth" => json!(d.top_layer.depth(x, y, int(arg)?)),
         "isBorderTile" => json!(d.border.is_border_tile(d, x, y)),
         "tileTerrains" => terrain_set(d.tile(x, y).into_iter()),
+        "tileAutoBiome" | "tilePrevalentBiome" => {
+            let (u, v, default, dim): (i32, i32, i32, i32) = serde_json::from_value(arg.clone())?;
+            let realm = match dim {
+                1 => Realm::Nether,
+                2 => Realm::End,
+                _ => Realm::Normal,
+            };
+            let t = d.tile(x, y).ok_or("missing biome tile")?;
+            if method == "tileAutoBiome" {
+                if !(0..128).contains(&u) || !(0..128).contains(&v) {
+                    return Err("Invalid tile coordinate".into());
+                }
+                json!(Dimension::classify_biome(
+                    realm, biomes, t, u as usize, v as usize, default
+                ))
+            } else {
+                json!(
+                    Dimension::prevalent_in_tile(realm, biomes, t, u, v, default)
+                        .map_err(|id| format!("ArrayIndexOutOfBoundsException: biome {id}"))?
+                )
+            }
+        }
         "getMostPrevalentBiome" => json!(d
             .prevalent_biome_id(x, y, int(arg)?, biomes)
             .map_err(|id| format!("ArrayIndexOutOfBoundsException: biome {id}"))?),

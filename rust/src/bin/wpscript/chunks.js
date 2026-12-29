@@ -160,14 +160,20 @@ globalThis.__chunkBindings=function({types,Material,Chunk,MinecraftCoords,create
     Object.defineProperty(World,Symbol.hasInstance,{value:function(value) {
         return (this===World && value instanceof AnvilChunk) || Function.prototype[Symbol.hasInstance].call(this,value);
     }});
+    function biomeIndex(buffer,index) {
+        index|=0;
+        if (index<0 || index>=buffer.length)
+            throw new RangeError("ArrayIndexOutOfBoundsException: Index "+index+" out of bounds for length "+buffer.length);
+        return index;
+    }
     class MC12AnvilChunk extends AnvilChunk {
         constructor(x,z,max) {super(x,z,0,max,12);}
         isBiomesSupported() {return true;}
         isBiomesAvailable() {return this.biomes!=null;}
-        getBiome(x,z) {return this.biomes[x+z*16];}
+        getBiome(x,z) {return this.biomes[biomeIndex(this.biomes,x+z*16)];}
         setBiome(x,z,id) {
             this.biomes ??= new Uint8Array(256);
-            this.biomes[x+z*16]=id;
+            this.biomes[biomeIndex(this.biomes,x+z*16)]=id;
         }
     }
     class NamedChunk extends AnvilChunk {
@@ -178,11 +184,14 @@ globalThis.__chunkBindings=function({types,Material,Chunk,MinecraftCoords,create
     class MC115AnvilChunk extends NamedChunk {
         constructor(x,z,max) {super(x,z,0,max,115);}
         is3DBiomesSupported() {return true;}
-        is3DBiomesAvailable() {return this.biomes!=null;}
-        get3DBiome(x,y,z) {return this.biomes[x+4*z+16*y] ?? 1;}
+        is3DBiomesAvailable() {return this.biomes!=null && this.biomes.length>0;}
+        get3DBiome(x,y,z) {
+            const index=(x+4*z+16*y)|0;
+            return index>=0 && index<this.biomes.length ? this.biomes[index] : 1;
+        }
         set3DBiome(x,y,z,id) {
             this.biomes ??= new Int32Array(16*(this.max>>2));
-            this.biomes[x+4*z+16*y]=id;
+            this.biomes[biomeIndex(this.biomes,x+4*z+16*y)]=id;
         }
     }
     class MC118AnvilChunk extends NamedChunk {
@@ -191,26 +200,29 @@ globalThis.__chunkBindings=function({types,Material,Chunk,MinecraftCoords,create
         isNamedBiomesAvailable() {return true;}
         biomeSection(y) {
             const section=y>>2;
-            if (section<(this.min>>4) || section>=(this.max>>4)) throw new RangeError("Biome section out of bounds");
+            const underground=(-this.min)>>4;
+            if (section+underground<0 || section>=(this.max>>4))
+                throw new RangeError("ArrayIndexOutOfBoundsException: Index "+(section+underground)+" out of bounds for length "+((this.max>>4)+underground));
             return section;
         }
         getNamedBiome(x,y,z) {
             const cells=this.biomes.get(this.biomeSection(y));
             if (cells==null) return null;
-            return typeof cells==="string" ? cells : cells[x+4*z+16*(y&3)];
+            return typeof cells==="string" ? cells : cells[biomeIndex(cells,x|(z<<2)|((y&3)<<4))];
         }
         setNamedBiome(x,y,z,name) {
+            if (name==null) throw new TypeError("NullPointerException: biome");
+            name=String(name);
             const section=this.biomeSection(y);
             let cells=this.biomes.get(section);
-            name=String(name);
             // MC118AnvilChunk stores a single biome until a different one is written.
             if (cells==null) this.biomes.set(section,name);
             else if (cells!==name) {
                 if (typeof cells==="string") {
                     cells=new Array(64).fill(cells);
-                    this.biomes.set(section,cells);
                 }
-                cells[x+4*z+16*(y&3)]=name;
+                cells[biomeIndex(cells,x|(z<<2)|((y&3)<<4))]=name;
+                this.biomes.set(section,cells);
             }
         }
     }

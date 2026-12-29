@@ -58,28 +58,30 @@ fn create(api: Object<'_>) -> Result<Vec<i32>> {
         let underground: Option<i32> = api.get("underground")?;
         let prevalent: Function = api.get("prevalent")?;
         let biome: Function = api.get("biome")?;
-        // Java samples the same first 4x4 square for every biome cell.
-        let mut split = min;
-        if underground.is_some() {
-            let boundary: Function = api.get("boundary")?;
-            let mut lowest = i32::MAX;
-            for i in 0..4 {
-                for j in 0..4 {
-                    lowest = lowest.min(boundary.call((x0 + i, y0 + j))?);
-                }
-            }
-            split = (lowest / 4 * 4).clamp(min, max);
-        }
+        let column: Function = api.get("biomeColumn")?;
+        let boundary: Function = api.get("boundary")?;
         for i in (0..16).step_by(4) {
             for j in (0..16).step_by(4) {
-                let id: i32 = prevalent.call(((x0 + i) >> 2, (y0 + j) >> 2))?;
-                for z in (min..max).step_by(4) {
-                    let b = if z < split {
-                        underground.unwrap_or(id)
-                    } else {
-                        id
-                    };
-                    biome.call::<_, ()>((i, j, z, b))?;
+                let id: i32 = prevalent.call(((x0 | i) >> 2, (y0 | j) >> 2))?;
+                if let Some(below) = underground {
+                    // WPCore re-reads the first square after each biome lookup.
+                    // Accessors on a script-provided dimension may have side effects.
+                    let mut lowest = i32::MAX;
+                    for dx in 0..4 {
+                        for dy in 0..4 {
+                            lowest = lowest
+                                .min(boundary.call((x0.wrapping_add(dx), y0.wrapping_add(dy)))?);
+                        }
+                    }
+                    let split = lowest / 4 * 4;
+                    for z in (min..split).step_by(4) {
+                        biome.call::<_, ()>((i, j, z, below))?;
+                    }
+                    for z in (split..max).step_by(4) {
+                        biome.call::<_, ()>((i, j, z, id))?;
+                    }
+                } else {
+                    column.call::<_, ()>((i, j, id))?;
                 }
             }
         }

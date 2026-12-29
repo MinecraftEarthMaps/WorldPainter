@@ -262,6 +262,7 @@ fn run(args: Vec<String>, dir: String) -> Result<()> {
         tunnel::install(&globals)?;
         terrain_column::install(&globals)?;
         border::install(&globals)?;
+        dimension::install(&globals)?;
         filters::install(&globals)?;
         fixup::install(&globals)?;
         block_calculator::install(&globals)?;

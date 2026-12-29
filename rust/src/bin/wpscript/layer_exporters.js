@@ -289,6 +289,7 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
                 },
                 prevalent:(x,y)=>d.getMostPrevalentBiome(x,y,fallback),
                 biome:(i,j,z,id)=>biomes.set3DBiome(chunk,i>>2,z>>2,j>>2,id),
+                biomeColumn:(i,j,id)=>biomes.set2DBiome(chunk,i,j,id),
                 sample:(i,j,u,v,x,y)=>{
                     if (columns) {
                         let id=d.getLayerValueAt(builtins.get("Biome"),x,y);

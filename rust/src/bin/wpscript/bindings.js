@@ -675,6 +675,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         api.visitTiles=()=>new TileVisitationBuilder(api,true,visit);
         api.visitTilesForEditing=()=>new TileVisitationBuilder(api,false,visit);
         bindViewRanges(api);
+        bindViewBiomes(api);
         // The six overridden accessors are captured at construction. getExtent
         // reads the empty superclass bounds, including Java integer overflow.
         const bounds=invoke("extent");
@@ -690,6 +691,50 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         api.getLayerValueAt=layer=>layer.getDefaultValue();
         api.getTerrainAt=api.getLayersAt=()=>null;
         api.getAllTerrains=api.getAllLayers=()=>new HashSet();
+    }
+    const snapshotBiome=__snapshotBiome;
+    delete globalThis.__snapshotBiome;
+    function autoBiomeForTile(dim,tile,u,v,fallback) {
+        if (dim===1 || dim===2) return dim===1 ? 8 : 9;
+        u=local(u);
+        v=local(v);
+        if (typeof tile.at==="function") tile=tile.at(u,v);
+        if (!(tile instanceof TileSnapshot)) {
+            return tile.invoke("tileAutoBiome",tile.x,tile.y,[u,v,fallback|0,dim]);
+        }
+        return snapshotBiome(field=>{
+            switch (field) {
+                case "height": return tile.getIntHeight(u,v);
+                case "water": return tile.getWaterLevel(u,v);
+                case "waterTerrain": return Number(tile.getTerrain(u,v)===Terrain.WATER);
+                case "terrainBiome": {
+                    const terrain=tile.getTerrain(u,v);
+                    return terrain.isConfigured() ? terrain.getDefaultBiome() : -1;
+                }
+                default: {
+                    const layer=builtins.get(field);
+                    return layer.size==="BIT" ? Number(tile.getBitLayerValue(layer,u,v))
+                        : tile.getLayerValue(layer,u,v);
+                }
+            }
+        },fallback|0);
+    }
+    function bindViewBiomes(api) {
+        api.getAutoBiome=(x,y,missing=-1,defaultBiome=-1)=>{
+            const dim=api.getAnchor().dim;
+            if (dim===1 || dim===2) return dim===1 ? 8 : 9;
+            if (x instanceof Tile) return autoBiomeForTile(dim,x,y,missing,defaultBiome);
+            const tile=api.getTile(x>>7,y>>7);
+            return tile ? autoBiomeForTile(dim,tile,x&127,y&127,missing) : missing|0;
+        };
+        api.getMostPrevalentBiome=(x,y,missing)=>{
+            let tile=api.getTile(x>>5,y>>5);
+            if (!tile) return missing|0;
+            // Biome cells align to 4 blocks and always have a single chunk owner.
+            const u=x&31,v=y&31;
+            if (typeof tile.at==="function") tile=tile.at(u<<2,v<<2);
+            return tile.invoke("tilePrevalentBiome",tile.x,tile.y,[u,v,missing|0,api.getAnchor().dim]);
+        };
     }
     function bindViewRanges(api) {
         // Range queries use the virtual getTiles(), including previously cached
@@ -894,7 +939,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             getCeilingHeight: () => invoke("getCeilingHeight"),
             getIntHeightAt: (x,y,missing=-2147483648) => invoke("getIntHeightAt",...coordinates(x,y),Number(missing)),
             getAutoBiome(x,y,missing=-1,defaultBiome=-1) {
-                if (x instanceof Tile) return x.d.getAutoBiome(x.x*128+local(y),x.y*128+local(missing),defaultBiome);
+                if (x instanceof Tile) return autoBiomeForTile(id.dim,x,y,missing,defaultBiome);
                 return invoke("getAutoBiome",...coordinates(x,y),Number(missing));
             },
             getMostPrevalentBiome: (x,y,missing)=>invoke("getMostPrevalentBiome",Number(x),Number(y),Number(missing)),
@@ -2360,6 +2405,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     const compileViewFilter=__viewFilter;
     delete globalThis.__viewFilter;
     function filterRoute(d) {
+        if (d instanceof DimensionSnapshot) return null;
         const route=dimensionIds.get(d);
         return route?.[1].detached==null ? route : null;
     }
@@ -5142,7 +5188,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     __geometryBindings(types,Point,ArrayList);
     delete globalThis.__geometryBindings;
     themes.register(types);
-    __scalingBindings({types,call,Dimension,Tile,Point,HashSet,HashMap,dimensionIds,detach,coordinates,readOnlySnapshot,bindViewRanges,TileVisitationBuilder,Rectangle:heightMaps.Rectangle});
+    __scalingBindings({types,call,Dimension,Tile,Point,HashSet,HashMap,dimensionIds,detach,coordinates,readOnlySnapshot,bindViewRanges,bindViewBiomes,TileVisitationBuilder,Rectangle:heightMaps.Rectangle});
     delete globalThis.__scalingBindings;
     __flatteningBindings({types,call,Tile,Point,HashSet,HashMap,ArrayList,dimensionIds,coordinates,readOnlySnapshot,terrainSet,builtins});
     delete globalThis.__flatteningBindings;

@@ -53,8 +53,15 @@ globalThis.__borderBindings=function({types,register,platformBindings,First,Mate
     const named=scheme("StaticBiomeInfo",tables["1.21"]);
     class BiomeUtils {
         constructor(d) {
-            this.custom=new Map();
-            for (const b of d?.getCustomBiomes() ?? []) this.custom.set(b.getId(),b.getName());
+            this.custom=arguments.length ? new Map() : null;
+            if (this.custom && d.getCustomBiomes()!=null) {
+                for (const b of d.getCustomBiomes()) this.custom.set(this.biomeIndex(b.getId()),b.getName());
+            }
+        }
+        biomeIndex(id) {
+            id|=0;
+            if (id<0 || id>=256) throw new RangeError("ArrayIndexOutOfBoundsException: Index "+id+" out of bounds for length 256");
+            return id;
         }
         static getBiomeScheme(platform) {
             const v=platform.getAttribute(DefaultPlugin.ATTRIBUTE_MC_VERSION);
@@ -73,14 +80,14 @@ globalThis.__borderBindings=function({types,register,platformBindings,First,Mate
             return ids;
         }
         findBiomeName(id) {
-            const value=modernId(id) ?? this.custom.get(id);
+            const value=modernId(this.biomeIndex(id)) ?? this.custom.get(id|0);
             if (value==null) throw new Error("Biome "+id+" is not a valid default or custom biome");
             return value;
         }
         set2DBiome(chunk,x,z,id) {
             if (chunk.isBiomesSupported()) return chunk.setBiome(x,z,id);
             const numeric=chunk.is3DBiomesSupported();
-            if (!numeric && !chunk.isNamedBiomesSupported()) throw new Error("Chunk does not support biomes");
+            if (!numeric && !chunk.isNamedBiomesSupported()) throw new Error("Chunk of type "+chunk.getClass().getSimpleName()+" does not support any type of biomes");
             const value=numeric ? id : this.findBiomeName(id);
             const max=chunk.getMaxHeight()>>2;
             for (let y=chunk.getMinHeight()>>2;y<max;y++) {
@@ -91,7 +98,7 @@ globalThis.__borderBindings=function({types,register,platformBindings,First,Mate
         set3DBiome(chunk,x,y,z,id) {
             if (chunk.is3DBiomesSupported()) chunk.set3DBiome(x,y,z,id);
             else if (chunk.isNamedBiomesSupported()) chunk.setNamedBiome(x,y,z,this.findBiomeName(id));
-            else throw new Error("Chunk does not support 3D biomes");
+            else throw new Error("Chunk of type "+chunk.getClass().getSimpleName()+" does not support any type of 3D biomes");
         }
     }
     register(root+"util.BiomeUtils",BiomeUtils);

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // ScalingHelper captures its coverage and layer keys at construction, but
 // later samples read the current contents of the supplied map.
-globalThis.__scalingBindings=function({types,call,Dimension,Tile,Point,HashSet,HashMap,dimensionIds,detach,coordinates,readOnlySnapshot,bindViewRanges,TileVisitationBuilder,Rectangle}) {
+globalThis.__scalingBindings=function({types,call,Dimension,Tile,Point,HashSet,HashMap,dimensionIds,detach,coordinates,readOnlySnapshot,bindViewRanges,bindViewBiomes,TileVisitationBuilder,Rectangle}) {
     const prefix="org.pepsoft.worldpainter.";
     const Factory=types.get(prefix+"HeightMapTileFactory");
     const round=x=>Math.max(-2147483648,Math.min(2147483647,Math.round(Math.fround(x))))|0;
@@ -114,6 +114,7 @@ globalThis.__scalingBindings=function({types,call,Dimension,Tile,Point,HashSet,H
                 "addPropertyChangeListener","removeDimensionListener","removePropertyChangeListener","armSavePoint"])
                 view[key]=()=>{};
             bindViewRanges(view);
+            bindViewBiomes(view);
             return view;
         }
         isUndoAvailable() { return false; }
@@ -158,18 +159,6 @@ globalThis.__scalingBindings=function({types,call,Dimension,Tile,Point,HashSet,H
                 for (const t of this.source.getTiles()) this.all.add(this.cache.get(new Point(t.x,t.y)) ?? t);
             }
             return this.all;
-        }
-        // Dimension.getAutoBiome uses the virtual tile lookup, not the
-        // delegate's unscaled coordinates. Resolve the owning chunk on overlays.
-        getAutoBiome(x,y,missing=-1,defaultBiome=-1) {
-            const tileArg=x instanceof Tile;
-            const dim=this.getAnchor().dim;
-            if (dim===1 || dim===2) return dim===1 ? 8 : 9;
-            let tile=tileArg ? x : this.getTile(x>>7,y>>7);
-            if (!tile) return missing;
-            const u=tileArg ? y : x&127, v=tileArg ? missing : y&127;
-            if (typeof tile.at==="function") tile=tile.at(u,v);
-            return tile.d.getAutoBiome(tile,u,v,tileArg ? defaultBiome : missing);
         }
         getTerrainAt(x,y) {
             [x,y]=coordinates(x,y);

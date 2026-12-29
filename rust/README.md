@@ -257,6 +257,9 @@ Automatic biome selection uses the caller's integer fallback. For a 4×4
 biome cell, WorldPainter resolves each unpainted block with a fallback of
 `-1` first, then substitutes the cell default for unresolved IDs before
 counting. The first ID to reach eight votes wins, including an 8–8 tie.
+Scaled and flattened views use the tile that owns the cell, with the
+querying dimension's Nether or End rules. When a script supplies a snapshot
+tile directly, the classifier reads its undo buffers only as needed.
 
 World, dimension and overlay settings support JavaBeans property listeners.
 World change numbers include attached dimensions and border settings. Scripts

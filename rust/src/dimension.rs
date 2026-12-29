@@ -10,6 +10,78 @@ pub enum Realm {
     End,
 }
 
+/// Inputs read by Dimension.getAutoBiome(Tile,...). TileSnapshot resolves
+/// buffers on first access, so precedence also determines which reads occur.
+pub enum BiomeInput {
+    Layer(Layer),
+    WaterLevel,
+    Height,
+    WaterTerrain,
+    TerrainBiome,
+}
+
+#[inline]
+pub fn infer_biome<E>(
+    realm: Realm,
+    default: i32,
+    read: impl Fn(BiomeInput) -> Result<i32, E>,
+) -> Result<i32, E> {
+    match realm {
+        Realm::Nether => return Ok(8),
+        Realm::End => return Ok(9),
+        Realm::Normal => (),
+    }
+    let has = |layer| read(BiomeInput::Layer(layer)).map(|n| n != 0);
+    let forest = || -> Result<bool, E> { Ok(has(DECIDUOUS)? || has(PINE)?) };
+    let depth = || -> Result<i32, E> {
+        let n = read(BiomeInput::WaterLevel)?.wrapping_sub(read(BiomeInput::Height)?);
+        Ok(if n > 0 && !has(FLOOD_WITH_LAVA)? {
+            n
+        } else {
+            0
+        })
+    };
+    if has(FROST)? {
+        return Ok(if has(RIVER)? {
+            11
+        } else if forest()? || has(SWAMP)? || has(JUNGLE)? {
+            30
+        } else if read(BiomeInput::WaterTerrain)? != 0 {
+            11
+        } else {
+            match depth()? {
+                0 => 12,
+                1..=5 => 11,
+                _ => 10,
+            }
+        });
+    }
+    if has(RIVER)? {
+        return Ok(7);
+    }
+    if has(SWAMP)? {
+        return Ok(6);
+    }
+    if has(JUNGLE)? {
+        return Ok(21);
+    }
+    match depth()? {
+        1..=5 => return Ok(7),
+        6..=20 => return Ok(0),
+        21.. => return Ok(24),
+        _ => (),
+    }
+    let base = match read(BiomeInput::TerrainBiome)? {
+        -1 => default,
+        id => id,
+    };
+    Ok(if forest()? && !matches!(base,2|17|37..=39|130|165..=167) {
+        4
+    } else {
+        base
+    })
+}
+
 #[derive(Clone)]
 pub struct TopLayer {
     pub minimum: i32,
@@ -563,7 +635,7 @@ impl Dimension {
             Realm::Normal => default,
         })
     }
-    pub(crate) fn classify_biome(
+    pub fn classify_biome(
         realm: Realm,
         terrain_biomes: &TerrainBiomes,
         t: &Tile,
@@ -571,54 +643,16 @@ impl Dimension {
         v: usize,
         default: i32,
     ) -> i32 {
-        match realm {
-            Realm::Nether => return 8,
-            Realm::End => return 9,
-            Realm::Normal => (),
-        }
-        let has = |layer| t.value(layer, u, v) != 0;
-        let terrain = Terrain(t.terrain(u, v));
-        let forest = has(DECIDUOUS) || has(PINE);
-        let depth = if has(FLOOD_WITH_LAVA) {
-            0
-        } else {
-            t.water_level(u, v) - t.int_height(u, v)
-        };
-        if has(FROST) {
-            if has(RIVER) {
-                11
-            } else if forest || has(SWAMP) || has(JUNGLE) {
-                30
-            } else if terrain == Terrain::WATER || (1..=5).contains(&depth) {
-                11
-            } else if depth > 5 {
-                10
-            } else {
-                12
-            }
-        } else if has(RIVER) {
-            7
-        } else if has(SWAMP) {
-            6
-        } else if has(JUNGLE) {
-            21
-        } else if depth > 20 {
-            24
-        } else if depth > 5 {
-            0
-        } else if depth > 0 {
-            7
-        } else {
-            let base = match terrain_biomes.0[terrain.0 as usize] {
-                -1 => default,
-                id => id,
-            };
-            if forest && !matches!(base,2|17|37..=39|130|165..=167) {
-                4
-            } else {
-                base
-            }
-        }
+        let Ok(id) = infer_biome(realm, default, |input| {
+            Ok::<_, std::convert::Infallible>(match input {
+                BiomeInput::Layer(l) => i32::from(t.value(l, u, v)),
+                BiomeInput::WaterLevel => t.water_level(u, v),
+                BiomeInput::Height => t.int_height(u, v),
+                BiomeInput::WaterTerrain => i32::from(Terrain(t.terrain(u, v)) == Terrain::WATER),
+                BiomeInput::TerrainBiome => terrain_biomes.0[t.terrain(u, v) as usize],
+            })
+        });
+        id
     }
     /// Coordinates are in 4 x 4 biome cells.
     pub fn most_prevalent_biome(&self, x: i32, y: i32, default: u8) -> u8 {
@@ -633,27 +667,40 @@ impl Dimension {
         biomes: &TerrainBiomes,
     ) -> Result<i32, i32> {
         self.sample_tile(x >> 5, y >> 5, |tile| {
-            // WPCore calls getAutoBiome(tile, x, y) with -1, then substitutes
-            // the histogram fallback only for unresolved or invalid IDs.
-            try_prevalent((0..16).map(|i| {
-                let u = ((x & 31) * 4 + i / 4) as usize;
-                let v = ((y & 31) * 4 + i % 4) as usize;
-                let id = match tile.value(BIOME, u, v) {
-                    255 => match Self::classify_biome(self.realm, biomes, tile, u, v, -1) {
-                        id @ 0..=254 => id,
-                        _ => default,
-                    },
-                    id => i32::from(id),
-                };
-                if (0..255).contains(&id) {
-                    Ok(id as u16)
-                } else {
-                    Err(id)
-                }
-            }))
-            .map(i32::from)
+            Self::prevalent_in_tile(self.realm, biomes, tile, x, y, default)
         })
         .unwrap_or(Ok(default))
+    }
+
+    /// A four-block cell cannot straddle a chunk. Flattened views resolve
+    /// its owner once, while the querying dimension still supplies the realm.
+    pub fn prevalent_in_tile(
+        realm: Realm,
+        biomes: &TerrainBiomes,
+        tile: &Tile,
+        x: i32,
+        y: i32,
+        default: i32,
+    ) -> Result<i32, i32> {
+        // WPCore calls getAutoBiome(tile, x, y) with -1, then substitutes
+        // the histogram fallback only for unresolved or invalid IDs.
+        try_prevalent((0..16).map(|i| {
+            let u = ((x & 31) * 4 + i / 4) as usize;
+            let v = ((y & 31) * 4 + i % 4) as usize;
+            let id = match tile.value(BIOME, u, v) {
+                255 => match Self::classify_biome(realm, biomes, tile, u, v, -1) {
+                    id @ 0..=254 => id,
+                    _ => default,
+                },
+                id => i32::from(id),
+            };
+            if (0..255).contains(&id) {
+                Ok(id as u16)
+            } else {
+                Err(id)
+            }
+        }))
+        .map(i32::from)
     }
 }
 
