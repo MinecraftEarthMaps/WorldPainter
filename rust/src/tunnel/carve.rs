@@ -7,6 +7,7 @@ pub(super) struct Carve {
     roof: Option<MixedMaterial>,
     fill: MixedMaterial,
     flood: i32,
+    flowing: [crate::chunk_factory::MaterialId; 2],
     lava: bool,
     remove: bool,
     biome: Option<u8>,
@@ -52,6 +53,13 @@ impl Carve {
             roof,
             fill,
             flood,
+            // TunnelLayerExporter uses WATER/LAVA in the cavity, but
+            // STATIONARY_WATER/STATIONARY_LAVA at the bottomless floor.
+            flowing: if p.numbered() {
+                [p.exact_number(8 << 4)?, p.exact_number(10 << 4)?]
+            } else {
+                [p.materials().water, p.materials().lava]
+            },
             lava: s.int(h, "floodWithLava", 0) != 0,
             remove: s.int(h, "removeWater", 0) != 0,
             volume_biomes: version >= 2724,
@@ -152,7 +160,7 @@ impl Carve {
                 self.biome.filter(|_| self.volume_biomes),
             )
         };
-        let fluid = if lava {
+        let stationary = if lava {
             p.materials().lava
         } else {
             p.materials().water
@@ -161,7 +169,7 @@ impl Carve {
         let idx = ((x & 15) + 16 * (y & 15)) as usize;
         for z in (floor + 1..=self.start(d, x, y, roof)).rev() {
             chunk.columns[idx][(z - chunk.min) as usize] = if z <= water {
-                fluid
+                self.flowing[usize::from(lava)]
             } else {
                 self.fill.sample(x, y, z as f32)
             };
@@ -171,7 +179,7 @@ impl Carve {
         }
         if floor == chunk.min {
             chunk.columns[idx][0] = if water > floor {
-                fluid
+                stationary
             } else {
                 self.fill.sample(x, y, floor as f32)
             };
