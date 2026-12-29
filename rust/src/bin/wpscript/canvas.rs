@@ -14,6 +14,9 @@ pub struct Canvas {
     pixels: Vec<[u8; 4]>,
 }
 impl Canvas {
+    pub fn size(&self) -> (usize, usize) {
+        (self.width, self.height)
+    }
     pub fn new(w: usize, h: usize) -> Result<Self> {
         let n = w
             .checked_mul(h)

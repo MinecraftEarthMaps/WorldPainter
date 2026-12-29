@@ -239,6 +239,28 @@ fn run(args: Vec<String>, dir: String) -> Result<()> {
             }),
         )?;
         type RasterRect = rquickjs::prelude::List<(usize, usize, usize, usize)>;
+        let rgb = host.clone();
+        globals.set(
+            "__rgbTransfer",
+            Func::from(
+                move |canvas: bool,
+                      index: usize,
+                      rect: RasterRect,
+                      offset: i32,
+                      pitch: i32,
+                      values: rquickjs::TypedArray<i32>,
+                      write: bool| {
+                    let (x, y, w, h) = rect.0;
+                    rgb.borrow_mut()
+                        .rgb_target(canvas, index)
+                        .and_then(|image| {
+                            image.transfer([x, y, w, h], offset, pitch, values, write)
+                        })
+                        .err()
+                        .map(|e| e.to_string())
+                },
+            ),
+        )?;
         let raster = host.clone();
         globals.set(
             "__rasterTransfer",
@@ -330,6 +352,7 @@ fn run(args: Vec<String>, dir: String) -> Result<()> {
             ctx.eval::<(), _>(include_str!("attributes.js"))?;
             ctx.eval::<(), _>(include_str!("undo.js"))?;
             ctx.eval::<(), _>(include_str!("paths.js"))?;
+            ctx.eval::<(), _>(include_str!("color_models.js"))?;
             ctx.eval::<(), _>(include_str!("inputs.js"))?;
             ctx.eval::<(), _>(include_str!("project_io.js"))?;
             ctx.eval::<(), _>(include_str!("operations.js"))?;

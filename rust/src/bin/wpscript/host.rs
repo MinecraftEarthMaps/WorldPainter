@@ -299,6 +299,28 @@ impl Host {
         }
         Ok(false)
     }
+    pub fn rgb_target(
+        &mut self,
+        canvas: bool,
+        index: usize,
+    ) -> Result<super::bitmap::rgb::Target<'_>> {
+        use super::bitmap::rgb::Target;
+        if canvas {
+            Ok(Target::Canvas(
+                self.images
+                    .get_mut(index)
+                    .and_then(Option::as_mut)
+                    .ok_or("missing image")?,
+            ))
+        } else {
+            Ok(Target::Bitmap(
+                self.bitmaps
+                    .get_mut(index)
+                    .and_then(Option::as_mut)
+                    .ok_or("missing bitmap")?,
+            ))
+        }
+    }
     pub fn transfer_samples(
         &mut self,
         index: usize,
@@ -697,8 +719,24 @@ impl Host {
                 image.write(string(&a[2])?)?;
                 Ok(json!(true))
             }
+            "syncDraw" => {
+                let image = self
+                    .bitmaps
+                    .get_mut(index(&a[1])?)
+                    .and_then(Option::as_mut)
+                    .ok_or("missing bitmap")?;
+                let canvas = self
+                    .images
+                    .get_mut(index(&a[2])?)
+                    .and_then(Option::as_mut)
+                    .ok_or("missing image")?;
+                std::sync::Arc::make_mut(image)
+                    .sync_draw(canvas, serde::Deserialize::deserialize(&a[3])?)?;
+                Ok(Value::Null)
+            }
             "imageDraw" => {
                 let id = index(&a[1])?;
+                let original;
                 let (image, source) = if a[2].is_null() {
                     (
                         self.images
@@ -707,6 +745,14 @@ impl Host {
                             .ok_or("missing image")?,
                         None,
                     )
+                } else if id == index(&a[2])? {
+                    let image = self
+                        .images
+                        .get_mut(id)
+                        .and_then(Option::as_mut)
+                        .ok_or("missing image")?;
+                    original = image.clone();
+                    (image, Some(&original))
                 } else {
                     let [image, source] = self
                         .images
@@ -780,6 +826,16 @@ impl Host {
                             LayerEdit::Pattern(bytes)
                         },
                     )?;
+                Ok(Value::Null)
+            }
+            "bitmapSetPixel" => {
+                let image = self
+                    .bitmaps
+                    .get_mut(index(&a[1])?)
+                    .and_then(Option::as_mut)
+                    .ok_or("missing bitmap")?;
+                let (x, y, c): (usize, usize, i32) = serde_json::from_value(a[2].clone())?;
+                std::sync::Arc::make_mut(image).set_colour(x, y, c)?;
                 Ok(Value::Null)
             }
             "imageSetPixel" => {
@@ -1440,14 +1496,12 @@ impl Host {
                     };
                     (icon, None)
                 } else if op == "newBitmap" {
-                    (
-                        super::bitmap::Bitmap::new(
-                            index(&a[1])?,
-                            index(&a[2])?,
-                            serde_json::from_value(a[3].clone())?,
-                        )?,
-                        None,
-                    )
+                    let kind = serde_json::from_value(a[3].clone())?;
+                    let mut image = super::bitmap::Bitmap::new(index(&a[1])?, index(&a[2])?, kind)?;
+                    if !a[4].is_null() {
+                        image.set_palette(kind, serde::Deserialize::deserialize(&a[4])?)?;
+                    }
+                    (image, None)
                 } else if op == "imageSnapshot" {
                     let canvas = self
                         .images
@@ -1463,7 +1517,7 @@ impl Host {
                     )
                 };
                 let result = json!({"index":self.bitmaps.len(),"width":image.width,"height":image.height,"bitDepth":image.bits,
-                    "channel":image.channel,"bands":image.stride,"indexed":image.indexed(),"limits":image.limits(),"alpha":image.alpha,"floating":image.floating(),"name":name});
+                    "channel":image.channel,"bands":image.stride,"indexed":image.indexed(),"palette":image.palette(),"limits":image.limits(),"alpha":image.alpha,"floating":image.floating(),"name":name});
                 self.bitmaps.push(Some(std::sync::Arc::new(image)));
                 Ok(result)
             }

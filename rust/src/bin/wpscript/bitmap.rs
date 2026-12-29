@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+pub mod rgb;
 use super::host::reader;
 use image::DynamicImage;
 use std::io::BufRead;
@@ -66,16 +67,20 @@ impl Bitmap {
                     let colors = png.info().palette.as_deref().ok_or("missing PNG palette")?;
                     let alpha = png.info().trns.as_deref().unwrap_or_default();
                     indexed_alpha = alpha.iter().any(|&n| n != 255);
+                    // ImageIO pads short PLTEs to 2^bits entries. RGB repeats
+                    // the last entry, while missing tRNS samples are opaque.
+                    let last = (colors.len() / 3)
+                        .checked_sub(1)
+                        .ok_or("empty PNG palette")?;
                     palette = Some(
-                        colors
-                            .chunks_exact(3)
-                            .enumerate()
-                            .map(|(i, c)| {
+                        (0..1usize << bits)
+                            .map(|i| {
+                                let p = i.min(last) * 3;
                                 u32::from_be_bytes([
                                     alpha.get(i).copied().unwrap_or(255),
-                                    c[0],
-                                    c[1],
-                                    c[2],
+                                    colors[p],
+                                    colors[p + 1],
+                                    colors[p + 2],
                                 ])
                             })
                             .collect(),
@@ -91,13 +96,36 @@ impl Bitmap {
                     8 => DecodingResult::U8(bytes),
                     _ => unpack(bytes, info.width, bits)?,
                 };
-                (
-                    info.width,
-                    info.height,
-                    bits,
-                    info.color_type.samples(),
-                    samples,
-                )
+                let stride = info.color_type.samples();
+                let (samples, bits, stride) = match (info.color_type, png.info().trns.as_deref()) {
+                    (png::ColorType::Rgb | png::ColorType::Grayscale, Some(key)) => {
+                        // ImageIO supplies a separate alpha band on colour-key PNGs.
+                        let samples = match samples {
+                            DecodingResult::U8(mut data) => {
+                                if bits < 8 {
+                                    let scale = 255 / ((1 << bits) - 1);
+                                    for v in &mut data {
+                                        *v *= scale;
+                                    }
+                                }
+                                insert_alpha(&mut data, stride, key, u8::MAX)?;
+                                DecodingResult::U8(data)
+                            }
+                            DecodingResult::U16(mut data) => {
+                                let key = key
+                                    .chunks_exact(2)
+                                    .map(|c| u16::from_be_bytes([c[0], c[1]]))
+                                    .collect::<Vec<_>>();
+                                insert_alpha(&mut data, stride, &key, u16::MAX)?;
+                                DecodingResult::U16(data)
+                            }
+                            _ => unreachable!(),
+                        };
+                        (samples, bits.max(8), stride + 1)
+                    }
+                    _ => (samples, bits, stride),
+                };
+                (info.width, info.height, bits, stride, samples)
             } else {
                 let image = image::ImageReader::new(input)
                     .with_guessed_format()?
@@ -118,7 +146,7 @@ impl Bitmap {
                 };
                 (w, h, bits, stride, samples)
             };
-        if channel.is_some() && stride < 3 && bits <= 8 && palette.is_none() {
+        if channel.is_some() && stride == 1 && (bits < 8 || (bits == 8 && palette.is_none())) {
             return Err("Colour channel selected for grey scale image".into());
         }
         let channel = channel.unwrap_or(0);
@@ -252,31 +280,52 @@ impl Bitmap {
             return Ok(0);
         }
         if let Some(palette) = &self.palette {
-            return palette
+            return Ok(palette
                 .get(self.band(x, y, 0) as usize)
                 .copied()
-                .ok_or_else(|| "invalid palette index".into());
+                .unwrap_or(0));
         }
         let offset = (x as usize + self.width * y as usize) * self.stride;
         let channel = |i: usize| -> Result<u32> {
             Ok(match &self.samples {
                 DecodingResult::U8(v) => u32::from(v[offset + i]),
                 DecodingResult::U16(v) => (u32::from(v[offset + i]) + 128) / 257,
+                DecodingResult::I16(v) => {
+                    (v[offset + i].max(0) as f32 * (255. / 32767.)).round() as u32
+                }
+                DecodingResult::F32(v) => (v[offset + i].clamp(0., 1.) * 255.).round() as u32,
+                DecodingResult::F64(v) => (v[offset + i].clamp(0., 1.) * 255.).round() as u32,
+                DecodingResult::U32(v) => {
+                    (f64::from(v[offset + i]) * (255. / f64::from(u32::MAX))).round() as u32
+                }
                 _ => return Err("unsupported colour raster".into()),
             })
         };
         let (r, g, b) = if self.stride >= 3 {
             (channel(0)?, channel(1)?, channel(2)?)
         } else {
-            let linear = self.band(x, y, 0) / ((1u64 << self.bits.min(32)) - 1) as f64;
-            let srgb = if self.bits < 8 {
-                linear
-            } else if linear <= 0.0031308 {
-                12.92 * linear
-            } else {
-                1.055 * linear.powf(1. / 2.4) - 0.055
+            let value = match &self.samples {
+                DecodingResult::U8(v) if self.bits < 8 => {
+                    u32::from(v[offset]) * 255 / ((1 << self.bits) - 1)
+                }
+                DecodingResult::U8(v) => u32::from(rgb::SRGB[usize::from(v[offset]) * 257]),
+                DecodingResult::U16(v) => u32::from(rgb::SRGB[usize::from(v[offset])]),
+                DecodingResult::I16(v) => u32::from(
+                    rgb::SRGB[(v[offset] as f32 / 32767. * 65535.)
+                        .round()
+                        .clamp(0., 65535.) as usize],
+                ),
+                DecodingResult::U32(v) => u32::from(
+                    rgb::SRGB[(v[offset] as f64 / u32::MAX as f64 * 65535.).round() as usize],
+                ),
+                DecodingResult::F32(v) => {
+                    u32::from(rgb::SRGB[(v[offset].clamp(0., 1.) * 65535.).round() as usize])
+                }
+                DecodingResult::F64(v) => {
+                    u32::from(rgb::SRGB[(v[offset].clamp(0., 1.) * 65535.).round() as usize])
+                }
+                _ => return Err("unsupported colour raster".into()),
             };
-            let value = (srgb.clamp(0., 1.) * 255.).round() as u32;
             (value, value, value)
         };
         let alpha = if matches!(self.stride, 2 | 4) {
@@ -286,6 +335,27 @@ impl Bitmap {
         };
         Ok((alpha << 24) | (r << 16) | (g << 8) | b)
     }
+}
+
+// Expand backwards so a large mask needs only the extra alpha samples.
+fn insert_alpha<T: Copy + PartialEq + Default>(
+    data: &mut Vec<T>,
+    bands: usize,
+    key: &[T],
+    opaque: T,
+) -> Result<()> {
+    let key = key.get(..bands).ok_or("invalid PNG transparency key")?;
+    let count = data.len() / bands;
+    data.try_reserve_exact(count)?;
+    data.resize(data.len() + count, T::default());
+    for i in (0..count).rev() {
+        let src = i * bands;
+        let dest = src + i;
+        let transparent = &data[src..src + bands] == key;
+        data.copy_within(src..src + bands, dest);
+        data[dest + bands] = if transparent { T::default() } else { opaque };
+    }
+    Ok(())
 }
 
 // Packed low-bit-depth images pad each scanline to a byte boundary.
@@ -335,7 +405,10 @@ impl Clone for Bitmap {
 impl Bitmap {
     pub fn new(width: usize, height: usize, kind: i32) -> Result<Self> {
         let (bits, stride) = match kind {
-            1 => (8, 3),
+            1 | 4 | 5 => (8, 3),
+            6 => (8, 4),
+            12 => (1, 1),
+            13 => (8, 1),
             10 => (8, 1),
             11 => (16, 1),
             _ => return Err("unsupported image type".into()),
@@ -356,10 +429,29 @@ impl Bitmap {
             bits,
             stride,
             channel: 0,
-            alpha: false,
-            palette: None,
+            alpha: stride == 4,
+            palette: rgb::default_palette(kind),
             samples,
         })
+    }
+    pub fn set_palette(&mut self, kind: i32, colors: Vec<u32>) -> Result<()> {
+        if !matches!(kind, 12 | 13) || colors.is_empty() || colors.len() > 256 {
+            return Err("invalid index colour model".into());
+        }
+        if kind == 12 {
+            self.bits = match colors.len() {
+                1..=2 => 1,
+                3..=4 => 2,
+                5..=16 => 4,
+                _ => return Err("binary image palette exceeds 16 entries".into()),
+            };
+        }
+        self.alpha = colors.iter().any(|c| c >> 24 != 255);
+        self.palette = Some(colors);
+        Ok(())
+    }
+    pub fn palette(&self) -> Option<&[u32]> {
+        self.palette.as_deref()
     }
     pub fn indexed(&self) -> bool {
         self.palette.is_some()
@@ -369,28 +461,63 @@ impl Bitmap {
             fs::File,
             io::{BufWriter, Write},
         };
-        if self.palette.is_some()
-            || !matches!(self.bits, 8 | 16)
+        if !matches!(self.bits, 1 | 2 | 4 | 8 | 16)
+            || (self.bits < 8 && self.stride != 1)
             || !matches!(self.samples, DecodingResult::U8(_) | DecodingResult::U16(_))
         {
             return super::canvas::Canvas::from_bitmap(self)?.write(path);
         }
         let mut out = BufWriter::new(File::create(path)?);
         let mut enc = png::Encoder::new(&mut out, self.width as u32, self.height as u32);
-        enc.set_color(match self.stride {
-            1 => png::ColorType::Grayscale,
-            2 => png::ColorType::GrayscaleAlpha,
-            3 => png::ColorType::Rgb,
-            4 => png::ColorType::Rgba,
-            _ => return Err("unsupported PNG bands".into()),
-        });
-        enc.set_depth(if self.bits == 16 {
-            png::BitDepth::Sixteen
+        if let Some(palette) = &self.palette {
+            enc.set_color(png::ColorType::Indexed);
+            enc.set_palette(
+                palette
+                    .iter()
+                    .flat_map(|c| {
+                        let [_, r, g, b] = c.to_be_bytes();
+                        [r, g, b]
+                    })
+                    .collect::<Vec<_>>(),
+            );
+            if self.alpha {
+                enc.set_trns(palette.iter().map(|c| (c >> 24) as u8).collect::<Vec<_>>());
+            }
         } else {
-            png::BitDepth::Eight
+            enc.set_color(match self.stride {
+                1 => png::ColorType::Grayscale,
+                2 => png::ColorType::GrayscaleAlpha,
+                3 => png::ColorType::Rgb,
+                4 => png::ColorType::Rgba,
+                _ => return Err("unsupported PNG bands".into()),
+            });
+        }
+        enc.set_depth(match self.bits {
+            1 => png::BitDepth::One,
+            2 => png::BitDepth::Two,
+            4 => png::BitDepth::Four,
+            8 => png::BitDepth::Eight,
+            16 => png::BitDepth::Sixteen,
+            _ => unreachable!(),
         });
         let mut writer = enc.write_header()?;
         match &self.samples {
+            DecodingResult::U8(a) if self.bits < 8 => {
+                // PNG packs the first sample into the high bits, padding
+                // each row separately even for a partial final byte.
+                let per_byte = 8 / self.bits as usize;
+                let mut row = vec![0u8; self.width.div_ceil(per_byte)];
+                let mut stream = writer.stream_writer()?;
+                for line in a.chunks_exact(self.width) {
+                    row.fill(0);
+                    for (x, &v) in line.iter().enumerate() {
+                        row[x / per_byte] |=
+                            v << ((per_byte - 1 - x % per_byte) * self.bits as usize);
+                    }
+                    stream.write_all(&row)?;
+                }
+                stream.finish()?;
+            }
             DecodingResult::U8(a) => writer.write_image_data(a)?,
             DecodingResult::U16(a) => {
                 let mut stream = writer.stream_writer()?;
