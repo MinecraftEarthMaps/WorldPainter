@@ -91,8 +91,9 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
     const Void=bind("Void","exporters.VoidExporter",AbstractLayerExporter,second,carve);
     const Frost=bind("Frost","exporters.FrostExporter",AbstractLayerExporter,second,features,false,
         exporter=>{exporter.settings ??= new Frost.FrostSettings();});
-    for (const key of ["River","Annotations"])
-        bind(key,"exporters."+key+"Exporter",AbstractLayerExporter,second,features);
+    const River=bind("River","exporters.RiverExporter",AbstractLayerExporter,second,features,false,
+        exporter=>{exporter.settings ??= new River.RiverSettings();});
+    bind("Annotations","exporters.AnnotationsExporter",AbstractLayerExporter,second,features);
     for (const key of ["Caves","Caverns","Chasms"]) {
         const path="exporters."+key+"Exporter";
         const Settings=types.get(layers+path+"$"+key+"Settings");
@@ -352,6 +353,35 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
     for (const suffix of ["",","+root+"ColourScheme,"+root+"Terrain,"+root+"Platform"])
         Pockets["createPreview("+previewArgs+suffix+")"]=Pockets.createPreview;
 
+    const paintRiver=__paintRiver;
+    delete globalThis.__paintRiver;
+    const riverMaterials=[Material.AIR,Material.STATIONARY_WATER,Material.GRASS_BLOCK,Material.GRAVEL,Material.CLAY,Material.STONE];
+    const riverBlocks=new WeakMap();
+    River.prototype.addFeatures=function(area,exportedArea,world) {
+        const {dimension:d,layer}=this, lava=builtins.get("FloodWithLava");
+        paintRiver({
+            area,min:coverLimits(this).min,seed:BigInt(d.getSeed()),
+            painted:(x,y)=>d.getBitLayerValueAt(layer,x,y),
+            surface:(x,y)=>d.getIntHeightAt(x,y),
+            water:(x,y)=>d.getWaterLevelAt(x,y),
+            lava:(x,y)=>d.getBitLayerValueAt(lava,x,y),
+            flooded:(x,y)=>d.getFloodedCount(x,y,1,false),
+            distance:(x,y,limit)=>d.getDistanceToEdge(layer,x,y,limit),
+            read(x,y,z) {
+                const m=world.getMaterialAt(x,y,z);
+                let flags=riverBlocks.get(m);
+                if (!flags) {
+                    flags={water:m.isNamed("minecraft:water"),ice:m.isNamed("minecraft:ice"),
+                        empty:m.empty,veryInsubstantial:m.veryInsubstantial};
+                    riverBlocks.set(m,flags);
+                }
+                return flags;
+            },
+            write:(x,y,z,index)=>world.setMaterialAt(x,y,z,riverMaterials[index])
+        });
+        return null;
+    };
+
     const paintFrost=__paintFrost, carveVoid=__carveVoid;
     delete globalThis.__paintFrost;
     delete globalThis.__carveVoid;
@@ -422,6 +452,6 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
     };
     // SecondPassLayerExporter supplies no-op methods for unused stages.
     for (const type of [Void,Cliff]) type.prototype.addFeatures=()=>null;
-    for (const type of [Frost,Annotations]) type.prototype.carve=()=>null;
-    for (const type of [Void,Cliff,Frost,Annotations]) type.prototype.render=()=>null;
+    for (const type of [Frost,River,Annotations]) type.prototype.carve=()=>null;
+    for (const type of [Void,Cliff,Frost,River,Annotations]) type.prototype.render=()=>null;
 };

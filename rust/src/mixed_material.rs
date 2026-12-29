@@ -310,21 +310,17 @@ impl MixedMaterial {
             _ => Err(format!("unknown mixed material mode {mode}").into()),
         }
     }
-    pub(crate) fn riverbed(seed: i64, p: &mut NamedPalette) -> Result<Self> {
-        let mut rows = Vec::new();
-        for (state, count) in [
-            ("grass_block[snowy=false]", 650),
-            ("gravel", 200),
-            ("clay", 50),
-            ("stone", 100),
-        ] {
-            rows.push(Row {
-                material: p.intern(state)?,
+    pub(crate) fn riverbed(seed: i64, blocks: [MaterialId; 4]) -> Self {
+        let rows = blocks
+            .into_iter()
+            .zip([650, 200, 50, 100])
+            .map(|(material, count)| Row {
+                material,
                 count,
                 scale: 1.,
-            });
-        }
-        Self::blobs(rows, 1000, seed, 3.)
+            })
+            .collect();
+        Self::blobs(rows, 1000, seed, 3.).expect("fixed riverbed scale")
     }
     fn blobs(mut rows: Vec<Row>, total: i32, seed: i64, scale_factor: f32) -> Result<Self> {
         rows.sort_by_key(|row| row.count);

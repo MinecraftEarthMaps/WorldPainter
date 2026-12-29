@@ -75,7 +75,7 @@ pub mod plants;
 pub mod pockets;
 pub mod post_process;
 pub mod resources;
-mod river;
+pub mod river;
 pub mod script_filter;
 mod superflat;
 pub mod surface_layers;

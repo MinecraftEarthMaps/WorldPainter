@@ -4,20 +4,86 @@
 use rquickjs::{function::Func, BigInt, Error, Function, Object, Result};
 use wp_slope::{
     frost::{FrostBlock, FrostColumn, FrostPass, FrostWrite},
+    river::{RiverBlock, RiverPass, RiverWorld},
     surface_layers::{Fluid, VoidEdge, VoidWorld},
 };
 
-fn columns(area: Object<'_>, mut visit: impl FnMut(i32, i32) -> Result<()>) -> Result<()> {
+fn coordinates(area: Object<'_>) -> Result<impl Iterator<Item = (i32, i32)>> {
     let x: i32 = area.get("x")?;
     let y: i32 = area.get("y")?;
     let right = x.wrapping_add(area.get("width")?);
     let bottom = y.wrapping_add(area.get("height")?);
-    for i in x..right {
-        for j in y..bottom {
-            visit(i, j)?;
-        }
+    Ok((x..right).flat_map(move |i| (y..bottom).map(move |j| (i, j))))
+}
+fn columns(area: Object<'_>, mut visit: impl FnMut(i32, i32) -> Result<()>) -> Result<()> {
+    for (x, y) in coordinates(area)? {
+        visit(x, y)?;
     }
     Ok(())
+}
+
+struct ScriptRiver<'js> {
+    min: i32,
+    painted: Function<'js>,
+    surface: Function<'js>,
+    water: Function<'js>,
+    lava: Function<'js>,
+    flooded: Function<'js>,
+    distance: Function<'js>,
+    read: Function<'js>,
+    write: Function<'js>,
+}
+impl RiverWorld for ScriptRiver<'_> {
+    type Error = Error;
+    fn minimum(&self) -> i32 {
+        self.min
+    }
+    fn painted(&self, x: i32, y: i32) -> Result<bool> {
+        self.painted.call((x, y))
+    }
+    fn surface(&self, x: i32, y: i32) -> Result<i32> {
+        self.surface.call((x, y))
+    }
+    fn water(&self, x: i32, y: i32) -> Result<i32> {
+        self.water.call((x, y))
+    }
+    fn lava(&self, x: i32, y: i32) -> Result<bool> {
+        self.lava.call((x, y))
+    }
+    fn flooded(&self, x: i32, y: i32) -> Result<usize> {
+        self.flooded.call((x, y))
+    }
+    fn distance(&self, x: i32, y: i32, limit: i32) -> Result<f32> {
+        self.distance.call((x, y, limit))
+    }
+    fn read(&self, x: i32, y: i32, z: i32) -> Result<RiverBlock> {
+        let flags: Object = self.read.call((x, y, z))?;
+        Ok(RiverBlock {
+            water: flags.get("water")?,
+            ice: flags.get("ice")?,
+            empty: flags.get("empty")?,
+            very_insubstantial: flags.get("veryInsubstantial")?,
+        })
+    }
+    fn write(&mut self, x: i32, y: i32, z: i32, block: u16) -> Result<()> {
+        self.write.call((x, y, z, block))
+    }
+}
+fn river(api: Object<'_>) -> Result<()> {
+    // Indices into riverMaterials in layer_exporters.js.
+    let mut pass = RiverPass::new(api.get::<_, BigInt>("seed")?.to_i64()?, 0, 1, [2, 3, 4, 5]);
+    let mut world = ScriptRiver {
+        min: api.get("min")?,
+        painted: api.get("painted")?,
+        surface: api.get("surface")?,
+        water: api.get("water")?,
+        lava: api.get("lava")?,
+        flooded: api.get("flooded")?,
+        distance: api.get("distance")?,
+        read: api.get("read")?,
+        write: api.get("write")?,
+    };
+    pass.render(&mut world, coordinates(api.get("area")?)?)
 }
 
 struct Frost<'js> {
@@ -153,6 +219,7 @@ fn void(api: Object<'_>) -> Result<()> {
     })
 }
 pub fn install(globals: &Object<'_>) -> Result<()> {
+    globals.set("__paintRiver", Func::from(river))?;
     globals.set("__paintFrost", Func::from(frost))?;
     globals.set("__carveVoid", Func::from(void))
 }
