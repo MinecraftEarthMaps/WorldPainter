@@ -1077,40 +1077,36 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
     contract(exporting+"Fixup",type=>typeof type?.prototype?.fixup==="function");
     const propertyFlags=__blockCalculatorBindings({register,exporting,Material,platformBindings});
     delete globalThis.__blockCalculatorBindings;
+    const post=__postProcessorBindings({types,register,Material,stateMaterial,JavaExportSettings});
+    delete globalThis.__postProcessorBindings;
     const finishFixup=__finishFixup;
     delete globalThis.__finishFixup;
     function finishObject(world,platform,options,settings,object,x,y,z) {
         const o=object.getOffset(), size=object.getDimensions();
         const lo=[x+o.x|0,y+o.y|0,z+o.z|0], hi=lo.map((v,i)=>v+[size.x,size.y,size.z][i]-1|0);
         const min=world.getMinHeight(), max=world.getMaxHeight();
-        const s=settings instanceof JavaExportSettings ? settings : new JavaExportSettings();
         const {sky,block,distance}=settings instanceof (types.get(exporting+"BlockBasedExportSettings"))
             ? propertyFlags(platform,options,settings) : {sky:false,block:false,distance:false};
         const version=platform.getAttribute(DefaultPlugin.ATTRIBUTE_EXPORT_DATA_VERSION) ?? 0;
-        const ids=new Map(), palette=[];
+        const table=post.materialTable();
+        if (!post.PostProcessor.enabled && !sky && !block && !distance) return;
         finishFixup({
             min,max,lo,hi,version,sky,block,distance,removeLeaves:distance && settings.isRemoveFloatingLeaves(),
-            modes:s.modes.map(String),flowWater:s.isFlowWater(),flowLava:s.isFlowLava(),
-            persistent:s.isMakeAllLeavesPersistent(),removePlants:s.isRemovePlants(),
+            ...post.options(settings),enabled:post.PostProcessor.enabled,
             read(a,b) {
                 const column=new Array(max-min);
                 for (let h=min;h<max;h++) {
                     const m=world.getMaterialAt(a,b,h) ?? Material.AIR;
-                    let id=ids.get(m);
-                    if (id===undefined) {
-                        ids.set(m,id=palette.length);
-                        const props=Object.entries(m.properties).map(([k,v])=>k+"="+v).join(",");
-                        palette.push({state:m.name+(props ? "["+props+"]" : ""),index:m.index ?? -1});
-                    }
+                    const id=table.id(m);
                     const sun=sky ? world.getSkyLightLevel(a,b,h) : 0;
                     const emitted=block ? world.getBlockLightLevel(a,b,h) : 0;
                     column[h-min]=(id<<8)|(sun<<4)|emitted;
                 }
                 return column;
             },
-            lookup:id=>palette[id],
+            lookup:table.lookup,
             write(a,b,h,state,index,old,next) {
-                if (state!=null) world.setMaterialAt(a,b,h,index<0 ? stateMaterial(state) : Material.getByCombinedIndex(index));
+                if (state!=null) world.setMaterialAt(a,b,h,post.decode(state,index));
                 if ((old^next)&240) world.setSkyLightLevel(a,b,h,next>>4);
                 if ((old^next)&15) world.setBlockLightLevel(a,b,h,next&15);
             },

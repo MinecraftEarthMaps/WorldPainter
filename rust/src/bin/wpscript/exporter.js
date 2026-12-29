@@ -143,6 +143,11 @@ globalThis.__exporterBindings=function({call,types,enumType,HashMap,fixedSet,wra
                 : platform===plugin.JAVA_ANVIL ? "MC12AnvilChunk" : "MC115AnvilChunk";
             return new (chunk(type))(x,z,max);
         }
+        getPostProcessor(platform) {
+            const legacy=platform===plugin.JAVA_MCREGION || platform===plugin.JAVA_ANVIL;
+            const type=types.get("org.pepsoft.worldpainter.platforms."+(legacy ? "Java1_2PostProcessor" : "Java1_15PostProcessor"));
+            return new type();
+        }
         getDataTypes(platform) {
             return platform.getAttribute(plugin.ATTRIBUTE_MC_VERSION).isAtLeast(v118) ? withEntities : regions;
         }
@@ -176,6 +181,7 @@ globalThis.__exporterBindings=function({call,types,enumType,HashMap,fixedSet,wra
     const provider=new JavaPlatformProvider();
     manager.createChunk=(platform,x,z,min,max)=>manager.getPlatformProvider(platform).createChunk(platform,x,z,min,max);
     manager.getPlatformProvider=platform=>manager.getAllPlatforms().contains(platform)?provider:null;
+    manager.getPostProcessor=platform=>manager.getPlatformProvider(platform).getPostProcessor(platform);
     manager.getExporter=(world,settings)=>provider.getExporter(world,settings);
     return (world,dir)=>{
         const name=world.getName();

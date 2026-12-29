@@ -169,10 +169,15 @@ fn valid_plant(p: &NamedPalette, below: MaterialId, id: MaterialId, above: Mater
     }
     true
 }
-fn drop_block(col: &mut [MaterialId], i: usize, p: &NamedPalette, mut removed: impl FnMut(usize)) {
+fn drop_block(
+    col: &mut [MaterialId],
+    i: usize,
+    p: &NamedPalette,
+    mut write: impl FnMut(usize, MaterialId),
+) {
     let air = p.materials().air;
     if i == 0 {
-        removed(i);
+        write(i, air);
         col[i] = air;
         return;
     }
@@ -181,7 +186,7 @@ fn drop_block(col: &mut [MaterialId], i: usize, p: &NamedPalette, mut removed: i
         let id = col[floor];
         if p.properties(id).insubstantial {
             if id != air {
-                removed(floor);
+                write(floor, air);
             }
             col[floor] = air;
         } else if !matches!(p.name(id), "air" | "water" | "lava") {
@@ -190,9 +195,11 @@ fn drop_block(col: &mut [MaterialId], i: usize, p: &NamedPalette, mut removed: i
         floor -= 1;
     }
     if floor + 1 < i {
-        col[floor + 1] = col[i];
-        removed(i);
+        let falling = col[i];
+        write(i, air);
         col[i] = air;
+        write(floor + 1, falling);
+        col[floor + 1] = falling;
     }
 }
 fn drop_fluid(
@@ -200,6 +207,7 @@ fn drop_fluid(
     i: usize,
     p: &mut NamedPalette,
     mode: FloatMode,
+    r: &mut impl ColumnContext,
 ) -> Result<()> {
     if mode == FloatMode::Support {
         return Err("WorldPainter does not support the SUPPORT mode for fluids".into());
@@ -226,10 +234,12 @@ fn drop_fluid(
             break;
         }
         col[floor] = falling;
+        r.record(floor, falling);
         floor -= 1;
     }
     if floor + 1 < i && matches!(p.name(col[floor]), "grass_block" | "mycelium" | "farmland") {
         col[floor] = p.intern("dirt")?;
+        r.record(floor, col[floor]);
     }
     Ok(())
 }
@@ -241,6 +251,50 @@ fn sides(x: i32, y: i32) -> [(i32, i32); 4] {
         (x, y.wrapping_add(1)),
     ]
 }
+// Only unsupported fire needs adjacent columns in the first pass.
+// Script worlds supply the isolated levels, while exported regions also
+// track removed blocks for section bookkeeping.
+trait ColumnContext {
+    fn isolated(&self, p: &NamedPalette, x: i32, y: i32, z: i32) -> bool;
+    fn record(&mut self, _i: usize, _id: MaterialId) {}
+    fn removed(&mut self, _x: i32, _y: i32, _min: i32, _z: i32) {}
+}
+
+impl ColumnContext for Region {
+    fn isolated(&self, p: &NamedPalette, x: i32, y: i32, z: i32) -> bool {
+        sides(x, y).into_iter().all(|(a, b)| {
+            self.block(a, b, z).is_none_or(|v| {
+                if p.numbered() {
+                    // Nonzero metadata on air does not support fire.
+                    p.numbers()[v as usize].is_some_and(|n| n >> 4 == 0)
+                } else {
+                    p.properties(v).empty
+                }
+            })
+        })
+    }
+    fn removed(&mut self, x: i32, y: i32, min: i32, z: i32) {
+        self.chunks
+            .get_mut(&(x >> 4, y >> 4))
+            .unwrap()
+            .nbt
+            .mark_removed_block(min, z);
+    }
+}
+
+struct ScriptColumn<'a> {
+    isolated: &'a [i32],
+    edits: &'a mut Vec<(usize, MaterialId)>,
+}
+impl ColumnContext for ScriptColumn<'_> {
+    fn record(&mut self, i: usize, id: MaterialId) {
+        self.edits.push((i, id));
+    }
+    fn isolated(&self, _: &NamedPalette, _: i32, _: i32, z: i32) -> bool {
+        self.isolated.contains(&z)
+    }
+}
+
 impl PostProcessor {
     pub fn load(s: &Stream, dimension: Handle) -> Self {
         let settings = s.reference(dimension, "exportSettings");
@@ -387,7 +441,7 @@ impl PostProcessor {
                 }
                 let mut col = std::mem::take(&mut r.chunks.get_mut(&key).unwrap().columns[i]);
                 let result = if p.numbered() {
-                    self.legacy_column(r, p, &mut col, x, y, bounds)
+                    self.legacy_column(r, p, &mut col, x, y, min, bounds)
                 } else {
                     self.column(r, p, &mut col, x, y, min, bounds)
                 };
@@ -509,9 +563,32 @@ impl PostProcessor {
             ticks.retain(|_| keep.next().unwrap());
         }
     }
+    /// Apply the same first pass to one script column, including its
+    /// foundation below the requested inclusive height range.
+    pub fn script_column(
+        &self,
+        p: &mut NamedPalette,
+        col: &mut [MaterialId],
+        min: i32,
+        [low, high]: [i32; 2],
+        isolated: &[i32],
+        edits: &mut Vec<(usize, MaterialId)>,
+    ) -> Result<()> {
+        let bounds = Bounds {
+            lo: [0, 0, low],
+            hi: [0, 0, high],
+        };
+        let mut context = ScriptColumn { isolated, edits };
+        if p.numbered() {
+            self.legacy_column(&mut context, p, col, 0, 0, min, bounds)
+        } else {
+            self.column(&mut context, p, col, 0, 0, min, bounds)
+        }
+    }
+
     fn column(
         &self,
-        r: &mut Region,
+        r: &mut impl ColumnContext,
         p: &mut NamedPalette,
         col: &mut [MaterialId],
         x: i32,
@@ -541,9 +618,11 @@ impl PostProcessor {
             {
                 below = p.intern("dirt")?;
                 col[i - 1] = below;
+                r.record(i - 1, below);
             } else if matches!(base, "warped_nylium" | "crimson_nylium") && info.opacity == 15 {
                 below = p.intern("netherrack")?;
                 col[i - 1] = below;
+                r.record(i - 1, below);
             } else if self.persistent
                 && info.leaf
                 && property(p.state(id), "persistent") != Some("true")
@@ -556,6 +635,7 @@ impl PostProcessor {
                     below =
                         p.with_property(below, "snowy", if covered { "true" } else { "false" })?;
                     col[i - 1] = below;
+                    r.record(i - 1, below);
                 }
             }
             if legacy_upper(p, id, below) {
@@ -571,8 +651,12 @@ impl PostProcessor {
             };
             if ground.very_insubstantial && float != FloatMode::Leave {
                 if float == FloatMode::Drop {
-                    let c = r.chunks.get_mut(&(x >> 4, y >> 4)).unwrap();
-                    drop_block(col, i, p, |j| c.nbt.mark_removed_block(min, min + j as i32));
+                    drop_block(col, i, p, |j, value| {
+                        if value == ids.air {
+                            r.removed(x, y, min, min + j as i32);
+                        }
+                        r.record(j, value);
+                    });
                     below = ids.air;
                     continue;
                 }
@@ -582,7 +666,7 @@ impl PostProcessor {
                     _ => "stone",
                 })?;
             } else if name == "lava" && ground.very_insubstantial && !ground.lava {
-                drop_fluid(col, i, p, self.lava)?;
+                drop_fluid(col, i, p, self.lava, r)?;
             } else if (name == "snow"
                 && (ground.empty
                     || p.name(below) == "snow"
@@ -590,10 +674,7 @@ impl PostProcessor {
                 || (name == "fire"
                     && ground.empty
                     && p.properties(above).empty
-                    && sides(x, y).into_iter().all(|(a, b)| {
-                        r.block(a, b, min + i as i32)
-                            .is_none_or(|v| p.properties(v).empty)
-                    }))
+                    && r.isolated(p, x, y, min + i as i32))
             {
                 id = if p.properties(id).contains_water {
                     ids.water
@@ -610,15 +691,17 @@ impl PostProcessor {
                 };
             }
             if id == ids.air && col[i] != ids.air {
-                let c = r.chunks.get_mut(&(x >> 4, y >> 4)).unwrap();
-                c.nbt.mark_removed_block(min, min + i as i32);
+                r.removed(x, y, min, min + i as i32);
+            }
+            if col[i] != id {
+                r.record(i, id);
             }
             col[i] = id;
             if p.properties(id).contains_water
                 && ground.very_insubstantial
                 && !ground.contains_water
             {
-                drop_fluid(col, i, p, self.water)?;
+                drop_fluid(col, i, p, self.water, r)?;
             }
             below = id;
         }

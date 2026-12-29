@@ -8,6 +8,95 @@ use wp_slope::{
     materials::NamedPalette, post_process::PostProcessor,
 };
 
+fn processor(api: &Object<'_>) -> Result<PostProcessor> {
+    let modes: [String; 5] = api
+        .get::<_, Vec<String>>("modes")?
+        .try_into()
+        .map_err(|_| Exception::throw_message(api.ctx(), "Invalid post-processing modes"))?;
+    Ok(PostProcessor::from_settings(
+        modes.each_ref().map(String::as_str),
+        api.get("flowWater")?,
+        api.get("flowLava")?,
+        api.get("persistent")?,
+        api.get("removePlants")?,
+    ))
+}
+
+// Hold one column at a time. Commit edits before reading the next one so
+// neighbouring fire checks and progress receivers see the live world.
+fn process_columns(api: Object<'_>) -> Result<()> {
+    let fail = |msg: &str| Exception::throw_message(api.ctx(), msg);
+    let post = processor(&api)?;
+    let mut palette = NamedPalette::for_platform(api.get("version")?);
+    let min: i32 = api.get("min")?;
+    let max: i32 = api.get("max")?;
+    let [x0, y0, low]: [i32; 3] = api
+        .get::<_, Vec<i32>>("lo")?
+        .try_into()
+        .map_err(|_| fail("Invalid lower bounds"))?;
+    let [x1, y1, high]: [i32; 3] = api
+        .get::<_, Vec<i32>>("hi")?
+        .try_into()
+        .map_err(|_| fail("Invalid upper bounds"))?;
+    let read: Function = api.get("read")?;
+    let lookup: Function = api.get("lookup")?;
+    let write: Function = api.get("write")?;
+    let progress: Function = api.get("progress")?;
+    let mut ids = Vec::new();
+    let mut column = Vec::new();
+    let mut edits = Vec::new();
+    for x in x0..=x1 {
+        for y in y0..=y1 {
+            let Some(data): Option<Object> = read.call((x, y))? else {
+                continue;
+            };
+            let samples: Vec<usize> = data.get("samples")?;
+            let isolated: Vec<i32> = data.get("isolated")?;
+            let top: i32 = data.get("top")?;
+            if samples.len() as i64 > i64::from(max) - i64::from(min) {
+                return Err(fail("Invalid column height"));
+            }
+            column.clear();
+            for key in samples {
+                if key == ids.len() {
+                    let row: Object = lookup.call((key,))?;
+                    let state: String = row.get("state")?;
+                    ids.push(
+                        palette
+                            .script_material(&state, row.get("index")?)
+                            .map_err(|e| fail(&e.to_string()))?,
+                    );
+                }
+                column.push(
+                    *ids.get(key)
+                        .ok_or_else(|| fail("Unknown column material"))?,
+                );
+            }
+            edits.clear();
+            let result = post.script_column(
+                &mut palette,
+                &mut column,
+                min,
+                [low, high.min(top)],
+                &isolated,
+                &mut edits,
+            );
+            for &(i, id) in &edits {
+                write.call::<_, ()>((
+                    x,
+                    y,
+                    min + i as i32,
+                    palette.state(id),
+                    palette.script_index(id),
+                ))?;
+            }
+            result.map_err(|e| fail(&e.to_string()))?;
+        }
+        progress.call::<_, ()>((x,))?;
+    }
+    Ok(())
+}
+
 fn finish(api: Object<'_>) -> Result<()> {
     let fail = |msg: &str| Exception::throw_message(api.ctx(), msg);
     let min: i32 = api.get("min")?;
@@ -28,17 +117,7 @@ fn finish(api: Object<'_>) -> Result<()> {
         return Ok(());
     }
     let version = api.get("version")?;
-    let modes: [String; 5] = api
-        .get::<_, Vec<String>>("modes")?
-        .try_into()
-        .map_err(|_| fail("Invalid fixup modes"))?;
-    let post = PostProcessor::from_settings(
-        modes.each_ref().map(String::as_str),
-        api.get("flowWater")?,
-        api.get("flowLava")?,
-        api.get("persistent")?,
-        api.get("removePlants")?,
-    );
+    let post = processor(&api)?;
     let calc = BlockPropertiesCalculator::for_fixup(
         version,
         api.get("sky")?,
@@ -122,8 +201,10 @@ fn finish(api: Object<'_>) -> Result<()> {
             region.chunks.insert((cx, cy), chunk);
         }
     }
-    post.after_object(&mut region, &mut palette, lo, hi)
-        .map_err(|e| fail(&e.to_string()))?;
+    if api.get::<_, bool>("enabled")? {
+        post.after_object(&mut region, &mut palette, lo, hi)
+            .map_err(|e| fail(&e.to_string()))?;
+    }
     if let Some(calc) = &calc {
         calc.after_object(&mut region, &mut palette, [x0, y0, x1, y1], lo[2], hi[2])
             .map_err(|e| fail(&e.to_string()))?;
@@ -159,5 +240,6 @@ fn finish(api: Object<'_>) -> Result<()> {
     Ok(())
 }
 pub fn install(globals: &Object<'_>) -> Result<()> {
+    globals.set("__postProcessColumns", Func::from(process_columns))?;
     globals.set("__finishFixup", Func::from(finish))
 }

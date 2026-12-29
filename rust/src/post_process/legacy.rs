@@ -48,18 +48,19 @@ fn valid_legacy_plant(p: &NamedPalette, below: MaterialId, base: u16, n: u16, ab
 impl PostProcessor {
     pub(super) fn legacy_column(
         &self,
-        r: &Region,
+        r: &mut impl ColumnContext,
         p: &mut NamedPalette,
         col: &mut [MaterialId],
         x: i32,
         y: i32,
+        min: i32,
         bounds: Bounds,
     ) -> Result<()> {
         let air = p.materials().air;
         let Some(top) = p.highest_non_air(col) else {
             return Ok(());
         };
-        let range = bounds.vertical(0, top + 1);
+        let range = bounds.vertical(min, top + 1);
         let mut below = if range.start == 0 {
             air
         } else {
@@ -74,6 +75,7 @@ impl PostProcessor {
             if matches!(base, 2 | 110 | 60) && (matches!(block, 8 | 9 | 79) || opaque(block)) {
                 below = p.intern("dirt")?;
                 col[i - 1] = below;
+                r.record(i - 1, below);
                 base = 3;
             }
             match block {
@@ -85,7 +87,7 @@ impl PostProcessor {
                     };
                     match mode {
                         FloatMode::Drop => {
-                            drop_block(col, i, p, |_| {});
+                            drop_block(col, i, p, |j, id| r.record(j, id));
                             below = air;
                             continue;
                         }
@@ -100,24 +102,13 @@ impl PostProcessor {
                     }
                 }
                 8 | 9 if !matches!(base, 8 | 9) && very_insubstantial(base) => {
-                    drop_fluid(col, i, p, self.water)?
+                    drop_fluid(col, i, p, self.water, r)?
                 }
                 10 | 11 if !matches!(base, 10 | 11) && very_insubstantial(base) => {
-                    drop_fluid(col, i, p, self.lava)?
+                    drop_fluid(col, i, p, self.lava, r)?
                 }
                 78 if matches!(base, 0 | 79 | 78 | 174) => id = air,
-                51 if base == 0
-                    && above >> 4 == 0
-                    && sides(x, y)
-                        .into_iter()
-                        // Java compares only the block type. Nonzero metadata
-                        // on air does not support fire.
-                        .all(|(a, b)| {
-                            r.block(a, b, i as i32).is_none_or(|v| {
-                                p.numbers()[v as usize].is_some_and(|n| n >> 4 == 0)
-                            })
-                        }) =>
-                {
+                51 if base == 0 && above >> 4 == 0 && r.isolated(p, x, y, min + i as i32) => {
                     id = air
                 }
                 18 | 161 if self.persistent && n & 4 == 0 => id = p.exact_number(n | 4)?,
@@ -125,6 +116,9 @@ impl PostProcessor {
             }
             if !self.leave_plants && !valid_legacy_plant(p, below, base, n, above) {
                 id = air;
+            }
+            if col[i] != id {
+                r.record(i, id);
             }
             col[i] = id;
             below = id;

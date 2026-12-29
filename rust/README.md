@@ -315,6 +315,13 @@ stage timings. The terrain factory returns `null` for missing tiles and
 chunks marked read-only or not present. The platform determines the
 chunk format and whether biome writes use 2D IDs, 3D IDs or names.
 
+`PlatformManager.getInstance().getPostProcessor(platform)` selects the
+legacy or modern Java format rules. Its `postProcess` method accepts an
+area rectangle or a volume box. The script bridge reads one column at a time
+and applies its edits in order before sampling the next column. A callback
+that changes the same column during a write can therefore affect later
+columns, but the processor has already sampled the current one.
+
 Scripts can call `org.pepsoft.worldpainter.exporting.BlockPropertiesCalculator`
 directly. Use `firstPass(chunk)` to initialise a generated chunk and obtain
 its vertical bounds. For edits, supply a Minecraft-coordinate `Box` to
