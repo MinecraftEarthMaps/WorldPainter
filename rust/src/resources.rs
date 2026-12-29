@@ -65,8 +65,7 @@ fn defaults(d: &Dimension, version: i32, legacy: bool) -> Result<Vec<Settings>> 
     Ok(rows
         .into_iter()
         .map(|(state, min, max, chance)| {
-            let high = (random.next(32) as i64) << 32;
-            let offset = high.wrapping_add(random.next(32) as i32 as i64);
+            let offset = random.next_long();
             // ResourcesExporterSettings.VERSION_MAP gates defaults only.
             // Keep advancing Random for disabled entries as putResource does.
             let chance = match state {

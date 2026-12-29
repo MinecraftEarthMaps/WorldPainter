@@ -87,7 +87,7 @@ impl Tunnels {
                             let len = ((gaussian(&mut rng, &mut cached) + 2.) * (128. / 3.) + 0.5)
                                 .floor()
                                 .clamp(0., 128.) as i32;
-                            let child = Random::new(next_long(&mut rng));
+                            let child = Random::new(rng.next_long());
                             self.tunnel(d, r, p, child, [x, y, z], len);
                         }
                     }
@@ -109,7 +109,7 @@ impl Tunnels {
         let (mut length, mut radius, mut delta) = (0f32, 2.375f32, 0f32);
         let (ox, oy) = (r.coords.0 as f64 * 512., r.coords.1 as f64 * 512.);
         // The Java segment seed is consumed even though roughWalls is false.
-        let _segment_seed = next_long(&mut rng);
+        let _segment_seed = rng.next_long();
         while length < len as f32 {
             if self.everywhere == 0 && d.value(CAVES, pos[0] as i32, pos[1] as i32) == 0 {
                 return;
@@ -248,9 +248,6 @@ impl SecondPassLayerExporter for Tunnels {
         }
         Ok(())
     }
-}
-fn next_long(r: &mut Random) -> i64 {
-    ((r.next(32) as i64) << 32).wrapping_add(r.next(32) as i32 as i64)
 }
 fn gaussian(r: &mut Random, cached: &mut Option<f64>) -> f64 {
     if let Some(v) = cached.take() {

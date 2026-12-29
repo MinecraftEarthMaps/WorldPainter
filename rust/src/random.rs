@@ -13,6 +13,10 @@ impl Random {
         self.0 = self.0.wrapping_mul(Self::MULT).wrapping_add(11) & ((1 << 48) - 1);
         (self.0 >> (48 - bits)) as u32
     }
+    pub fn next_long(&mut self) -> i64 {
+        // Random.nextLong sign-extends the second int before adding it.
+        ((self.next(32) as i64) << 32).wrapping_add(self.next(32) as i32 as i64)
+    }
     pub fn bounded(&mut self, n: i32) -> i32 {
         if n.count_ones() == 1 {
             return ((n as i64 * self.next(31) as i64) >> 31) as i32;

@@ -27,10 +27,29 @@ impl Heights {
         if map != Handle::default() {
             return Self::load(s, map, seed);
         }
-        // FlatTileFactory.readObject predates the heightMap field.
+        // The original flat and noise factories predate the heightMap field.
         match s.class_name(factory)? {
             "org.pepsoft.worldpainter.FlatTileFactory" => {
                 Some(Self::Constant(s.int(factory, "height", 0) as f64))
+            }
+            "org.pepsoft.worldpainter.NoiseTileFactory" => {
+                let mut base = s.int(factory, "baseHeight", 0);
+                let mut range = s.real(factory, "range", 0.);
+                let mut scale = s.real(factory, "scale", 0.);
+                if range == 0. {
+                    base = base.wrapping_add(1);
+                    range = 20.;
+                    scale = 1.;
+                }
+                // NoiseTileFactory.readObject constructs a fresh one-octave
+                // NoiseHeightMap with an unsaved random seed offset.
+                let offset = crate::random::Random::unseeded().next_long();
+                let noise = PerlinNoise::new(seed.unwrap_or(0).wrapping_add(offset));
+                Some(Self::Binary(
+                    |a, b| a + b,
+                    Box::new(Self::Constant(base as f64)),
+                    Box::new(Self::Noise(Box::new(noise), range, scale, 1)),
+                ))
             }
             _ => None,
         }
