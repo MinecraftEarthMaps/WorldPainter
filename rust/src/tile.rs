@@ -15,8 +15,14 @@ pub enum DataSize {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum LayerId {
+    Builtin(&'static str),
+    Project(usize),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub struct Layer {
-    pub id: &'static str,
+    pub id: LayerId,
     pub size: DataSize,
     pub default: u8,
 }
@@ -27,7 +33,11 @@ impl Layer {
             DataSize::Nibble => assert!(default < 16),
             DataSize::Byte => (),
         }
-        Self { id, size, default }
+        Self {
+            id: LayerId::Builtin(id),
+            size,
+            default,
+        }
     }
     fn storage(self) -> Vec<u8> {
         match self.size {
@@ -157,6 +167,27 @@ impl Tile {
     }
     pub fn layers(&self) -> impl Iterator<Item = Layer> + '_ {
         self.layers.keys().copied()
+    }
+    pub(crate) fn load_layer(
+        &mut self,
+        layer: Layer,
+        mut data: Vec<u8>,
+    ) -> crate::anvil::Result<()> {
+        let len = layer.storage().len();
+        if matches!(layer.size, DataSize::Bit | DataSize::BitPerChunk) {
+            // BitSet omits trailing zero words, but can retain unused capacity.
+            if data
+                .get(len..)
+                .is_some_and(|tail| tail.iter().any(|&b| b != 0))
+            {
+                return Err("bit layer exceeds tile".into());
+            }
+            data.resize(len, 0);
+        } else if data.len() != len {
+            return Err("invalid tile layer length".into());
+        }
+        self.layers.insert(layer, data);
+        Ok(())
     }
     pub fn clear_layer(&mut self, layer: Layer) {
         self.layers.remove(&layer);

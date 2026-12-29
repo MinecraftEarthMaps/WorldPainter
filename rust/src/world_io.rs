@@ -1,0 +1,274 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! WorldIO.load, World2 dimension anchors and Tile's persistent buffers.
+use crate::{
+    anvil::Result,
+    dimension::{Dimension, Realm},
+    object_stream::{Handle, Node, Stream},
+    terrain::Terrain,
+    tile::*,
+};
+use flate2::read::GzDecoder;
+use std::{
+    collections::{BTreeMap, HashMap},
+    io::Read,
+};
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Anchor {
+    pub dim: i32,
+    pub role: String,
+    pub invert: bool,
+    pub id: i32,
+}
+
+pub struct ProjectDimension {
+    pub dimension: Dimension,
+    pub minecraft_seed: i64,
+    pub ceiling_height: i32,
+    pub custom_biomes: HashMap<u8, String>,
+    pub source: Handle,
+}
+pub struct World2 {
+    pub name: String,
+    pub spawn: [i32; 2],
+    pub dimensions: BTreeMap<Anchor, ProjectDimension>,
+    pub layers: HashMap<String, (Layer, Handle)>,
+    pub source: Handle,
+    pub stream: Stream,
+}
+impl Stream {
+    fn string_field(&self, h: Handle, name: &str) -> Option<&str> {
+        self.text(self.reference(h, name))
+    }
+    fn int(&self, h: Handle, name: &str, default: i32) -> i32 {
+        self.number(h, name).map_or(default, |n| n as i32)
+    }
+    pub fn entries(&self, h: Handle) -> Result<Vec<(Handle, Handle)>> {
+        let items = self.elements(h).collect::<Vec<_>>();
+        if items.len() % 2 != 0 {
+            return Err("incomplete map entry".into());
+        }
+        Ok(items
+            .chunks_exact(2)
+            .map(|pair| (pair[0], pair[1]))
+            .collect())
+    }
+    fn array(&self, h: Handle, name: &str, code: u8) -> Result<&[u8]> {
+        match self.node(self.reference(h, name)) {
+            Node::PrimitiveArray(kind, bytes) if *kind == code => Ok(bytes),
+            _ => Err(format!("missing or invalid array {name}").into()),
+        }
+    }
+}
+
+type Layers = HashMap<String, (Layer, Handle)>;
+fn layer(s: &Stream, h: Handle, layers: &mut Layers) -> Result<Layer> {
+    let class = s.class_name(h).ok_or("missing layer class")?;
+    let id = s
+        .string_field(h, "id")
+        .or_else(|| s.string_field(h, "name"))
+        .unwrap_or(class);
+    if let Some(&(key, _)) = layers.get(id) {
+        return Ok(key);
+    }
+    let key = match class
+        .strip_prefix("org.pepsoft.worldpainter.layers.")
+        .unwrap_or(class)
+    {
+        "Biome" => BIOME,
+        "Frost" => FROST,
+        "Resources" => RESOURCES,
+        "River" => RIVER,
+        "FloodWithLava" => FLOOD_WITH_LAVA,
+        "PineForest" => PINE,
+        "DeciduousForest" => DECIDUOUS,
+        "SwampLand" => SWAMP,
+        "Jungle" => JUNGLE,
+        "ReadOnly" => READ_ONLY,
+        "NotPresent" => NOT_PRESENT,
+        "Populate" => POPULATE,
+        "Void" => VOID,
+        _ => {
+            let size = match s.string_field(h, "dataSize") {
+                Some("BIT") => DataSize::Bit,
+                Some("BIT_PER_CHUNK") => DataSize::BitPerChunk,
+                Some("NIBBLE") => DataSize::Nibble,
+                Some("BYTE") => DataSize::Byte,
+                _ => return Err(format!("unknown data size for {id}").into()),
+            };
+            Layer {
+                id: LayerId::Project(layers.len()),
+                size,
+                default: 0,
+            }
+        }
+    };
+    layers.insert(id.into(), (key, h));
+    Ok(key)
+}
+
+fn read_tile(s: &Stream, h: Handle, d: &mut Dimension, layers: &mut Layers) -> Result<()> {
+    let (min, max) = d.build_limits();
+    let x = s.int(h, "x", 0);
+    let y = s.int(h, "y", 0);
+    if !(-16777216..=16777215).contains(&x) || !(-16777216..=16777215).contains(&y) {
+        return Err("tile outside coordinate range".into());
+    }
+    let tile = d.ensure_tile(x, y);
+    let terrain = s.array(h, "terrain", b'B')?;
+    let tall = s.int(h, "tall", 0) != 0;
+    let (height, water, step) = if tall {
+        (
+            s.array(h, "tallHeightMap", b'I')?,
+            s.array(h, "tallWaterLevel", b'S')?,
+            2,
+        )
+    } else {
+        (
+            s.array(h, "heightMap", b'S')?,
+            s.array(h, "waterLevel", b'B')?,
+            1,
+        )
+    };
+    if terrain.len() != AREA || height.len() != AREA * step * 2 || water.len() != AREA * step {
+        return Err("invalid tile dimensions".into());
+    }
+    let base = s.int(h, "minHeight", min);
+    for (i, &ordinal) in terrain.iter().enumerate() {
+        let (u, v) = (i % SIZE, i / SIZE);
+        let (raw, level) = if tall {
+            (
+                i32::from_be_bytes(height[4 * i..4 * i + 4].try_into()?),
+                u16::from_be_bytes(water[2 * i..2 * i + 2].try_into()?) as i32,
+            )
+        } else {
+            (
+                u16::from_be_bytes(height[2 * i..2 * i + 2].try_into()?) as i32,
+                water[i] as i32,
+            )
+        };
+        let delta = i64::from(base) - i64::from(min);
+        let raw = (i64::from(raw) + delta * 256).clamp(0, i64::from(max - min) * 256 - 1);
+        tile.set_raw_height(u, v, raw as i32);
+        tile.set_water_level(u, v, base.saturating_add(level).clamp(min, max - 1));
+        tile.set_terrain(u, v, ordinal);
+    }
+    for (key, value) in s.entries(s.reference(h, "layerData"))? {
+        let Node::PrimitiveArray(b'B', data) = s.node(value) else {
+            return Err("expected layer bytes".into());
+        };
+        tile.load_layer(layer(s, key, layers)?, data.clone())?;
+    }
+    for (key, value) in s.entries(s.reference(h, "bitLayerData"))? {
+        let mut data = s.array(value, "bits", b'J')?.to_vec();
+        for word in data.chunks_exact_mut(8) {
+            word.reverse();
+        }
+        tile.load_layer(layer(s, key, layers)?, data)?;
+    }
+    Ok(())
+}
+
+fn read_dimension(
+    s: &Stream,
+    h: Handle,
+    layers: &mut Layers,
+) -> Result<(Anchor, ProjectDimension)> {
+    let a = s.reference(h, "anchor");
+    let anchor = Anchor {
+        dim: s.int(a, "dim", s.int(h, "dim", 0)),
+        role: s.string_field(a, "role").unwrap_or("DETAIL").into(),
+        invert: s.int(a, "invert", 0) != 0,
+        id: s.int(a, "id", 0),
+    };
+    let realm = match anchor.dim {
+        0 => Realm::Normal,
+        1 => Realm::Nether,
+        2 => Realm::End,
+        _ => return Err("unknown realm".into()),
+    };
+    let min = s.int(h, "minHeight", 0);
+    let max = s.int(h, "maxHeight", 128);
+    if !(1..=65536).contains(&(i64::from(max) - i64::from(min))) {
+        return Err("invalid dimension height".into());
+    }
+    let seed = s.number(h, "seed").unwrap_or(0);
+    let mut d = Dimension::new(realm, seed, min, max);
+    d.top_layer.minimum = s.int(h, "topLayerMinDepth", 3);
+    d.top_layer.variation = s.int(h, "topLayerVariation", 4);
+    d.top_layer.cover_steep_terrain = s.int(h, "coverSteepTerrain", 1) != 0;
+    d.bottomless = s.int(h, "bottomless", 0) != 0;
+    d.populate = s.int(h, "populate", 0) != 0;
+    d.underground_biome = s
+        .number(s.reference(h, "undergroundBiome"), "value")
+        .map(u8::try_from)
+        .transpose()?;
+    let sub = s
+        .string_field(h, "subsurfaceMaterial")
+        .unwrap_or("STONE_MIX");
+    d.subsurface =
+        Terrain::from_enum_name(sub).ok_or_else(|| format!("unknown subsurface material {sub}"))?;
+    let mut custom_biomes = HashMap::new();
+    for b in s.elements(s.reference(h, "customBiomes")) {
+        custom_biomes.insert(
+            s.int(b, "id", -1).try_into()?,
+            s.string_field(b, "name")
+                .ok_or("missing custom biome name")?
+                .into(),
+        );
+    }
+    for (_, tile) in s.entries(s.reference(h, "tiles"))? {
+        read_tile(s, tile, &mut d, layers)?;
+    }
+    Ok((
+        anchor,
+        ProjectDimension {
+            dimension: d,
+            minecraft_seed: s.number(h, "minecraftSeed").unwrap_or(seed),
+            ceiling_height: s.int(h, "ceilingHeight", max),
+            custom_biomes,
+            source: h,
+        },
+    ))
+}
+
+impl World2 {
+    pub fn load(input: impl Read) -> Result<Self> {
+        let s = Stream::read(GzDecoder::new(input))?;
+        let source = s
+            .roots
+            .iter()
+            .copied()
+            .find(|&h| s.class_name(h) == Some("org.pepsoft.worldpainter.World2"))
+            .ok_or("World2 root missing")?;
+        let name = s
+            .string_field(source, "name")
+            .unwrap_or("Generated World")
+            .into();
+        let pos = s.reference(source, "spawnPoint");
+        let spawn = [s.int(pos, "x", 0), s.int(pos, "y", 0)];
+        let mut layers = HashMap::new();
+        let mut dimensions = BTreeMap::new();
+        let mut map = s.reference(source, "dimensionsByAnchor");
+        if map == Handle::default() {
+            map = s.reference(source, "dimensions");
+        }
+        for (_, h) in s.entries(map)? {
+            let (anchor, d) = read_dimension(&s, h, &mut layers)?;
+            if dimensions.insert(anchor, d).is_some() {
+                return Err("duplicate dimension anchor".into());
+            }
+        }
+        if dimensions.is_empty() {
+            return Err("world has no dimensions".into());
+        }
+        Ok(Self {
+            name,
+            spawn,
+            dimensions,
+            layers,
+            source,
+            stream: s,
+        })
+    }
+}
