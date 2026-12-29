@@ -1,7 +1,7 @@
 {
-  "commit": "f20f898",
+  "commit": "5947d98",
   "project": "Sogndal",
-  "comparison": "Intermediate Anvil block names, properties and biome cells on identical prepared inputs",
+  "comparison": "Intermediate Anvil blocks, properties, 3D biomes, both light channels, ordered fluid ticks and chunk, section and level metadata. Excludes LastPlayed. Random tick delays individually validated in 1..30.",
   "cases": [
     {
       "metres_per_block": 20,
@@ -22,7 +22,15 @@
         "states_different": 0,
         "non_air_union": 40980725,
         "biomes_different": 0,
-        "biomes": 1572864
+        "biomes": 1572864,
+        "level_metadata_different": 0,
+        "chunks": 1024,
+        "fluid_ticks": 655,
+        "tick_lists_different": 0,
+        "chunk_metadata_different": 0,
+        "SkyLight_different": 0,
+        "BlockLight_different": 0,
+        "section_metadata_different": 0
       }
     },
     {
@@ -44,7 +52,15 @@
         "states_different": 0,
         "non_air_union": 40613617,
         "biomes_different": 0,
-        "biomes": 1572864
+        "biomes": 1572864,
+        "level_metadata_different": 0,
+        "chunks": 1024,
+        "fluid_ticks": 458,
+        "tick_lists_different": 0,
+        "chunk_metadata_different": 0,
+        "SkyLight_different": 0,
+        "BlockLight_different": 0,
+        "section_metadata_different": 0
       }
     },
     {
@@ -66,12 +82,21 @@
         "states_different": 0,
         "non_air_union": 172105119,
         "biomes_different": 0,
-        "biomes": 6291456
+        "biomes": 6291456,
+        "level_metadata_different": 0,
+        "chunks": 4096,
+        "fluid_ticks": 889,
+        "tick_lists_different": 0,
+        "chunk_metadata_different": 0,
+        "SkyLight_different": 0,
+        "BlockLight_different": 0,
+        "section_metadata_different": 0
       },
       "rust_whole_vs_split": {
         "states_different": 0,
         "biomes_different": 0,
-        "differences_involving_trees": 0
+        "differences_involving_trees": 0,
+        "commit": "f20f898"
       }
     },
     {
@@ -93,12 +118,21 @@
         "states_different": 0,
         "non_air_union": 173352461,
         "biomes_different": 0,
-        "biomes": 6291456
+        "biomes": 6291456,
+        "level_metadata_different": 0,
+        "chunks": 4096,
+        "fluid_ticks": 977,
+        "tick_lists_different": 0,
+        "chunk_metadata_different": 0,
+        "SkyLight_different": 0,
+        "BlockLight_different": 0,
+        "section_metadata_different": 0
       },
       "rust_whole_vs_split": {
         "states_different": 0,
         "biomes_different": 0,
-        "differences_involving_trees": 0
+        "differences_involving_trees": 0,
+        "commit": "f20f898"
       }
     }
   ]

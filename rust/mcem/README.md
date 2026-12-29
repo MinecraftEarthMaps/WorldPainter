@@ -16,7 +16,7 @@ cargo test --release --locked
 PYTHON="$PYTHON" bash mcem/no-jvm.sh "$CACHE" --custom
 ```
 
-Open the completed world under `saves/Sogndal`. The executable can also run directly on trusted MCEM inputs with `target/release/mcem-native INPUTS INTERMEDIATE_WORLD TREE_ROOT SPECS [ORIGIN_X ORIGIN_Z] [--city]`. SPECS is a semicolon-separated list of `biome|folder|density` entries. The optional custom_trees.json points to installed model directories. The intermediate region and level.dat use DataVersion 2860. Use the project driver for the finished Minecraft 26.2 world.
+Open the completed world under `saves/Sogndal`. The executable can also run directly on trusted MCEM inputs with `target/release/mcem-native INPUTS INTERMEDIATE_WORLD TREE_ROOT SPECS [ORIGIN_X ORIGIN_Z] [--city]`. SPECS is a semicolon-separated list of `biome|folder|density` entries. The optional custom_trees.json points to installed model directories. Intermediate chunks use DataVersion 2860 and level.dat uses 3837, matching the WorldPainter 1.20.5 platform. Use the project driver for the finished Minecraft 26.2 world.
 
 ## Scope
 
@@ -26,7 +26,7 @@ The origin and raster dimensions must be multiples of 16 blocks. Coordinates may
 
 Modded palettes, editable .world projects, other underground options, entity-bearing models and arbitrary WorldPainter layers remain outside this profile. Extra masks may be ignored. No changes to the separate MCEM checkout are required.
 
-## Placement checks at f20f898
+## Intermediate save checks at 5947d98
 
 [Detailed counts](../results/sogndal-parity.json) compare intermediate Anvil saves from Java WorldPainter and Rust using identical prepared rasters and tree assets. Each row includes both the bundled and custom FLNB profiles. Counts are per profile.
 
@@ -35,14 +35,16 @@ Modded palettes, editable .world projects, other underground options, entity-bea
 | 20 m | 1 | 0 through 511 | 1,024 | 100,663,296 | 1,572,864 | 0 |
 | 10 m | 4 | −512 through 511 | 4,096 | 402,653,184 | 6,291,456 | 0 |
 
-The checker decodes block names and properties and every 3D biome cell. Lighting, tick queues and other NBT metadata are outside this check. Both 10 m profiles also matched when exported in four windows with 128 blocks of context cropped from one prepared input. Preparing geography independently with different MCEM batch sizes changed some biome, surface and tree masks before Rust ran. Use shared inputs to isolate exporter behavior.
+The checker decodes block names and properties and every 3D biome cell. With `--metadata` it checks both light channels at every block, all section and chunk metadata, the ordered fluid tick lists (2,979 ticks across these cases), and level.dat except LastPlayed. WorldPainter randomizes delays. Each delay must be 1–30 ticks. Region timestamps, compression and palette order are outside the comparison. All four cases passed.
+
+At f20f898 both 10 m profiles also matched on block states and biomes when exported in four windows with 128 blocks of context cropped from one prepared input. Preparing geography independently with different MCEM batch sizes changed some biome, surface and tree masks before Rust ran. Use shared inputs to isolate exporter behavior.
 
 The four-region custom project passed the JVM-free trace. A local Minecraft 26.2 server opened a copy, verified birch wood in snowy taiga at (−32, 82, 69), and saved successfully.
 
 To check existing exports, point JAVA_ROOT and RUST_ROOT at directories containing dem_modified/region. For the split check use the prepared 10 m custom TIFF directory and corresponding tree root and specifications. VERIFY needs NumPy, nbtlib and rasterio. Use a fresh output directory.
 
 ```sh
-"$VERIFY" mcem/diff.py "$JAVA_ROOT" "$RUST_ROOT" --bounds -512 -512 512 512 --require-match
+"$VERIFY" mcem/diff.py "$JAVA_ROOT" "$RUST_ROOT" --bounds -512 -512 512 512 --metadata --require-match
 "$VERIFY" mcem/windows.py "$INPUTS" target/window-check "$TREE_ROOT" "$SPECS" --city
 PYTHON="$PYTHON" bash mcem/no-jvm.sh "$CACHE" --custom --resolution 10 --batch-regions 2
 ```
