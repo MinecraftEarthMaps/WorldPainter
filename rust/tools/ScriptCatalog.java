@@ -12,6 +12,11 @@ import org.pepsoft.worldpainter.biomeschemes.StaticBiomeInfo;
 class ScriptCatalog {
     public static void main(String[] args) throws Exception {
         Path dir = Path.of(args[0]);
+        try (var out = Files.newBufferedWriter(dir.resolve("bo3.tsv"))) {
+            for (var m: com.khorn.terraincontrol.util.minecraftTypes.DefaultMaterial.values()) {
+                out.write(m.name() + "\t" + m.id + "\n");
+            }
+        }
         try (var out = Files.newBufferedWriter(dir.resolve("materials.tsv"))) {
             var fields = Material.class.getFields();
             Arrays.sort(fields, Comparator.comparing(java.lang.reflect.Field::getName));

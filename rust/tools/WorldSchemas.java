@@ -32,6 +32,7 @@ class WorldSchemas {
                     + "layers.Layer$DataSize layers.CombinedLayer layers.plants.PlantLayer layers.plants.PlantLayer$PlantSettings "
                     + "layers.groundcover.GroundCoverLayer layers.groundcover.GroundCoverLayer$LayerAnchor "
                     + "layers.groundcover.GroundCoverLayer$EdgeShape layers.Bo2Layer layers.bo2.Bo2ObjectTube layers.bo2.Schematic "
+                    + "layers.bo2.Bo2Object layers.bo2.Bo2BlockSpec layers.bo2.Bo3Object layers.bo2.Bo3BlockSpec "
                     + "layers.exporters.ResourcesExporter$ResourcesExporterSettings layers.exporters.ResourcesExporter$ResourceSettings "
                     + "objects.GenericObject platforms.JavaExportSettings platforms.JavaExportSettings$FloatMode").split(" ")) {
                 emit(WP + name, Class.forName(WP + name));

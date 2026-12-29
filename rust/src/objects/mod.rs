@@ -46,6 +46,21 @@ pub struct Object {
     pub replace: Option<MaterialId>,
 }
 impl Stream {
+    pub(crate) fn bo2_attributes(&self, h: Handle) -> Result<Vec<(&'static str, i32)>> {
+        let mut attributes = Vec::new();
+        for (k, v) in self.entries(self.reference(h, "properties"))? {
+            let enabled = self.text(v).is_some_and(|v| v.eq_ignore_ascii_case("true"));
+            let attr = match (self.text(k), enabled) {
+                (Some("randomRotation"), false) => "randomRotation",
+                (Some("needsFoundation"), false) => "needsFoundation",
+                (Some("spawnWater"), true) => "spawnInWater",
+                (Some("spawnLava"), true) => "spawnInLava",
+                _ => continue,
+            };
+            attributes.push((attr, i32::from(enabled)));
+        }
+        Ok(attributes)
+    }
     fn point(&self, h: Handle) -> Point {
         ["x", "y", "z"].map(|k| self.int(h, k, 0))
     }
@@ -437,16 +452,8 @@ impl Object {
             if origin != [0; 3] {
                 self.offset = origin.map(i32::wrapping_neg);
             }
-            for (k, v) in s.entries(s.reference(h, "properties"))? {
-                let enabled = s.text(v).is_some_and(|v| v.eq_ignore_ascii_case("true"));
-                let attr = match (s.text(k), enabled) {
-                    (Some("randomRotation"), false) => "randomRotation",
-                    (Some("needsFoundation"), false) => "needsFoundation",
-                    (Some("spawnWater"), true) => "spawnInWater",
-                    (Some("spawnLava"), true) => "spawnInLava",
-                    _ => continue,
-                };
-                self.attributes.insert(attr.into(), i32::from(enabled));
+            for (key, value) in s.bo2_attributes(h)? {
+                self.attributes.insert(key.into(), value);
             }
         }
         if version < 2 {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Bo2Layer and its script-visible object graph. Preserve the original
 //! WPObject class, entity tags and unknown attributes when copying models.
+mod bo;
 use super::{script_combined::CustomSettings, scripted::GenericObject, *};
 use crate::{
     materials::NamedPalette,
@@ -23,6 +24,8 @@ pub struct ObjectLayer {
     pub grid_x: i32,
     pub grid_y: i32,
     pub random_displacement: i32,
+    #[serde(skip_deserializing)]
+    pub files: Vec<String>,
 }
 impl Stream {
     pub fn object_settings(&self, h: Handle) -> ObjectLayer {
@@ -38,7 +41,14 @@ impl Stream {
             0 => (1, 1),
             x => (x, self.int(h, "gridY", 1)),
         };
+        let files = self
+            .list(self.reference(h, "files"))
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|f| self.string_field(f, "path").map(str::to_owned))
+            .collect();
         ObjectLayer {
+            files,
             id: self.string_field(h, "id").map(str::to_owned),
             custom,
             density: match self.int(h, "density", 20) {
@@ -127,7 +137,7 @@ pub struct ScriptModel {
 pub struct Info {
     name: String,
     size: [i32; 3],
-    offset: [i32; 3],
+    offset: Option<[i32; 3]>,
     attributes: HashMap<String, i32>,
     file: Option<String>,
 }
@@ -190,11 +200,14 @@ impl ScriptModel {
     pub fn from_file(obj: GenericObject, path: String) -> Result<(Self, Info)> {
         let mut source = Stream::empty();
         let root = source.generic_object(&obj)?;
+        if obj.offset == [0; 3] {
+            Edit::Offset(None).apply(&mut source, root)?;
+        }
         Edit::File(Some(path.clone())).apply(&mut source, root)?;
         let info = Info {
             name: obj.name,
             size: obj.size,
-            offset: obj.offset,
+            offset: (obj.offset != [0; 3]).then_some(obj.offset),
             attributes: obj.attributes.into_iter().collect(),
             file: Some(path),
         };
@@ -235,19 +248,20 @@ impl ScriptModel {
             .string_field(self.root, "name")
             .unwrap_or_default()
             .to_owned();
-        let file = s
-            .entries(s.reference(self.root, "attributes"))?
-            .into_iter()
-            .find_map(|(k, v)| {
-                (s.text(k) == Some("WPObject.file"))
-                    .then(|| s.string_field(v, "path").map(str::to_owned))
-                    .flatten()
-            });
+        let attrs = s.entries(s.reference(self.root, "attributes"))?;
+        let has_offset = attrs
+            .iter()
+            .any(|&(k, _)| s.text(k) == Some("WPObject.offset"));
+        let file = attrs.into_iter().find_map(|(k, v)| {
+            (s.text(k) == Some("WPObject.file"))
+                .then(|| s.string_field(v, "path").map(str::to_owned))
+                .flatten()
+        });
         let (o, _) = self.decoded()?;
         Ok(Info {
             name,
             size: o.size,
-            offset: o.offset,
+            offset: (has_offset || o.offset != [0; 3]).then_some(o.offset),
             attributes: o.attributes.clone(),
             file,
         })

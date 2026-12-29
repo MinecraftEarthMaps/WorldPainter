@@ -280,10 +280,15 @@ fn guess(obj: &GenericObject) -> [i32; 3] {
 }
 pub fn load(file: &str) -> Result<(ScriptModel, wp_slope::world_io::script_objects::Info)> {
     let path = Path::new(file);
-    if path
+    let extension = path
         .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("schematic"))
-    {
+        .and_then(|v| v.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if matches!(extension.as_str(), "bo2" | "bo3") {
+        return ScriptModel::load_bo(file, super::host::reader(file)?, extension == "bo3");
+    }
+    if extension == "schematic" {
         let name = path.file_stem().unwrap_or_default().to_string_lossy();
         let mut stream = super::host::reader(file)?;
         let nbt = if stream.fill_buf()?.starts_with(&[0x1f, 0x8b]) {

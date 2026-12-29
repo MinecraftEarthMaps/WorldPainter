@@ -510,7 +510,8 @@ impl Host {
                 self.models.push(std::rc::Rc::new(RefCell::new(m)));
                 Ok(json!([self.models.len() - 1, info]))
             }
-            "cloneModel"
+            "sparseModelPositions"
+            | "cloneModel"
             | "editModel"
             | "modelMaterial"
             | "guessModelOffset"
@@ -521,6 +522,7 @@ impl Host {
                     .ok_or("unknown model")?
                     .borrow_mut();
                 match op {
+                    "sparseModelPositions" => Ok(json!(m.sparse_positions()?)),
                     "guessModelConnections" => Ok(json!(m.guess_connections()?)),
                     "guessModelOffset" => Ok(json!(m.guestimate_offset()?)),
                     "cloneModel" => {

@@ -1200,9 +1200,11 @@ globalThis.print = (...args) => __print(args.join(" "));
     class File {
         constructor(path, child) { this.path = child == null ? String(path) : path + "/" + child; }
         getName() { return this.path.split(/[\\/]/).pop(); }
-        listFiles() {
-            const files = call("listFiles", this.path);
-            return files && files.map(path => new File(path));
+        listFiles(filter) {
+            const files = call("listFiles", this.path)?.map(path => new File(path)) ?? null;
+            if (!files || filter == null) return files;
+            const accept = typeof filter === "function" ? filter : filter.accept.bind(filter);
+            return files.filter(file => accept.length > 1 ? accept(this,file.getName()) : accept(file));
         }
         getPath() { return this.path; }
         getAbsolutePath() { return call("absolute",this.path); }
@@ -1788,6 +1790,15 @@ globalThis.print = (...args) => __print(args.join(" "));
     for (const type of [Model,Plant]) {
         type.prototype.visitBlocks = function(visitor) {
             const visit = typeof visitor === "function" ? visitor : visitor.visitBlock.bind(visitor);
+            if (this instanceof Model) {
+                const positions = call("sparseModelPositions",this.index);
+                if (positions) {
+                    for (const [x,y,z] of positions) {
+                        if (!visit(this,x,y,z,this.getMaterial(x,y,z))) return false;
+                    }
+                    return true;
+                }
+            }
             const d = this.getDimensions();
             for (let z=0;z<d.z;z++) for (let x=0;x<d.x;x++) for (let y=0;y<d.y;y++) {
                 if (this.getMask(x,y,z) && !visit(this,x,y,z,this.getMaterial(x,y,z))) return false;
@@ -1803,6 +1814,30 @@ globalThis.print = (...args) => __print(args.join(" "));
     Plant.prototype.getAttribute = function(key) { return key.defaultValue; };
     Plant.prototype.hasAttribute = function() { return false; };
     Plant.prototype.guestimateOffset = function() { return this.getOffset(); };
+    const objectExtensions = ["bo2","bo3","schematic","nbt","schem"];
+    class CustomObjectManager {
+        static getInstance() { return objectManager; }
+        getAllSupportedExtensions() { return new ArrayList(objectExtensions); }
+        loadObject(file) { return new Model(file); }
+        getFileFilter() {
+            return {
+                accept(file,name) {
+                    if (name == null && file.isDirectory()) return true;
+                    const suffix = (name ?? file.getName()).split(".").pop().toLowerCase();
+                    return objectExtensions.includes(suffix);
+                },
+                getDescription: () => "Custom Object Files("+objectExtensions.map(ext => "*."+ext).join(", ")+")"
+            };
+        }
+    }
+    const objectManager = new CustomObjectManager();
+    function objectLoader() {
+        return {load(name,file) {
+            const model = new Model(file ?? name);
+            if (file) model.setName(name);
+            return model;
+        }};
+    }
     class Bo2ObjectTube {
         constructor(name, objects) {
             this.name = String(name);
@@ -1811,7 +1846,8 @@ globalThis.print = (...args) => __print(args.join(" "));
         }
         static load(name,files) {
             if (arguments.length === 1) { files = name; name = files.getName(); }
-            if (files instanceof File) files = files.listFiles()?.filter(f => /\.(nbt|schem|schematic)$/i.test(f.getName()));
+            if (files instanceof File) files = files.listFiles(objectManager.getFileFilter());
+            if (files) files = Array.from(files);
             if (!files?.length) throw new Error("Cannot create an object tube with no objects");
             return new Bo2ObjectTube(name,Array.from(files,file => new Model(file)));
         }
@@ -1844,7 +1880,7 @@ globalThis.print = (...args) => __print(args.join(" "));
             return layer;
         }
         getType() { return "Custom Objects"; }
-        getFiles() { return readOnlyList([]); }
+        getFiles() { return readOnlyList((this.config.files ?? []).map(f => new File(f))); }
         getObjectProvider() {
             if (!this.provider) {
                 const [name,models,order] = call("objectProvider",this.index);
@@ -1855,7 +1891,7 @@ globalThis.print = (...args) => __print(args.join(" "));
         }
         setObjectProvider(provider) {
             const name = provider.getName(), description = "Custom "+name+" objects";
-            const config = {...this.config,name,description};
+            const config = {...this.config,name,description,files:[]};
             call("objectLayer",this.index,config,name,Array.from(provider.getAllObjects(),m => m.index));
             Object.assign(this,{provider,config,name,description});
         }
@@ -2009,14 +2045,12 @@ globalThis.print = (...args) => __print(args.join(" "));
         ["org.pepsoft.util.AttributeKey", AttributeKey],
         ["org.pepsoft.worldpainter.layers.Bo2Layer", Bo2Layer],
         ["org.pepsoft.worldpainter.layers.bo2.Bo2ObjectTube", Bo2ObjectTube],
-        ["org.pepsoft.worldpainter.layers.bo2.Schematic", {load(name,file) {
-            const model = new Model(file ?? name);
-            if (file) model.setName(name);
-            return model;
-        }}],
+        ["org.pepsoft.worldpainter.layers.bo2.Schematic", objectLoader()],
+        ["org.pepsoft.worldpainter.layers.bo2.Bo2Object", objectLoader()],
+        ["org.pepsoft.worldpainter.layers.bo2.Bo3Object", objectLoader()],
         ["org.pepsoft.worldpainter.layers.bo2.Schem", {load:file => new Model(file)}],
         ["org.pepsoft.worldpainter.layers.bo2.Structure", {load:file => new Model(file)}],
-        ["org.pepsoft.worldpainter.plugins.CustomObjectManager", {getInstance: () => ({loadObject: file => new Model(file)})}],
+        ["org.pepsoft.worldpainter.plugins.CustomObjectManager", CustomObjectManager],
         ["org.pepsoft.worldpainter.Terrain", Terrain],
         ["org.pepsoft.worldpainter.Tile", Tile],
         ["java.awt.Point",Point],

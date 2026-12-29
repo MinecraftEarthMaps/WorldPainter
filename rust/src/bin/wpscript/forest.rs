@@ -231,6 +231,7 @@ pub fn apply(world: &mut World2, anchor: &Anchor, dir: &str, [sx, sy]: [i32; 2])
     let objects = (0..6).map(detail).collect::<Vec<_>>();
     let details = world.object_layer(
         &ObjectLayer {
+            files: vec![],
             id: None,
             custom: wp_slope::world_io::script_combined::CustomSettings {
                 colour: 0xff4c7444u32 as i32,
