@@ -1,0 +1,330 @@
+{
+  "project": "PNW 326",
+  "date_utc": "2026-12-29",
+  "mc_earth_maps_checkout": "097fd98af3ad193b526ac81be701b212104c8799 with pre-existing local edits",
+  "source_manifest_sha256": "cabcbcdaf03fb76b749016dff86569be8c043f92f55ad93202a4328c7287254d",
+  "jar_sha256": {
+    "WPCore.jar": "bc8f0b4be81cd9a16ac98dad48b088d26835f70cb5e058a0f831f5ea43ad06ad",
+    "MCEMSupport.jar": "4be2193b9f16016793bbc5c7768d78015573f32449f6ab885a1c4febe092718e"
+  },
+  "combined_script_sha256": "459774896c8b829a3b6ca200461e1cad742067d04eb84949048e92f646d97bf6",
+  "comparison_script_sha256": "7f5c33f25522f919aac85201521ad8adabe044dfe9660eed5cc50da9ed397fe4",
+  "cpu": "AMD Ryzen 9 9900X, 12 cores, 24 logical CPUs",
+  "coordinate_frame": {
+    "mode": "global",
+    "crs": "EPSG:3857",
+    "resolution_m": 326.0,
+    "origin_x": -43008,
+    "origin_z": -19456,
+    "west_m": -14020771.0,
+    "north_m": 6342819.0,
+    "spawn_x": -41920,
+    "spawn_z": -18683
+  },
+  "pipeline_revision": "2026-10-region-batches-37-desert-water-566ad3bde0dd",
+  "tree_asset_recipe": "3986b15c0cae4f9afaa5c73397c92e033b26d0c333805b69f50a0ab9ecd84b68",
+  "terrain_profile": {
+    "height_policy": "vanilla",
+    "terrain_fit": "balanced",
+    "bathymetry_divisor": 1.0,
+    "overview_clipped_samples": 0,
+    "projection": "EPSG:3857",
+    "vertical_resolution_m": 65.2,
+    "vertical_exaggeration": 5.0,
+    "vertical_offset": 0,
+    "effective_water_level": 62,
+    "build_min_y": -64,
+    "build_max_y": 319,
+    "resampling": "cubic_spline",
+    "elevation_source": "terrarium",
+    "bulk_elevation_inputs": [],
+    "biome_classifier": "earthtomc-reference-vanilla",
+    "surface_biome_profile": "expanded",
+    "tree_pack": "global",
+    "tree_density": 2.0,
+    "forest_floor": "lush",
+    "landcover": "GLC FCS 2023 (automatic 10m/30m/100m)",
+    "climate": "WorldClim 2.1 BIO1/BIO5/BIO6/BIO12",
+    "climate_preparation": "native mosaic; Int8/Int16; GDAL fillnodata 100; cubic warp",
+    "seasonal_inputs": "reference seasonal SST, sea ice, zero-degree height and mapped coral reefs",
+    "aridity": "reference aridity_mask.tif",
+    "layers": "bundled WorldPainter 2.26.1 ordered reference pipeline",
+    "objects": "WorldPainter biome and mapped-tree object layers"
+  },
+  "width_blocks": 2048,
+  "height_blocks": 1536,
+  "input_manifest_sha256": "658e86fea694205767cf8bb92d6428032c8724cbeb98e0565678ae4d4c098776",
+  "settings_source": "pnw-326.json",
+  "baseline_rust_commit": "e97999c63f499d39b75896f6b361c3332fcb0efa",
+  "rust_commit": "5512b815216ab3ac72cfe6bbb82dae3ef5fce66d",
+  "baseline_binary_sha256": "2c443d247f6e714137547bab184a6751f4f1383a53730285030f12a584224201",
+  "binary_sha256": "fb9b68ad2f7a113da13716dc4469a92d3a1fbcf4f56ca179b59e7137a1ba7026",
+  "generation_order": [
+    "pilot-a1",
+    "pilot-b1",
+    "pilot-b2",
+    "pilot-a2",
+    "pilot-a3",
+    "pilot-b3",
+    "pilot-b4",
+    "pilot-a4"
+  ],
+  "groups": {
+    "pilot-a": "Checkpoint via JAVA_HOME alone",
+    "pilot-b": "Local engine via tools/launch-mcem"
+  },
+  "thread_settings": {
+    "GDAL_NUM_THREADS": "4",
+    "OPENBLAS_NUM_THREADS": "1",
+    "OMP_NUM_THREADS": "1"
+  },
+  "export_workers": 12,
+  "mask_writers": 4,
+  "validation_workers": 3,
+  "java_means_source": "pnw-326.json",
+  "runs": {
+    "pilot-a1": {
+      "generation_seconds": 11.120278,
+      "engine_seconds": 4.337,
+      "outside_seconds": 6.783278,
+      "engine_cpu_seconds": 22.34,
+      "engine_peak_rss_kib": 4451080,
+      "validation_seconds": 1.973,
+      "masks_seconds": 1.34,
+      "trees_seconds": 1.054,
+      "installed_chunks": 12288
+    },
+    "pilot-b1": {
+      "generation_seconds": 10.520427,
+      "engine_seconds": 3.928,
+      "outside_seconds": 6.592427,
+      "engine_cpu_seconds": 18.15,
+      "engine_peak_rss_kib": 4477916,
+      "validation_seconds": 1.886,
+      "masks_seconds": 1.33,
+      "trees_seconds": 0.958,
+      "installed_chunks": 12288
+    },
+    "pilot-b2": {
+      "generation_seconds": 10.527379,
+      "engine_seconds": 3.917,
+      "outside_seconds": 6.610379,
+      "engine_cpu_seconds": 18.13,
+      "engine_peak_rss_kib": 4478012,
+      "validation_seconds": 1.9,
+      "masks_seconds": 1.323,
+      "trees_seconds": 0.967,
+      "installed_chunks": 12288
+    },
+    "pilot-a2": {
+      "generation_seconds": 11.14063,
+      "engine_seconds": 4.338,
+      "outside_seconds": 6.80263,
+      "engine_cpu_seconds": 22.09,
+      "engine_peak_rss_kib": 4450744,
+      "validation_seconds": 1.968,
+      "masks_seconds": 1.341,
+      "trees_seconds": 1.059,
+      "installed_chunks": 12288
+    },
+    "pilot-a3": {
+      "generation_seconds": 11.059513,
+      "engine_seconds": 4.305,
+      "outside_seconds": 6.754513,
+      "engine_cpu_seconds": 22.07,
+      "engine_peak_rss_kib": 4449324,
+      "validation_seconds": 1.975,
+      "masks_seconds": 1.333,
+      "trees_seconds": 1.061,
+      "installed_chunks": 12288
+    },
+    "pilot-b3": {
+      "generation_seconds": 10.546552,
+      "engine_seconds": 3.965,
+      "outside_seconds": 6.581552,
+      "engine_cpu_seconds": 18.19,
+      "engine_peak_rss_kib": 4477876,
+      "validation_seconds": 1.889,
+      "masks_seconds": 1.317,
+      "trees_seconds": 0.97,
+      "installed_chunks": 12288
+    },
+    "pilot-b4": {
+      "generation_seconds": 10.502846,
+      "engine_seconds": 3.919,
+      "outside_seconds": 6.583846,
+      "engine_cpu_seconds": 18.21,
+      "engine_peak_rss_kib": 4477184,
+      "validation_seconds": 1.905,
+      "masks_seconds": 1.325,
+      "trees_seconds": 0.956,
+      "installed_chunks": 12288
+    },
+    "pilot-a4": {
+      "generation_seconds": 11.044923,
+      "engine_seconds": 4.286,
+      "outside_seconds": 6.758923,
+      "engine_cpu_seconds": 22.09,
+      "engine_peak_rss_kib": 4450608,
+      "validation_seconds": 1.983,
+      "masks_seconds": 1.318,
+      "trees_seconds": 1.05,
+      "installed_chunks": 12288
+    }
+  },
+  "means": {
+    "pilot-a": {
+      "generation_seconds": 11.091336,
+      "engine_seconds": 4.3165,
+      "outside_seconds": 6.774836,
+      "engine_cpu_seconds": 22.1475,
+      "engine_peak_rss_kib": 4450439,
+      "validation_seconds": 1.97475,
+      "masks_seconds": 1.333,
+      "trees_seconds": 1.056,
+      "installed_chunks": 12288
+    },
+    "pilot-b": {
+      "generation_seconds": 10.524301,
+      "engine_seconds": 3.93225,
+      "outside_seconds": 6.592051,
+      "engine_cpu_seconds": 18.17,
+      "engine_peak_rss_kib": 4477747,
+      "validation_seconds": 1.895,
+      "masks_seconds": 1.32375,
+      "trees_seconds": 0.96275,
+      "installed_chunks": 12288
+    }
+  },
+  "reduction_percent": {
+    "generation_seconds": 5.112,
+    "engine_seconds": 8.902,
+    "outside_seconds": 2.698,
+    "engine_cpu_seconds": 17.959,
+    "engine_peak_rss_kib": -0.614
+  },
+  "speedup_over_historical_java": {
+    "generation_seconds": 4.8631,
+    "engine_seconds": 11.2085
+  },
+  "comparisons": {
+    "pilot-a1 vs pilot-b1": {
+      "stage": "installed",
+      "chunks": 12288,
+      "sections": 291562,
+      "sky_arrays": 31058,
+      "block_light_arrays": 4600,
+      "leaf_litter_facings": 29279,
+      "fluid_delays": 26865,
+      "other_save_differences": {
+        "level.dat": [
+          "LastPlayed"
+        ],
+        "data/minecraft/world_gen_settings.dat": []
+      }
+    },
+    "pilot-a2 vs pilot-b2": {
+      "stage": "installed",
+      "chunks": 12288,
+      "sections": 291562,
+      "sky_arrays": 31058,
+      "block_light_arrays": 4600,
+      "leaf_litter_facings": 29197,
+      "fluid_delays": 26818,
+      "other_save_differences": {
+        "level.dat": [
+          "LastPlayed"
+        ],
+        "data/minecraft/world_gen_settings.dat": []
+      }
+    },
+    "pilot-a3 vs pilot-b3": {
+      "stage": "installed",
+      "chunks": 12288,
+      "sections": 291562,
+      "sky_arrays": 31058,
+      "block_light_arrays": 4600,
+      "leaf_litter_facings": 29314,
+      "fluid_delays": 26836,
+      "other_save_differences": {
+        "level.dat": [
+          "LastPlayed"
+        ],
+        "data/minecraft/world_gen_settings.dat": []
+      }
+    },
+    "pilot-a4 vs pilot-b4": {
+      "stage": "installed",
+      "chunks": 12288,
+      "sections": 291562,
+      "sky_arrays": 31058,
+      "block_light_arrays": 4600,
+      "leaf_litter_facings": 29248,
+      "fluid_delays": 26917,
+      "other_save_differences": {
+        "level.dat": [
+          "LastPlayed"
+        ],
+        "data/minecraft/world_gen_settings.dat": []
+      }
+    },
+    "java-A vs pilot-b1": {
+      "stage": "installed",
+      "chunks": 12288,
+      "sections": 291562,
+      "sky_arrays": 31058,
+      "block_light_arrays": 4600,
+      "leaf_litter_facings": 29094,
+      "fluid_delays": 26890,
+      "other_save_differences": {
+        "level.dat": [
+          "LastPlayed"
+        ],
+        "data/minecraft/world_gen_settings.dat": []
+      }
+    },
+    "java-B vs pilot-b2": {
+      "stage": "installed",
+      "chunks": 12288,
+      "sections": 291562,
+      "sky_arrays": 31058,
+      "block_light_arrays": 4600,
+      "leaf_litter_facings": 29197,
+      "fluid_delays": 26834,
+      "other_save_differences": {
+        "level.dat": [
+          "LastPlayed"
+        ],
+        "data/minecraft/world_gen_settings.dat": []
+      }
+    },
+    "speed0 vs speed3": {
+      "stage": "raw",
+      "chunks": 12288,
+      "sections": 291562,
+      "sky_arrays": 31058,
+      "block_light_arrays": 4600,
+      "leaf_litter_facings": 29175,
+      "fluid_delays": 26876,
+      "other_save_differences": {
+        "level.dat": [
+          "LastPlayed"
+        ]
+      }
+    },
+    "speed0 vs disk-tuned": {
+      "stage": "raw",
+      "chunks": 12288,
+      "sections": 291562,
+      "sky_arrays": 31058,
+      "block_light_arrays": 4600,
+      "leaf_litter_facings": 29221,
+      "fluid_delays": 26837,
+      "other_save_differences": {
+        "level.dat": [
+          "LastPlayed"
+        ]
+      }
+    }
+  }
+}

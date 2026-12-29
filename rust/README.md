@@ -5,7 +5,9 @@
 The native executable runs MC Earth Maps' combined WorldPainter script with
 its original JavaScript and assets. The [PNW 1:326 comparison](results/pnw-326.md)
 covers a complete Minecraft 26.2 export, including global trees, regional
-vegetation and forest-floor objects. The latest [lighting and leaf-distance
+vegetation and forest-floor objects. The latest [launcher and Rust export
+measurements](results/pnw-326-launcher.md) cover the thread settings,
+Anvil writer and lighting changes. The [lighting and leaf-distance
 benchmarks](results/pnw-326-lighting.md) compare the native engine with the
 [terrain and post-processing build](results/pnw-326-terrain.md). The earlier
 [region storage measurements](results/pnw-326-optimized.md) cover the first
