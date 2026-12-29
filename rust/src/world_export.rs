@@ -198,6 +198,7 @@ impl World2 {
         let mut second_pass = crate::trees::TreesExporter::load(s, h, d)?;
         second_pass.extend(crate::caves::Carver::load(s, h, d)?);
         second_pass.extend(crate::surface_layers::load(self, h, d)?);
+        second_pass.extend(crate::plants::PlantLayer::load(self, d)?);
         if let Some(river) = crate::river::River::load(d, &mut palette)? {
             second_pass.push(Box::new(river));
         }
@@ -272,6 +273,7 @@ impl World2 {
                             | "Bo2Layer"
                             | "CombinedLayer"
                             | "GroundCoverLayer"
+                            | "PlantLayer"
                             | "PineForest"
                             | "DeciduousForest"
                             | "SwampLand"

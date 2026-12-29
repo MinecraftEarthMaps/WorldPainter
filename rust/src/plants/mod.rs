@@ -1,0 +1,273 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! PlantLayer, its weighted provider and PlantLayerExporter.
+mod catalog;
+mod foundation;
+use crate::{
+    anvil::Result,
+    chunk_factory::TerrainPalette,
+    dimension::Dimension,
+    export::{Region, SecondPassLayerExporter, Stage},
+    materials::NamedPalette,
+    object_stream::Handle,
+    objects::{
+        render::{Placement, Renderer},
+        transform::{Mirror, Transform},
+        Block, Object, Point,
+    },
+    random::Random,
+    tile::Layer,
+    world_io::World2,
+};
+use foundation::{foundation, Category};
+
+struct Choice {
+    name: &'static str,
+    end: i32,
+    from: i32,
+    to: i32,
+}
+pub(crate) struct PlantLayer {
+    layer: Layer,
+    index: Option<i32>,
+    priority: i32,
+    choices: Vec<Choice>,
+    total: i32,
+    check: bool,
+    farmland: bool,
+    variants: Random,
+}
+impl PlantLayer {
+    pub fn load(w: &World2, d: &Dimension) -> Result<Vec<Box<dyn SecondPassLayerExporter>>> {
+        let s = &w.stream;
+        let mut layers = w
+            .layers
+            .values()
+            .copied()
+            .filter(|&(l, h)| {
+                s.class_name(h) == Some("org.pepsoft.worldpainter.layers.plants.PlantLayer")
+                    && s.exports_custom_layer(h)
+                    && d.tiles().any(|t| t.layers().any(|v| v == l))
+            })
+            .collect::<Vec<_>>();
+        layers.sort_by_key(|&(_, k)| {
+            let palette = s.string_field(k, "palette");
+            (palette.is_none(), palette, s.string_field(k, "name"))
+        });
+        let mut out: Vec<Box<dyn SecondPassLayerExporter>> = Vec::new();
+        for (l, h) in layers {
+            if let Some(layer) = Self::read(w, l, h)? {
+                out.push(Box::new(layer));
+            }
+        }
+        Ok(out)
+    }
+    fn read(w: &World2, layer: Layer, h: Handle) -> Result<Option<Self>> {
+        let s = &w.stream;
+        let version = s.int(
+            h,
+            "org.pepsoft.worldpainter.layers.plants.PlantLayer#version",
+            0,
+        );
+        let mut choices = Vec::new();
+        let mut total = 0i32;
+        for (i, setting) in s.elements(s.reference(h, "settings")).enumerate() {
+            let weight = s.int(setting, "occurrence", 0);
+            if weight <= 0 {
+                continue;
+            }
+            let &name = catalog::PLANTS
+                .get(i)
+                .ok_or_else(|| format!("unknown PlantLayer plant index {i}"))?;
+            total = total
+                .checked_add(weight)
+                .ok_or("plant occurrence overflow")?;
+            let growth = |field, legacy| {
+                if version >= 1 {
+                    return s.int(setting, field, 1);
+                }
+                let data = s.int(setting, legacy, 0);
+                match name {
+                    "carrots" | "potatoes" => {
+                        if data == 3 {
+                            8
+                        } else {
+                            data * 2 + 1
+                        }
+                    }
+                    "nether_wart" if data > 0 => data + 2,
+                    _ => data + 1,
+                }
+            };
+            let from = growth("growthFrom", "dataValueFrom");
+            let to = growth("growthTo", "dataValueTo");
+            if from < 1 || to < from || to - from > 127 {
+                return Err(format!("invalid {name} growth range {from}..{to}").into());
+            }
+            choices.push(Choice {
+                name,
+                end: total,
+                from,
+                to,
+            });
+        }
+        if total == 0 {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            layer,
+            index: s.number(s.reference(h, "index"), "value").map(|v| v as i32),
+            priority: s.int(h, "priority", 35),
+            choices,
+            total,
+            check: version < 2 || s.int(h, "onlyOnValidBlocks", 1) != 0,
+            farmland: s.int(h, "generateTilledDirt", 1) != 0,
+            variants: Random::unseeded(),
+        }))
+    }
+    fn pick(&self, rng: &mut Random) -> (&'static str, i32) {
+        let n = rng.bounded(self.total);
+        let c = &self.choices[self.choices.partition_point(|c| c.end <= n)];
+        (
+            c.name,
+            if c.from == c.to {
+                c.from
+            } else {
+                c.from + rng.bounded(c.to - c.from + 1)
+            },
+        )
+    }
+    fn place(
+        &mut self,
+        w: &mut Renderer,
+        [x, y, h]: Point,
+        water: i32,
+        rng: &mut Random,
+    ) -> Result<()> {
+        let (name, mut growth) = self.pick(rng);
+        let Some(kind) = foundation(name, w, [x, y, h], self.check) else {
+            return Ok(());
+        };
+        let max = w.d.build_limits().1;
+        let mut z = h + 1;
+        let ids = w.p.materials();
+        if kind == Category::Floating {
+            loop {
+                z += 1;
+                if z >= max {
+                    return Ok(());
+                }
+                let props = w.p.properties(w.id([x, y, z]));
+                if !props.contains_water {
+                    if props.lava || !props.very_insubstantial {
+                        return Ok(());
+                    }
+                    break;
+                }
+            }
+        } else {
+            for a in z..max {
+                let props = w.p.properties(w.id([x, y, a]));
+                if !props.vegetation {
+                    break;
+                }
+                w.region.set_block(
+                    x,
+                    y,
+                    a,
+                    if props.contains_water {
+                        ids.water
+                    } else {
+                        ids.air
+                    },
+                );
+            }
+            if kind == Category::Aquatic && !catalog::waterloggable(name) {
+                let available = water - h;
+                if available <= 0 {
+                    return Ok(());
+                }
+                if catalog::height(name, growth) > available {
+                    growth = available;
+                    if catalog::height(name, growth) > available {
+                        return Ok(());
+                    }
+                }
+            }
+            if kind == Category::Crops && w.p.name(w.id([x, y, h])) != "farmland" {
+                if !self.farmland {
+                    return Ok(());
+                }
+                w.region
+                    .set_block(x, y, h, w.p.intern("farmland[moisture=4]")?);
+            }
+        }
+        if catalog::height(name, growth) > max - z {
+            return Ok(());
+        }
+        let object = catalog::realise(name, growth, w.p, &mut self.variants)?;
+        w.render(
+            &object,
+            Placement {
+                anchor: [x, y, z],
+                floating: kind == Category::Floating,
+                transform: Transform {
+                    mirror: Mirror::None,
+                    turns: 0,
+                },
+            },
+            rng,
+        )
+    }
+}
+impl SecondPassLayerExporter for PlantLayer {
+    fn priority(&self) -> i32 {
+        self.priority
+    }
+    fn export_index(&self) -> Option<i32> {
+        self.index
+    }
+    fn supports(&self, stage: Stage) -> bool {
+        stage == Stage::AddFeatures
+    }
+    fn render(
+        &mut self,
+        _: Stage,
+        d: &Dimension,
+        r: &mut Region,
+        p: &mut NamedPalette,
+    ) -> Result<()> {
+        let (x0, y0) = (r.coords.0 * 4, r.coords.1 * 4);
+        let mut cache = Default::default();
+        let mut w = Renderer {
+            d,
+            region: r,
+            p,
+            cache: &mut cache,
+            wet_leaves: false,
+        };
+        let (min, max) = d.build_limits();
+        for t in d.tiles_in([x0, y0], [x0 + 3, y0 + 3]) {
+            if !t.layers().any(|l| l == self.layer) {
+                continue;
+            }
+            let mut rng = Random::new(((t.x as i64) << 32) ^ t.y as i64 ^ d.seed());
+            for u in 0..128 {
+                for v in 0..128 {
+                    if !t.bit(self.layer, u, v) {
+                        continue;
+                    }
+                    let h = t.int_height(u, v);
+                    if h >= min && h < max - 1 {
+                        self.place(
+                            &mut w,
+                            [t.x * 128 + u as i32, t.y * 128 + v as i32, h],
+                            t.water_level(u, v),
+                            &mut rng,
+                        )?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}

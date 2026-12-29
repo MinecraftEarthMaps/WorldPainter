@@ -61,6 +61,7 @@ pub mod mixed_material;
 pub mod object_stream;
 pub mod objects;
 pub mod perlin;
+mod plants;
 pub mod post_process;
 pub mod resources;
 mod river;
