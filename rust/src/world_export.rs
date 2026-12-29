@@ -181,6 +181,11 @@ impl World2 {
                 s.string_field(h, "subsurfaceLayerAnchor") == Some("TERRAIN");
             let mut palette = NamedPalette::new(d.seed());
             palette.load_custom(self)?;
+            if let Some(resources) =
+                crate::resources::ResourcesExporter::load(d, s, h, &mut palette)?
+            {
+                factory.add_exporter(Box::new(resources));
+            }
             factory.roof = match s.string_field(h, "roofType") {
                 Some("BEDROCK") => Some(palette.intern("bedrock")?),
                 Some("BARIER") => Some(palette.intern("barrier")?),
@@ -195,7 +200,13 @@ impl World2 {
                 if !matches!(
                     s.class_name(*key).and_then(|n| n.rsplit('.').next()),
                     Some(
-                        "Biome" | "FloodWithLava" | "NotPresent" | "ReadOnly" | "Populate" | "Void"
+                        "Resources"
+                            | "Biome"
+                            | "FloodWithLava"
+                            | "NotPresent"
+                            | "ReadOnly"
+                            | "Populate"
+                            | "Void"
                     )
                 ) {
                     pending.insert(format!("layer {id} has no dedicated exporter"));

@@ -1,0 +1,270 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! WPCore ResourcesExporter. Preserve the project's resource iteration order
+//! because the first matching deposit wins at overlapping coordinates.
+use crate::{
+    anvil::Result,
+    chunk_factory::{Chunk, FirstPassLayerExporter, MaterialId},
+    dimension::{Dimension, Realm},
+    materials::{legacy_state, NamedPalette},
+    object_stream::{Handle, Stream},
+    perlin::{level_for_promillage, PerlinNoise},
+    random::Random,
+    tile::{Layer, Tile, RESOURCES, VOID},
+};
+struct Settings {
+    state: String,
+    min: i32,
+    max: i32,
+    chance: i32,
+    offset: i64,
+}
+struct Deposit {
+    normal: MaterialId,
+    deep: MaterialId,
+    min: i32,
+    max: i32,
+    scale: f32,
+    noise: PerlinNoise,
+    threshold: [f32; 16],
+}
+pub struct ResourcesExporter {
+    minimum: u8,
+    deposits: Vec<Deposit>,
+    deepslate: [MaterialId; 4],
+}
+fn defaults(d: &Dimension) -> Result<Vec<Settings>> {
+    let (min, limit) = d.build_limits();
+    let max = limit - 1;
+    let rows = match d.realm {
+        Realm::Normal => vec![
+            ("dirt", 0, max, 57),
+            ("gravel", min, max, 28),
+            ("gold_ore", min, 31, 1),
+            ("iron_ore", min, max, 6),
+            ("coal_ore", 0, max, 10),
+            ("lapis_ore", min, 31, 1),
+            ("diamond_ore", min, 15, 1),
+            ("redstone_ore[lit=false]", min, 15, 8),
+            ("water[level=0]", min, max, 1),
+            ("lava[level=0]", min, 15, 2),
+            ("emerald_ore", 64, max, 1),
+            ("copper_ore", 0, 88, 6),
+        ],
+        Realm::Nether => vec![
+            ("nether_quartz_ore", min, max, 7),
+            ("gold_ore", min, max, 3),
+            ("ancient_debris", min, max, 1),
+        ],
+        Realm::End => vec![],
+    };
+    let mut random = Random::new(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos() as i64,
+    );
+    Ok(rows
+        .into_iter()
+        .map(|(state, min, max, chance)| {
+            let high = (random.next(32) as i64) << 32;
+            let offset = high.wrapping_add(random.next(32) as i32 as i64);
+            Settings {
+                state: state.into(),
+                min,
+                max,
+                chance,
+                offset,
+            }
+        })
+        .collect())
+}
+fn saved(s: &Stream, h: Handle) -> Result<Vec<Settings>> {
+    let mut rows = Vec::new();
+    if s.int(h, "version", 0) < 1 && s.reference(h, "settings") == Handle::default() {
+        let numbers = |name: &str| -> Result<Vec<(i64, i64)>> {
+            s.entries(s.reference(h, name))?
+                .into_iter()
+                .map(|(k, v)| {
+                    Ok((
+                        s.number(k, "value").ok_or("invalid resource ID")?,
+                        s.number(v, "value").ok_or("invalid resource setting")?,
+                    ))
+                })
+                .collect()
+        };
+        let mins = numbers("minLevels")?;
+        let chances = numbers("chances")?;
+        let offsets = numbers("seedOffsets")?;
+        for (block, max) in numbers("maxLevels")? {
+            let get = |table: &[(i64, i64)]| {
+                table
+                    .iter()
+                    .find(|(k, _)| *k == block)
+                    .map_or(0, |entry| entry.1)
+            };
+            let state = match block {
+                8 | 9 => "water[level=0]".into(),
+                10 | 11 => "lava[level=0]".into(),
+                _ => legacy_state(block, 0),
+            };
+            rows.push(Settings {
+                state,
+                min: get(&mins) as i32,
+                max: max as i32,
+                chance: get(&chances) as i32,
+                offset: get(&offsets),
+            });
+        }
+    } else {
+        for (key, value) in s.entries(s.reference(h, "settings"))? {
+            let chance = s.int(value, "chance", 0);
+            if chance <= 0 {
+                continue;
+            }
+            let mut state = s.material_state(key)?;
+            if s.int(h, "version", 0) < 3 {
+                match state
+                    .split('[')
+                    .next()
+                    .unwrap()
+                    .trim_start_matches("minecraft:")
+                {
+                    "water" => state = "water[level=0]".into(),
+                    "lava" => state = "lava[level=0]".into(),
+                    _ => (),
+                }
+            }
+            rows.push(Settings {
+                state,
+                min: s.int(value, "minLevel", 0),
+                max: s.int(value, "maxLevel", 0),
+                chance,
+                offset: s.number(value, "seedOffset").unwrap_or(0),
+            });
+        }
+    }
+    Ok(rows)
+}
+impl ResourcesExporter {
+    pub fn load(
+        d: &Dimension,
+        s: &Stream,
+        source: Handle,
+        palette: &mut NamedPalette,
+    ) -> Result<Option<Self>> {
+        let settings = s
+            .entries(s.reference(source, "layerSettings"))?
+            .into_iter()
+            .find(|(k, _)| s.class_name(*k) == Some("org.pepsoft.worldpainter.layers.Resources"))
+            .map(|(_, v)| v)
+            .unwrap_or_default();
+        let (minimum, rows) = if settings == Handle::default() {
+            if !d.tiles().any(|t| t.layers().any(|l| l == RESOURCES)) {
+                return Ok(None);
+            }
+            (8, defaults(d)?)
+        } else {
+            (
+                s.int(settings, "minimumLevel", 8).clamp(0, 15) as u8,
+                saved(s, settings)?,
+            )
+        };
+        let mut deposits = Vec::new();
+        for row in rows.into_iter().filter(|r| r.chance > 0) {
+            let state = row.state.trim_start_matches("minecraft:");
+            let name = state.split('[').next().unwrap();
+            let normal = if d.realm == Realm::Nether && name == "gold_ore" {
+                palette.intern("nether_gold_ore")?
+            } else {
+                palette.intern(state)?
+            };
+            let deep = match name {
+                "coal_ore" | "copper_ore" | "lapis_ore" | "iron_ore" | "gold_ore"
+                | "redstone_ore" | "diamond_ore" | "emerald_ore" => {
+                    palette.intern(&format!("deepslate_{state}"))?
+                }
+                _ => normal,
+            };
+            deposits.push(Deposit {
+                normal,
+                deep,
+                min: row.min,
+                max: row.max,
+                scale: if matches!(name, "dirt" | "gravel") {
+                    16.411
+                } else {
+                    4.099
+                },
+                noise: PerlinNoise::new(d.seed().wrapping_add(row.offset)),
+                threshold: std::array::from_fn(|j| {
+                    level_for_promillage(row.chance as f32 * j as f32 / 8.)
+                }),
+            });
+        }
+        let deepslate = [
+            palette.intern("deepslate")?,
+            palette.intern("deepslate[axis=x]")?,
+            palette.intern("deepslate[axis=y]")?,
+            palette.intern("deepslate[axis=z]")?,
+        ];
+        Ok(Some(Self {
+            minimum,
+            deposits,
+            deepslate,
+        }))
+    }
+}
+impl FirstPassLayerExporter for ResourcesExporter {
+    fn layer(&self) -> Layer {
+        RESOURCES
+    }
+    fn priority(&self) -> i32 {
+        10
+    }
+    fn apply_everywhere(&self) -> bool {
+        self.minimum > 0
+    }
+    fn render(&mut self, d: &Dimension, tile: &Tile, chunk: &mut Chunk) -> Result<()> {
+        let min = chunk.min + i32::from(!d.bottomless);
+        if self.deposits.is_empty() {
+            return Ok(());
+        }
+        for x in 0..16 {
+            for z in 0..16 {
+                let (wx, wy) = (chunk.x * 16 + x, chunk.z * 16 + z);
+                let (u, v) = ((wx & 127) as usize, (wy & 127) as usize);
+                if tile.bit(VOID, u, v) {
+                    continue;
+                }
+                let intensity = tile.value(RESOURCES, u, v).max(self.minimum) as usize;
+                if intensity == 0 {
+                    continue;
+                }
+                let top = d
+                    .top_layer
+                    .subsurface(wx, wy, tile.int_height(u, v), |a, b| d.int_height_at(a, b))
+                    .min(chunk.max - 1);
+                let column = &mut chunk.columns[(x + 16 * z) as usize];
+                for y in (min..=top).rev() {
+                    for deposit in &self.deposits {
+                        if y < deposit.min || y > deposit.max {
+                            continue;
+                        }
+                        let scale = deposit.scale;
+                        if deposit.noise.scaled(wx, wy, y, scale, scale)
+                            >= deposit.threshold[intensity]
+                        {
+                            let block = &mut column[(y - chunk.min) as usize];
+                            *block = if self.deepslate.contains(block) {
+                                deposit.deep
+                            } else {
+                                deposit.normal
+                            };
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}

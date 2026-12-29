@@ -50,6 +50,7 @@ pub mod mc118;
 pub mod mixed_material;
 pub mod object_stream;
 pub mod perlin;
+pub mod resources;
 pub mod terrain;
 pub mod tile;
 pub mod world_export;
