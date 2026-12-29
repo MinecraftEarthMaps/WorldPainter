@@ -33,6 +33,8 @@ pub struct Materials {
 /// A terrain palette owns the platform-specific states and procedural materials.
 pub trait TerrainPalette {
     fn materials(&self) -> Materials;
+    fn properties(&self, id: MaterialId) -> crate::block_properties::Properties;
+    fn with_property(&mut self, id: MaterialId, key: &str, value: &str) -> Result<MaterialId>;
     fn material(&mut self, point: Sample) -> Result<MaterialId>;
     fn solid(&self, id: MaterialId) -> bool;
     fn supports_cane(&self, id: MaterialId) -> bool;
@@ -102,8 +104,17 @@ impl Chunk {
 pub trait FirstPassLayerExporter {
     fn layer(&self) -> Layer;
     fn priority(&self) -> i32;
+    fn export_index(&self) -> Option<i32> {
+        None
+    }
     fn apply_everywhere(&self) -> bool;
-    fn render(&mut self, d: &Dimension, tile: &Tile, chunk: &mut Chunk) -> Result<()>;
+    fn render(
+        &mut self,
+        d: &Dimension,
+        tile: &Tile,
+        chunk: &mut Chunk,
+        palette: &mut dyn TerrainPalette,
+    ) -> Result<()>;
 }
 
 pub struct WorldPainterChunkFactory<'a> {
@@ -137,7 +148,12 @@ impl<'a> WorldPainterChunkFactory<'a> {
     }
     pub fn add_exporter(&mut self, exporter: Box<dyn FirstPassLayerExporter + 'a>) {
         self.exporters.push(exporter);
-        self.exporters.sort_by_key(|e| (e.priority(), e.layer().id));
+        self.exporters.sort_by_key(|e| {
+            (
+                e.export_index().is_none(),
+                e.export_index().unwrap_or(e.priority()),
+            )
+        });
     }
     fn copy_biomes(&self, c: &mut Chunk) {
         let d = self.dimension;
@@ -312,7 +328,7 @@ impl<'a> WorldPainterChunkFactory<'a> {
         }
         for exporter in &mut self.exporters {
             if exporter.apply_everywhere() || tile.layers().any(|layer| layer == exporter.layer()) {
-                exporter.render(d, tile, &mut chunk)?;
+                exporter.render(d, tile, &mut chunk, palette)?;
             }
         }
         Ok(Some(chunk))

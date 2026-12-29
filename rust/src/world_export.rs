@@ -173,6 +173,9 @@ impl World2 {
         if let Some(resources) = crate::resources::ResourcesExporter::load(d, s, h, &mut palette)? {
             factory.add_exporter(Box::new(resources));
         }
+        for cover in crate::ground_cover::GroundCover::load(self, d, &mut palette)? {
+            factory.add_exporter(Box::new(cover));
+        }
         factory.roof = match s.string_field(h, "roofType") {
             Some("BEDROCK") => Some(palette.intern("bedrock")?),
             Some("BARIER") => Some(palette.intern("barrier")?),
@@ -248,6 +251,7 @@ impl World2 {
                             | "Frost"
                             | "Bo2Layer"
                             | "CombinedLayer"
+                            | "GroundCoverLayer"
                             | "PineForest"
                             | "DeciduousForest"
                             | "SwampLand"

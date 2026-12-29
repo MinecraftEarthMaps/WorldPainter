@@ -49,6 +49,7 @@ pub mod combined;
 pub mod dimension;
 pub mod export;
 pub mod frost;
+pub mod ground_cover;
 pub mod jnbt;
 pub mod lighting;
 pub mod materials;

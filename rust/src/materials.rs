@@ -220,6 +220,12 @@ impl NamedPalette {
 }
 
 impl TerrainPalette for NamedPalette {
+    fn properties(&self, id: MaterialId) -> Properties {
+        NamedPalette::properties(self, id)
+    }
+    fn with_property(&mut self, id: MaterialId, key: &str, value: &str) -> Result<MaterialId> {
+        NamedPalette::with_property(self, id, key, value)
+    }
     fn materials(&self) -> Materials {
         self.basic
     }

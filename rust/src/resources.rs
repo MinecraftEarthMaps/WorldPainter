@@ -223,7 +223,13 @@ impl FirstPassLayerExporter for ResourcesExporter {
     fn apply_everywhere(&self) -> bool {
         self.minimum > 0
     }
-    fn render(&mut self, d: &Dimension, tile: &Tile, chunk: &mut Chunk) -> Result<()> {
+    fn render(
+        &mut self,
+        d: &Dimension,
+        tile: &Tile,
+        chunk: &mut Chunk,
+        _: &mut dyn crate::chunk_factory::TerrainPalette,
+    ) -> Result<()> {
         let min = chunk.min + i32::from(!d.bottomless);
         if self.deposits.is_empty() {
             return Ok(());

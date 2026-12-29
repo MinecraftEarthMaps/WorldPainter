@@ -1,0 +1,253 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! WPCore GroundCoverLayerExporter and GroundCoverLayer.readObject defaults.
+use crate::{
+    anvil::Result,
+    chunk_factory::{Chunk, FirstPassLayerExporter, MaterialId, TerrainPalette},
+    dimension::Dimension,
+    materials::NamedPalette,
+    mixed_material::{MixedMaterial, NoiseHeightMap},
+    object_stream::Handle,
+    tile::{Layer, Tile},
+    world_io::World2,
+};
+use std::{cmp::Reverse, f64::consts::PI};
+
+#[derive(PartialEq)]
+enum Edge {
+    Sheer,
+    Linear,
+    Smooth,
+    Rounded,
+}
+enum Anchor {
+    Bedrock,
+    Terrain,
+    Top,
+}
+pub struct GroundCover {
+    layer: Layer,
+    index: Option<i32>,
+    priority: i32,
+    thickness: i32,
+    width: i32,
+    edge: Edge,
+    anchor: Anchor,
+    noise: Option<NoiseHeightMap>,
+    material: MixedMaterial,
+    smooth: bool,
+    full_snow: MaterialId,
+    snow_block: MaterialId,
+}
+impl GroundCover {
+    pub fn load(w: &World2, d: &Dimension, p: &mut NamedPalette) -> Result<Vec<Self>> {
+        let s = &w.stream;
+        let mut layers: Vec<_> = w
+            .layers
+            .values()
+            .copied()
+            .filter(|&(l, h)| {
+                s.class_name(h)
+                    == Some("org.pepsoft.worldpainter.layers.groundcover.GroundCoverLayer")
+                    && s.exports_custom_layer(h)
+                    && d.tiles().any(|t| t.layers().any(|v| v == l))
+            })
+            .collect();
+        // Layer.compareTo breaks priority ties by absolute thickness, then palette and name.
+        layers.sort_by_key(|&(_, h)| {
+            let palette = s.string_field(h, "palette");
+            (
+                Reverse(s.int(h, "thickness", 1).unsigned_abs().max(1)),
+                palette.is_none(),
+                palette,
+                s.string_field(h, "name"),
+            )
+        });
+        let mut out = Vec::new();
+        for (layer, h) in layers {
+            let thickness = match s.int(h, "thickness", 1) {
+                0 => 1,
+                i32::MIN => return Err("invalid cover thickness".into()),
+                v => v,
+            };
+            let mixed = s.reference(h, "mixedMaterial");
+            let material = if mixed == Handle::default() {
+                MixedMaterial::simple(p.intern(&s.material_state(s.reference(h, "material"))?)?)
+            } else {
+                MixedMaterial::load(s, mixed, d.seed(), p)?
+            };
+            let shape = s.string_field(h, "edgeShape");
+            let width = if shape.is_none() {
+                1
+            } else {
+                s.int(h, "edgeWidth", 1)
+            };
+            let edge = match shape {
+                Some("LINEAR") => Edge::Linear,
+                Some("SMOOTH") => Edge::Smooth,
+                Some("ROUNDED") => Edge::Rounded,
+                None if thickness != 1 => Edge::Rounded,
+                _ => Edge::Sheer,
+            };
+            let anchor = match s.string_field(h, "layerAnchor") {
+                Some("TERRAIN") => Anchor::Terrain,
+                Some("TOP_OF_LAYER") => Anchor::Top,
+                _ => Anchor::Bedrock,
+            };
+            let n = s.reference(h, "noiseSettings");
+            let noise = if n == Handle::default() {
+                None
+            } else {
+                Some(NoiseHeightMap::load(
+                    s,
+                    n,
+                    d.seed().wrapping_add(135101785),
+                )?)
+            };
+            let full_snow = p.intern("snow[layers=8]")?;
+            out.push(Self {
+                layer,
+                index: s.number(s.reference(h, "index"), "value").map(|i| i as i32),
+                priority: s.int(h, "priority", 30),
+                thickness,
+                width,
+                edge,
+                anchor,
+                noise,
+                smooth: s.int(h, "smooth", 0) != 0 || material.single() == Some(full_snow),
+                material,
+                full_snow,
+                snow_block: p.intern("snow_block")?,
+            });
+        }
+        Ok(out)
+    }
+    fn thickness_at(&self, d: &Dimension, x: i32, y: i32) -> (i32, f32) {
+        let n = self.thickness.abs();
+        let mut whole = n;
+        let mut smooth = n as f32;
+        if n > 1 && self.edge != Edge::Sheer && self.width > 0 {
+            let width = self.width as f32;
+            let dist = d.distance_to_edge(self.layer, x, y, width + 1.);
+            let rounded = || (1. - (1. - (dist as f64 - 0.5) / width as f64).powi(2)).sqrt();
+            if dist < width + 1. {
+                let f = ((dist - 1.) / (width - 1.)) as f64;
+                let span = (n - 2) as f64;
+                whole = match self.edge {
+                    Edge::Linear => (1.5 + f * span) as i32,
+                    Edge::Smooth => (1.5 + span / 2. - (f * PI).cos() * span / 2.) as i32,
+                    Edge::Rounded => (1.5 + rounded() * span) as i32,
+                    Edge::Sheer => n,
+                };
+            }
+            if self.smooth && dist < width {
+                let f = (dist / (width + 1.)) as f64;
+                smooth = (match self.edge {
+                    Edge::Linear => f,
+                    Edge::Smooth => (1. - (f * PI).cos()) / 2.,
+                    Edge::Rounded => rounded(),
+                    Edge::Sheer => 1.,
+                } * n as f64) as f32;
+            }
+        }
+        if let Some(noise) = &self.noise {
+            let delta = noise.variation_2d(x, y);
+            whole = (whole as f64 + delta) as i32;
+            smooth = (smooth as f64 + delta) as f32;
+        }
+        (whole, smooth)
+    }
+    fn offset(&self, height: i32, whole: i32) -> i32 {
+        let Some(pattern) = self.material.pattern_height() else {
+            return 0;
+        };
+        match (&self.anchor, self.thickness > 0) {
+            (Anchor::Bedrock, _) => 0,
+            (Anchor::Terrain, true) => -height - 1,
+            (Anchor::Terrain, false) => whole - height - 1,
+            (Anchor::Top, true) => pattern - height - whole - 1,
+            (Anchor::Top, false) => pattern - height - 1,
+        }
+    }
+}
+impl FirstPassLayerExporter for GroundCover {
+    fn layer(&self) -> Layer {
+        self.layer
+    }
+    fn priority(&self) -> i32 {
+        self.priority
+    }
+    fn export_index(&self) -> Option<i32> {
+        self.index
+    }
+    fn apply_everywhere(&self) -> bool {
+        false
+    }
+    fn render(
+        &mut self,
+        d: &Dimension,
+        tile: &Tile,
+        c: &mut Chunk,
+        p: &mut dyn TerrainPalette,
+    ) -> Result<()> {
+        let min = c.min + i32::from(!d.bottomless);
+        for dx in 0..16 {
+            for dy in 0..16 {
+                let (x, y) = (c.x * 16 + dx, c.z * 16 + dy);
+                let (u, v) = ((x & 127) as usize, (y & 127) as usize);
+                if !tile.bit(self.layer, u, v) {
+                    continue;
+                }
+                let h = tile.int_height(u, v);
+                if !(c.min..c.max).contains(&h) {
+                    continue;
+                }
+                let col = &mut c.columns[(dx + dy * 16) as usize];
+                let base = p.properties(col[(h - c.min) as usize]);
+                if base.empty || base.insubstantial {
+                    continue;
+                }
+                let (whole, smooth) = self.thickness_at(d, x, y);
+                let offset = self.offset(h, whole);
+                if self.thickness < 0 {
+                    for dy in 0..whole.min(h - min + 1) {
+                        let z = h - dy;
+                        let old = &mut col[(z - c.min) as usize];
+                        if !p.properties(*old).empty {
+                            *old = self.material.sample(x, y, (z + offset) as f32);
+                        }
+                    }
+                } else {
+                    let mut eighths = if self.smooth {
+                        (((tile.height(u, v) + smooth - h as f32) * 8.).round() as i32).max(1)
+                    } else {
+                        whole.saturating_mul(8)
+                    };
+                    for z in h + 1..c.max {
+                        if eighths <= 0 {
+                            break;
+                        }
+                        let old = &mut col[(z - c.min) as usize];
+                        let existing = p.properties(*old);
+                        let id = self.material.sample(x, y, (z + offset) as f32);
+                        let info = p.properties(id);
+                        if !info.empty
+                            && (!info.very_insubstantial
+                                || existing.empty
+                                || existing.insubstantial)
+                        {
+                            *old = if self.smooth && eighths < 8 {
+                                p.with_property(id, "layers", &eighths.to_string())?
+                            } else if self.smooth && id == self.full_snow {
+                                self.snow_block
+                            } else {
+                                id
+                            };
+                        }
+                        eighths -= 8;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}

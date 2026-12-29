@@ -49,6 +49,15 @@ impl NoiseHeightMap {
             range: s.int(h, "range", 0) as f64,
         })
     }
+    pub fn variation_2d(&self, x: i32, y: i32) -> f64 {
+        let mut sum = 0.;
+        for i in 0..self.octaves {
+            let scale =
+                |v: i32| (v as f64 / 65.537_f32 as f64 / self.scale * (1 << i) as f64) as f32;
+            sum += self.noise.at_2d(scale(x), scale(y)) as f64;
+        }
+        (sum / self.octaves as f64 + 0.5) * 2. * self.range - self.range
+    }
     pub fn variation(&self, x: i32, y: i32, z: f32) -> f64 {
         let mut sum = 0.;
         for i in 0..self.octaves {
@@ -94,6 +103,15 @@ enum Mode {
 }
 pub struct MixedMaterial(Mode);
 impl MixedMaterial {
+    pub fn simple(id: MaterialId) -> Self {
+        Self(Mode::Simple(id))
+    }
+    pub fn single(&self) -> Option<MaterialId> {
+        match self.0 {
+            Mode::Simple(id) => Some(id),
+            _ => None,
+        }
+    }
     pub fn load(s: &Stream, h: Handle, seed: i64, palette: &mut NamedPalette) -> Result<Self> {
         let mut rows = Vec::new();
         let mut total = 0i32;
