@@ -47,6 +47,7 @@ pub mod dimension;
 pub mod export;
 pub mod materials;
 pub mod mc118;
+pub mod object_stream;
 pub mod perlin;
 pub mod terrain;
 pub mod tile;

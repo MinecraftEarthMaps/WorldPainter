@@ -1,0 +1,328 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Data-only Java Object Serialization reader for WorldIO. Handles are arena
+//! indices, so cyclic World2/Dimension references never require recursive copies.
+use crate::anvil::Result;
+use std::{collections::BTreeMap, io::Read, sync::Arc};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Handle(usize);
+#[derive(Clone, Debug)]
+pub enum Field {
+    Number(i64),
+    Float(f64),
+    Ref(Handle),
+}
+#[derive(Debug)]
+pub struct Descriptor {
+    pub name: String,
+    pub version: i64,
+    flags: u8,
+    fields: Vec<(u8, Arc<str>)>,
+    parent: Handle,
+}
+#[derive(Debug)]
+pub enum Node {
+    Null,
+    Descriptor(Descriptor),
+    Class(Handle),
+    Text(String),
+    Enum(Handle, Handle),
+    PrimitiveArray(u8, Vec<u8>),
+    Objects(Vec<Handle>),
+    Block(Vec<u8>),
+    Object {
+        class: Handle,
+        fields: BTreeMap<Arc<str>, Field>,
+        annotations: Vec<Handle>,
+    },
+}
+pub struct Stream {
+    nodes: Vec<Node>,
+    pub roots: Vec<Handle>,
+}
+impl Stream {
+    pub fn read(mut input: impl Read) -> Result<Self> {
+        let mut header = [0; 4];
+        input.read_exact(&mut header)?;
+        if header != [0xac, 0xed, 0, 5] {
+            return Err("invalid Java serialization header".into());
+        }
+        let mut parser = Parser {
+            input,
+            nodes: vec![Node::Null],
+            handles: Vec::new(),
+            depth: 0,
+        };
+        let mut roots = Vec::new();
+        let mut token = [0];
+        while parser.input.read(&mut token)? != 0 {
+            if token[0] == 0x79 {
+                parser.handles.clear();
+                continue;
+            }
+            roots.push(parser.content(token[0])?);
+        }
+        Ok(Self {
+            nodes: parser.nodes,
+            roots,
+        })
+    }
+    pub fn node(&self, h: Handle) -> &Node {
+        &self.nodes[h.0]
+    }
+    pub fn class_name(&self, h: Handle) -> Option<&str> {
+        let class = match self.node(h) {
+            Node::Object { class, .. } | Node::Enum(class, _) | Node::Class(class) => *class,
+            _ => return None,
+        };
+        match self.node(class) {
+            Node::Descriptor(d) => Some(&d.name),
+            _ => None,
+        }
+    }
+    pub fn text(&self, h: Handle) -> Option<&str> {
+        let h = match self.node(h) {
+            Node::Enum(_, v) => *v,
+            _ => h,
+        };
+        match self.node(h) {
+            Node::Text(s) => Some(s),
+            _ => None,
+        }
+    }
+    pub fn field(&self, h: Handle, name: &str) -> Option<&Field> {
+        match self.node(h) {
+            Node::Object { fields, .. } => fields.get(name),
+            _ => None,
+        }
+    }
+    pub fn reference(&self, h: Handle, name: &str) -> Handle {
+        match self.field(h, name) {
+            Some(Field::Ref(v)) => *v,
+            _ => Handle::default(),
+        }
+    }
+    pub fn number(&self, h: Handle, name: &str) -> Option<i64> {
+        match self.field(h, name) {
+            Some(Field::Number(v)) => Some(*v),
+            _ => None,
+        }
+    }
+    pub fn elements(&self, h: Handle) -> impl Iterator<Item = Handle> + '_ {
+        let values: &[Handle] = match self.node(h) {
+            Node::Object { annotations, .. } => annotations,
+            Node::Objects(items) => items,
+            _ => &[],
+        };
+        values
+            .iter()
+            .copied()
+            .filter(|&v| !matches!(self.node(v), Node::Block(_)))
+    }
+}
+
+struct Parser<R> {
+    input: R,
+    nodes: Vec<Node>,
+    handles: Vec<Handle>,
+    depth: usize,
+}
+fn width(code: u8) -> Result<usize> {
+    match code {
+        b'Z' | b'B' => Ok(1),
+        b'C' | b'S' => Ok(2),
+        b'I' | b'F' => Ok(4),
+        b'J' | b'D' => Ok(8),
+        _ => Err("unknown primitive type".into()),
+    }
+}
+impl<R: Read> Parser<R> {
+    fn uint(&mut self, n: usize) -> Result<u64> {
+        let mut buf = [0; 8];
+        self.input.read_exact(&mut buf[8 - n..])?;
+        Ok(u64::from_be_bytes(buf))
+    }
+    fn byte(&mut self) -> Result<u8> {
+        Ok(self.uint(1)? as u8)
+    }
+    fn bytes(&mut self, len: usize) -> Result<Vec<u8>> {
+        let mut data = Vec::new();
+        self.input
+            .by_ref()
+            .take(len as u64)
+            .read_to_end(&mut data)?;
+        if data.len() != len {
+            return Err("truncated Java stream".into());
+        }
+        Ok(data)
+    }
+    fn utf(&mut self, size: usize) -> Result<String> {
+        let n = self.uint(size)?.try_into()?;
+        Ok(cesu8::from_java_cesu8(&self.bytes(n)?)?.into_owned())
+    }
+    fn reserve(&mut self) -> Handle {
+        let h = Handle(self.nodes.len());
+        self.handles.push(h);
+        self.nodes.push(Node::Null);
+        h
+    }
+    fn next(&mut self) -> Result<Handle> {
+        let token = self.byte()?;
+        self.content(token)
+    }
+    fn annotations(&mut self) -> Result<Vec<Handle>> {
+        let mut out = Vec::new();
+        loop {
+            let t = self.byte()?;
+            if t == 0x78 {
+                return Ok(out);
+            }
+            out.push(self.content(t)?);
+        }
+    }
+    fn descriptor(&self, h: Handle) -> Result<&Descriptor> {
+        match &self.nodes[h.0] {
+            Node::Descriptor(d) => Ok(d),
+            _ => Err("invalid class descriptor".into()),
+        }
+    }
+    fn field(&mut self, kind: u8) -> Result<Field> {
+        if matches!(kind, b'L' | b'[') {
+            return Ok(Field::Ref(self.next()?));
+        }
+        let n = width(kind)?;
+        let v = self.uint(n)?;
+        Ok(match kind {
+            b'F' => Field::Float(f32::from_bits(v as u32) as f64),
+            b'D' => Field::Float(f64::from_bits(v)),
+            b'C' | b'Z' => Field::Number(v as i64),
+            _ => {
+                let shift = 64 - n * 8;
+                Field::Number(((v << shift) as i64) >> shift)
+            }
+        })
+    }
+    fn object(&mut self, class: Handle) -> Result<Node> {
+        let mut hierarchy = Vec::new();
+        let mut current = class;
+        while current.0 != 0 {
+            if hierarchy.contains(&current) {
+                return Err("cyclic class hierarchy".into());
+            }
+            hierarchy.push(current);
+            current = self.descriptor(current)?.parent;
+        }
+        let mut fields = BTreeMap::new();
+        let mut annotations = Vec::new();
+        for h in hierarchy.into_iter().rev() {
+            let desc = self.descriptor(h)?;
+            let flags = desc.flags;
+            if flags & 4 != 0 && flags & 8 == 0 {
+                return Err(format!("unframed Externalizable {}", desc.name).into());
+            }
+            for i in 0..desc.fields.len() {
+                let (kind, name) = self.descriptor(h)?.fields[i].clone();
+                fields.insert(name, self.field(kind)?);
+            }
+            if flags & 1 != 0 || flags & 8 != 0 {
+                annotations.extend(self.annotations()?);
+            }
+        }
+        Ok(Node::Object {
+            class,
+            fields,
+            annotations,
+        })
+    }
+    fn content(&mut self, t: u8) -> Result<Handle> {
+        if self.depth >= 256 {
+            return Err("Java object nesting exceeds 256".into());
+        }
+        self.depth += 1;
+        let value = self.decode(t);
+        self.depth -= 1;
+        value
+    }
+    fn decode(&mut self, t: u8) -> Result<Handle> {
+        match t {
+            0x70 => return Ok(Handle::default()),
+            0x71 => {
+                let i = (self.uint(4)? as usize)
+                    .checked_sub(0x7e0000)
+                    .ok_or("invalid wire handle")?;
+                return self
+                    .handles
+                    .get(i)
+                    .copied()
+                    .ok_or_else(|| "unknown wire handle".into());
+            }
+            0x77 | 0x7a => {
+                let n = self.uint(if t == 0x77 { 1 } else { 4 })? as usize;
+                let h = Handle(self.nodes.len());
+                let data = self.bytes(n)?;
+                self.nodes.push(Node::Block(data));
+                return Ok(h);
+            }
+            _ => (),
+        }
+        let class = if matches!(t, 0x73 | 0x75 | 0x76 | 0x7e) {
+            self.next()?
+        } else {
+            Handle::default()
+        };
+        let h = self.reserve();
+        let node = match t {
+            0x72 => {
+                let name = self.utf(2)?;
+                let version = self.uint(8)? as i64;
+                let flags = self.byte()?;
+                let mut fields = Vec::new();
+                for _ in 0..self.uint(2)? {
+                    let code = self.byte()?;
+                    let field = self.utf(2)?;
+                    if matches!(code, b'L' | b'[') {
+                        self.next()?;
+                    }
+                    fields.push((code, Arc::from(field)));
+                }
+                self.annotations()?;
+                let parent = self.next()?;
+                Node::Descriptor(Descriptor {
+                    name,
+                    version,
+                    flags,
+                    fields,
+                    parent,
+                })
+            }
+            0x73 => self.object(class)?,
+            0x74 | 0x7c => Node::Text(self.utf(if t == 0x74 { 2 } else { 8 })?),
+            0x75 => {
+                let n = self.uint(4)? as usize;
+                let code = *self
+                    .descriptor(class)?
+                    .name
+                    .as_bytes()
+                    .get(1)
+                    .ok_or("invalid array class")?;
+                if matches!(code, b'L' | b'[') {
+                    let mut values = Vec::new();
+                    for _ in 0..n {
+                        values.push(self.next()?);
+                    }
+                    Node::Objects(values)
+                } else {
+                    Node::PrimitiveArray(
+                        code,
+                        self.bytes(n.checked_mul(width(code)?).ok_or("array overflow")?)?,
+                    )
+                }
+            }
+            0x76 => Node::Class(class),
+            0x7e => Node::Enum(class, self.next()?),
+            _ => return Err(format!("unsupported Java stream token {t:#x}").into()),
+        };
+        self.nodes[h.0] = node;
+        Ok(h)
+    }
+}
