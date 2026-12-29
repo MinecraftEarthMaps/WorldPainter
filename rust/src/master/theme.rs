@@ -41,9 +41,14 @@ impl Theme {
             })
             .collect::<Vec<_>>();
         let legacy = s.instance_of(h, HEIGHT_MAP_FACTORY);
-        if terrain.len() != n || legacy {
-            let ranges = s
-                .entries(s.reference(h, "terrainRanges"))?
+        // SimpleTheme.readObject repairs null terrain bands with BARE_GRASS
+        // and rebuilds the whole table, even if its saved length is correct.
+        let ranges = s.entries(s.reference(h, "terrainRanges"))?;
+        let repair = ranges
+            .iter()
+            .any(|&(_, terrain)| terrain == Handle::default());
+        if terrain.len() != n || legacy || repair {
+            let ranges = ranges
                 .into_iter()
                 .map(|(k, v)| {
                     (
