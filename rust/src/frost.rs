@@ -78,10 +78,13 @@ impl FrostExporter {
             {
                 continue;
             }
-            let Some(tile) = d.tile(cx >> 3, cy >> 3) else {
-                continue;
-            };
-            if !self.everywhere && !tile.layers().any(|l| l == FROST) {
+            // FrostExporter visits the complete second-pass area, including
+            // generated border chunks without a backing dimension tile.
+            if !self.everywhere
+                && !d
+                    .tile(cx >> 3, cy >> 3)
+                    .is_some_and(|tile| tile.layers().any(|l| l == FROST))
+            {
                 continue;
             }
             for (i, col) in c.columns.iter_mut().enumerate() {
@@ -89,7 +92,7 @@ impl FrostExporter {
                 if bounds.is_some_and(|[x0, y0, x1, y1]| x < x0 || x > x1 || y < y0 || y > y1) {
                     continue;
                 }
-                if !self.everywhere && !tile.bit(FROST, (x & 127) as usize, (y & 127) as usize) {
+                if !self.everywhere && d.value(FROST, x, y) == 0 {
                     continue;
                 }
                 let Some(top) = col.iter().rposition(|&v| v != air) else {
