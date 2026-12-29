@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! CavernsExporter and ChasmsExporter share the AbstractCavesExporter column pass.
+mod decoration;
 use crate::{
     anvil::Result,
     chunk_factory::TerrainPalette,
@@ -21,6 +22,7 @@ pub struct Carver {
     glass: bool,
     breaking: bool,
     leave_water: bool,
+    decorations: decoration::Decorations,
     noise: Vec<PerlinNoise>,
 }
 impl Carver {
@@ -59,6 +61,7 @@ impl Carver {
                 glass: s.int(setting, "glassCeiling", 0) != 0,
                 breaking: s.int(setting, "surfaceBreaking", 0) != 0,
                 leave_water: s.int(setting, "leaveWater", 1) != 0,
+                decorations: decoration::Decorations::load(s, setting, d.seed())?,
                 noise: [37, 41, 43, 47, 49, 51]
                     .into_iter()
                     .take(if layer == CAVERNS { 1 } else { 6 })
@@ -91,16 +94,17 @@ impl SecondPassLayerExporter for Carver {
         }
     }
     fn supports(&self, stage: Stage) -> bool {
-        stage == Stage::Carve
+        stage == Stage::Carve || self.decorations.active()
     }
     fn render(
         &mut self,
-        _stage: Stage,
+        stage: Stage,
         d: &Dimension,
         r: &mut Region,
         p: &mut NamedPalette,
     ) -> Result<()> {
         let (min, max) = d.build_limits();
+        let mut rng = crate::random::Random::new(d.seed().wrapping_add(38));
         let fall = self.minimum == min && d.bottomless;
         let bottom = if fall { min } else { self.minimum.max(min + 1) };
         let ids = p.materials();
@@ -124,7 +128,7 @@ impl SecondPassLayerExporter for Carver {
                     }
                     let value = t.value(self.layer, u, v).max(self.everywhere);
                     let idx = (dx + dy * 16) as usize;
-                    if self.glass {
+                    if stage == Stage::Carve && self.glass {
                         r.chunks.get_mut(&(cx, cy)).unwrap().heights[idx] = 1;
                     }
                     if value == 0 {
@@ -134,7 +138,9 @@ impl SecondPassLayerExporter for Carver {
                     let cover = top - d.top_layer.depth(x, y, top).max(3);
                     let mut breached = false;
                     for z in (bottom..=top).rev() {
-                        if r.block(x, y, z).is_none_or(|id| p.properties(id).empty) {
+                        if stage == Stage::Carve
+                            && r.block(x, y, z).is_none_or(|id| p.properties(id).empty)
+                        {
                             breached = true;
                             continue;
                         }
@@ -151,6 +157,10 @@ impl SecondPassLayerExporter for Carver {
                             bias -= (min + 5 - z) as f32 * 0.05;
                         }
                         if !self.excavates(x, y, z, bias) {
+                            continue;
+                        }
+                        if stage == Stage::AddFeatures {
+                            self.decorations.decorate(d, r, p, &mut rng, [x, y, z])?;
                             continue;
                         }
                         if !breached && z < self.maximum {

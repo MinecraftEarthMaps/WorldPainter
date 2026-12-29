@@ -59,6 +59,9 @@ impl NoiseHeightMap {
         (sum / self.octaves as f64 + 0.5) * 2. * self.range - self.range
     }
     pub fn variation(&self, x: i32, y: i32, z: f32) -> f64 {
+        self.value(x, y, z) - self.range
+    }
+    pub(crate) fn value(&self, x: i32, y: i32, z: f32) -> f64 {
         let mut sum = 0.;
         for i in 0..self.octaves {
             let scale = |v: f64| (v / 65.537_f32 as f64 / self.scale * (1 << i) as f64) as f32;
@@ -66,7 +69,7 @@ impl NoiseHeightMap {
                 .noise
                 .at(scale(x as f64), scale(y as f64), scale(z as f64)) as f64;
         }
-        (sum / self.octaves as f64 + 0.5) * 2. * self.range - self.range
+        (sum / self.octaves as f64 + 0.5) * 2. * self.range
     }
 }
 

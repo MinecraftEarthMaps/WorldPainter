@@ -253,12 +253,6 @@ impl World2 {
                 } else {
                     None
                 };
-            if surface.tiles().any(|t| {
-                t.layers()
-                    .any(|l| matches!(l, crate::tile::CAVERNS | crate::tile::CHASMS))
-            }) {
-                pending.insert("cave decorations".into());
-            }
             for (id, (_, key)) in &self.layers {
                 if !matches!(
                     s.class_name(*key).and_then(|n| n.rsplit('.').next()),
