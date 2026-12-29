@@ -136,6 +136,14 @@ impl Object {
         let version = s.int(h, "version", 0);
         if class == "Bo2Object" {
             object.migrate_bo2(s, h, version)?;
+        } else if class == "Schematic" {
+            let origin = s.reference(h, "origin");
+            if origin != Handle::default() {
+                object.offset = s.point(origin).map(i32::wrapping_neg);
+            }
+            if version < 1 {
+                object.attributes.entry("leafDecay".into()).or_insert(2);
+            }
         }
         let dense = |i: usize, material| Block {
             pos: [
@@ -251,19 +259,31 @@ impl Object {
             object.tile_entity(s, item, [0; 3])?;
         }
         for item in s.list(s.reference(h, "entities"))? {
-            let data = if s.reference(item, "relPos") == Handle::default() {
-                &[0u8; 24][..]
+            let tag = s.nbt(s.reference(item, "tag"))?;
+            let xyz = if class == "Schematic" && version < 2 {
+                // Schematic.readObject copies Entity.getPos into relPos.
+                let Value::Compound(fields) = &tag else {
+                    return Err("invalid schematic entity".into());
+                };
+                match fields.get("Pos") {
+                    Some(Value::List(pos)) => match pos.as_slice() {
+                        [Value::Double(x), Value::Double(y), Value::Double(z)] => [*x, *y, *z],
+                        _ => return Err("invalid schematic entity Pos".into()),
+                    },
+                    None => [0.; 3],
+                    _ => return Err("invalid schematic entity Pos".into()),
+                }
+            } else if s.reference(item, "relPos") == Handle::default() {
+                [0.; 3]
             } else {
-                s.array(item, "relPos", b'D')?
+                let data = s.array(item, "relPos", b'D')?;
+                if data.len() != 24 {
+                    return Err("invalid relative entity position".into());
+                }
+                [0, 1, 2].map(|i| f64::from_be_bytes(data[i * 8..i * 8 + 8].try_into().unwrap()))
             };
-            if data.len() != 24 {
-                return Err("invalid relative entity position".into());
-            }
-            let pos =
-                [0, 2, 1].map(|i| f64::from_be_bytes(data[i * 8..i * 8 + 8].try_into().unwrap()));
-            object
-                .entities
-                .push((pos, s.nbt(s.reference(item, "tag"))?));
+            let [x, y, z] = xyz;
+            object.entities.push(([x, z, y], tag));
         }
         object.blocks.sort_unstable_by_key(|b| b.pos);
         Ok(object)
