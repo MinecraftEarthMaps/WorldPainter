@@ -179,6 +179,9 @@ impl World2 {
         if let Some(resources) = crate::resources::ResourcesExporter::load(d, s, h, palette)? {
             out.push(Box::new(resources));
         }
+        for pockets in crate::pockets::Pockets::load(self, d, palette)? {
+            out.push(Box::new(pockets));
+        }
         for cover in crate::ground_cover::GroundCover::load(self, d, palette)? {
             out.push(Box::new(cover));
         }
@@ -321,6 +324,13 @@ impl World2 {
                     None
                 };
             for (id, (_, key)) in &self.layers {
+                if s.class_name(*key)
+                    == Some("org.pepsoft.worldpainter.layers.pockets.UndergroundPocketsLayer")
+                    && s.exports_custom_layer(*key)
+                    && !crate::pockets::has_saved_seed(s, *key)
+                {
+                    pending.insert(format!("{id} uses a stable seed offset because the Java identity hash is not saved"));
+                }
                 if !matches!(
                     s.class_name(*key).and_then(|n| n.rsplit('.').next()),
                     Some(
@@ -335,6 +345,7 @@ impl World2 {
                             | "Bo2Layer"
                             | "CombinedLayer"
                             | "GroundCoverLayer"
+                            | "UndergroundPocketsLayer"
                             | "PlantLayer"
                             | "TunnelLayer"
                             | "PineForest"

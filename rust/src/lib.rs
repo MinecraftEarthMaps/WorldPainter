@@ -63,6 +63,7 @@ pub mod object_stream;
 pub mod objects;
 pub mod perlin;
 mod plants;
+mod pockets;
 pub mod post_process;
 pub mod resources;
 mod river;
