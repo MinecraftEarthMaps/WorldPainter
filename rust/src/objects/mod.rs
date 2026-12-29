@@ -388,7 +388,7 @@ impl Object {
     }
     // WPObject.guessConnectBlocks visits the saved object before placement.
     // A single explicit connection vetoes the guess for the entire object.
-    fn guess_connect_blocks(&mut self, p: &NamedPalette) {
+    pub(crate) fn guess_connect_blocks(&mut self, p: &NamedPalette) {
         let mut by_pos = None;
         let mut inferred = false;
         for block in &self.blocks {
@@ -478,3 +478,20 @@ impl Object {
 pub mod layer;
 pub mod render;
 pub mod transform;
+
+impl Object {
+    /// WPObject.guestimateOffset uses the bounds of the lowest occupied
+    /// horizontal slice, ignoring all blocks above it.
+    pub fn guestimate_offset(&self) -> Option<Point> {
+        let z = self.blocks.iter().map(|b| b.pos[2]).min()?;
+        let mut min = self.size;
+        let mut max = [0; 3];
+        for b in self.blocks.iter().filter(|b| b.pos[2] == z) {
+            for i in 0..2 {
+                min[i] = min[i].min(b.pos[i]);
+                max[i] = max[i].max(b.pos[i]);
+            }
+        }
+        Some([-(min[0] + max[0]) / 2, -(min[1] + max[1]) / 2, -z])
+    }
+}

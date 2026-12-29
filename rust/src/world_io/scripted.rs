@@ -281,26 +281,7 @@ impl Stream {
         }
         let attributes = self.map_node(attrs);
         let name = self.text_node(&obj.name);
-        let mut entities = Vec::new();
-        for (pos, tag) in &obj.entities {
-            let tag = self.jnbt_node("", tag);
-            let rel = self.append_node(Node::PrimitiveArray(
-                b'D',
-                pos.iter().flat_map(|v| v.to_be_bytes()).collect(),
-                Handle::default(),
-            ));
-            entities.push(self.object(
-                "org.pepsoft.minecraft.Entity",
-                &[("tag", Ref(tag)), ("relPos", Ref(rel))],
-            ));
-        }
-        let entities = self.append_node(Node::Objects(entities, Handle::default()));
-        let mut tiles = Vec::new();
-        for tag in &obj.tile_entities {
-            let tag = self.jnbt_node("", tag);
-            tiles.push(self.object("org.pepsoft.minecraft.TileEntity", &[("tag", Ref(tag))]));
-        }
-        let tiles = self.append_node(Node::Objects(tiles, Handle::default()));
+        let (entities, tiles) = self.object_entities(obj);
         Ok(self.object(
             "org.pepsoft.worldpainter.objects.GenericObject",
             &[
@@ -342,7 +323,30 @@ impl World2 {
 }
 
 impl Stream {
-    fn jnbt_node(&mut self, name: &str, value: &fastnbt::Value) -> Handle {
+    pub(super) fn object_entities(&mut self, obj: &GenericObject) -> (Handle, Handle) {
+        let mut entities = Vec::new();
+        for (pos, tag) in &obj.entities {
+            let tag = self.jnbt_node("", tag);
+            let rel = self.append_node(Node::PrimitiveArray(
+                b'D',
+                pos.iter().flat_map(|v| v.to_be_bytes()).collect(),
+                Handle::default(),
+            ));
+            entities.push(self.object(
+                "org.pepsoft.minecraft.Entity",
+                &[("tag", Ref(tag)), ("relPos", Ref(rel))],
+            ));
+        }
+        let entities = self.append_node(Node::Objects(entities, Handle::default()));
+        let mut tiles = Vec::new();
+        for tag in &obj.tile_entities {
+            let tag = self.jnbt_node("", tag);
+            tiles.push(self.object("org.pepsoft.minecraft.TileEntity", &[("tag", Ref(tag))]));
+        }
+        let tiles = self.append_node(Node::Objects(tiles, Handle::default()));
+        (entities, tiles)
+    }
+    pub(super) fn jnbt_node(&mut self, name: &str, value: &fastnbt::Value) -> Handle {
         use fastnbt::Value::*;
         let (kind, field) = match value {
             Byte(n) => ("Byte", Number((*n).into())),

@@ -109,6 +109,12 @@ impl World2 {
     }
 }
 
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum BlockState {
+    Named(String),
+    Numbered(i32, i32),
+}
 /// Each model owns its source graph until attached to a destination. An
 /// object listed repeatedly by a provider gets one handle per destination.
 pub struct ScriptModel {
@@ -246,16 +252,57 @@ impl ScriptModel {
             file,
         })
     }
-    pub fn material(&mut self, pos: [i32; 3], mask: bool) -> Result<Option<String>> {
+    pub fn guess_connections(&mut self) -> Result<bool> {
+        self.decoded()?;
+        let (o, p) = self.decoded.as_mut().unwrap();
+        o.guess_connect_blocks(p);
+        Ok(o.flag("connectBlocks", false))
+    }
+    pub fn guestimate_offset(&mut self) -> Result<Option<[i32; 3]>> {
+        Ok(self.decoded()?.0.guestimate_offset())
+    }
+    pub fn material(&mut self, pos: [i32; 3], mask: bool) -> Result<Option<BlockState>> {
+        let s = &self.source;
+        let h = self.root;
+        if !mask && s.class_name(h) == Some("org.pepsoft.worldpainter.layers.bo2.Schematic") {
+            let [x, y, z] = pos;
+            let w = s.int(h, "width", 0);
+            let l = s.int(h, "length", 0);
+            if !(0..w).contains(&x)
+                || !(0..l).contains(&y)
+                || !(0..s.int(h, "height", 0)).contains(&z)
+            {
+                return Err("outside schematic".into());
+            }
+            let i = x as usize + w as usize * (y as usize + l as usize * z as usize);
+            let low = *s
+                .array(h, "blocks", b'B')?
+                .get(i)
+                .ok_or("short Blocks array")?;
+            let data = *s.array(h, "data", b'B')?.get(i).ok_or("short Data array")?;
+            let high = if s.reference(h, "addBlocks") == Handle::default() {
+                0
+            } else {
+                (*s.array(h, "addBlocks", b'B')?
+                    .get(i / 2)
+                    .ok_or("short AddBlocks array")?
+                    >> (4 * (i & 1)))
+                    & 15
+            };
+            return Ok(Some(BlockState::Numbered(
+                i32::from(low) + (i32::from(high) << 8),
+                i32::from(data & 15),
+            )));
+        }
         let (o, p) = self.decoded()?;
         Ok(o.blocks
             .binary_search_by_key(&pos, |v| v.pos)
             .ok()
             .map(|i| {
                 if mask {
-                    String::new()
+                    BlockState::Named(String::new())
                 } else {
-                    p.state(o.blocks[i].sample()).to_owned()
+                    BlockState::Named(p.state(o.blocks[i].sample()).to_owned())
                 }
             }))
     }
@@ -277,5 +324,145 @@ impl ScriptModel {
             edit.apply(&mut worlds[wi].stream, h)?;
         }
         Ok(())
+    }
+}
+
+impl ScriptModel {
+    /// Schematic.load retains the raw block arrays so a numbered block
+    /// keeps its original id and data across platform changes and saves.
+    pub fn schematic(path: &str, name: &str, nbt: fastnbt::Value) -> Result<(Self, Info)> {
+        use fastnbt::Value as V;
+        let V::Compound(c) = &nbt else {
+            return Err("expected a schematic compound".into());
+        };
+        let Some(V::String(materials)) = c.get("Materials") else {
+            return Err("missing schematic Materials".into());
+        };
+        if !materials.eq_ignore_ascii_case("Alpha") {
+            return Err(format!("unsupported schematic materials {materials}").into());
+        }
+        let mut s = Stream::empty();
+        let tag = s.jnbt_node("Schematic", &nbt);
+        let fields = s
+            .entries(s.reference(tag, "value"))?
+            .into_iter()
+            .filter_map(|(k, v)| Some((s.text(k)?.to_owned(), s.reference(v, "value"))))
+            .collect::<HashMap<_, _>>();
+        let mut metadata = GenericObject::default();
+        if let Some(V::List(items)) = c.get("Entities") {
+            for entity in items {
+                let V::Compound(e) = entity else {
+                    return Err("invalid schematic entity".into());
+                };
+                let Some(V::List(pos)) = e.get("Pos") else {
+                    return Err("missing schematic entity Pos".into());
+                };
+                let [V::Double(x), V::Double(y), V::Double(z)] = pos.as_slice() else {
+                    return Err("invalid schematic entity Pos".into());
+                };
+                metadata.entities.push(([*x, *y, *z], entity.clone()));
+            }
+        }
+        if let Some(V::List(tiles)) = c.get("TileEntities") {
+            metadata.tile_entities = tiles.clone();
+        }
+        let (entities, tiles) = s.object_entities(&metadata);
+        let name = s.text_node(name);
+        let [x, y, z] = ["Width", "Length", "Height"].map(|k| match c.get(k) {
+            Some(V::Short(v)) => i32::from(*v),
+            _ => 0,
+        });
+        if x <= 0 || y <= 0 || z <= 0 {
+            return Err("invalid schematic dimensions".into());
+        }
+        let dims = s.object(
+            "javax.vecmath.Point3i",
+            &[
+                ("x", Number(x.into())),
+                ("y", Number(y.into())),
+                ("z", Number(z.into())),
+            ],
+        );
+        let root = s.object(
+            "org.pepsoft.worldpainter.layers.bo2.Schematic",
+            &[
+                ("tag", Ref(tag)),
+                ("name", Ref(name)),
+                ("version", Number(3)),
+                ("dimensions", Ref(dims)),
+                ("width", Number(x.into())),
+                ("length", Number(y.into())),
+                ("height", Number(z.into())),
+                ("entities", Ref(entities)),
+                ("tileEntities", Ref(tiles)),
+            ],
+        );
+        for (key, field) in [
+            ("Materials", "materials"),
+            ("Blocks", "blocks"),
+            ("AddBlocks", "addBlocks"),
+            ("Data", "data"),
+        ] {
+            if key != "Materials"
+                && (key != "AddBlocks" || c.contains_key(key))
+                && !matches!(c.get(key), Some(V::ByteArray(_)))
+            {
+                return Err(format!("missing or invalid schematic {key}").into());
+            }
+            s.set_field(
+                root,
+                field,
+                Ref(fields.get(key).copied().unwrap_or_default()),
+            )?;
+        }
+        let integer = |key: &str| match c.get(key) {
+            Some(V::Int(n)) => *n,
+            _ => 0,
+        };
+        for group in ["Offset", "Origin"] {
+            if c.contains_key(&format!("WE{group}X")) {
+                for axis in ['X', 'Y', 'Z'] {
+                    s.set_field(
+                        root,
+                        &format!("we{group}{axis}"),
+                        Number(integer(&format!("WE{group}{axis}")).into()),
+                    )?;
+                }
+            }
+        }
+        let mut palette = NamedPalette::new(0);
+        let mut object = Object::load(&s, root, &mut palette)?;
+        let offset = [
+            integer("WEOffsetX"),
+            integer("WEOffsetZ"),
+            integer("WEOffsetY"),
+        ];
+        let anchor = if c.contains_key("WEOffsetX")
+            && offset
+                .into_iter()
+                .zip(object.size)
+                .all(|(n, d)| n > -d && n <= 0)
+        {
+            offset
+        } else {
+            object.guestimate_offset().unwrap_or_default()
+        };
+        if anchor != [0; 3] {
+            Edit::Offset(Some(anchor)).apply(&mut s, root)?;
+        }
+        object.offset = anchor;
+        object.guess_connect_blocks(&palette);
+        if object.flag("connectBlocks", false) {
+            Edit::Attribute("connectBlocks".into(), Some(1)).apply(&mut s, root)?;
+        }
+        Edit::File(Some(path.to_owned())).apply(&mut s, root)?;
+        let mut model = Self {
+            source: s,
+            root,
+            bound: HashMap::new(),
+            decoded: Some((object, palette)),
+        };
+        let info = model.info()?;
+        Ok((model, info))
     }
 }

@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! CustomObjectManager file formats: Structure.load and Sponge Schem v1-v3.
+//! CustomObjectManager file formats: Structure, Alpha Schematic and Sponge Schem v1-v3.
 // Convert Minecraft XYZ to WP horizontal XY and vertical Z on input.
 use fastnbt::Value as V;
 use flate2::read::GzDecoder;
 
 use std::{
     collections::{BTreeMap, HashMap},
+    io::BufRead,
     path::Path,
     sync::Arc,
 };
@@ -277,7 +278,24 @@ fn guess(obj: &GenericObject) -> [i32; 3] {
     }
     [0; 3]
 }
-pub fn load(file: &str) -> Result<GenericObject> {
+pub fn load(file: &str) -> Result<(ScriptModel, wp_slope::world_io::script_objects::Info)> {
+    let path = Path::new(file);
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("schematic"))
+    {
+        let name = path.file_stem().unwrap_or_default().to_string_lossy();
+        let mut stream = super::host::reader(file)?;
+        let nbt = if stream.fill_buf()?.starts_with(&[0x1f, 0x8b]) {
+            fastnbt::from_reader(GzDecoder::new(stream))?
+        } else {
+            fastnbt::from_reader(stream)?
+        };
+        return ScriptModel::schematic(file, &name, nbt);
+    }
+    ScriptModel::from_file(load_generic(file)?, file.to_owned())
+}
+fn load_generic(file: &str) -> Result<GenericObject> {
     let path = Path::new(file);
     let root: Tag = fastnbt::from_reader(GzDecoder::new(super::host::reader(file)?))?;
     let (mut obj, offset) = match path

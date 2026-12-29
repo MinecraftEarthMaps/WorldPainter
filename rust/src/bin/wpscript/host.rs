@@ -506,20 +506,23 @@ impl Host {
             }
             "loadModel" => {
                 let path = string(&a[1])?;
-                let (m, info) = wp_slope::world_io::script_objects::ScriptModel::from_file(
-                    super::models::load(path)?,
-                    path.to_owned(),
-                )?;
+                let (m, info) = super::models::load(path)?;
                 self.models.push(std::rc::Rc::new(RefCell::new(m)));
                 Ok(json!([self.models.len() - 1, info]))
             }
-            "cloneModel" | "editModel" | "modelMaterial" => {
+            "cloneModel"
+            | "editModel"
+            | "modelMaterial"
+            | "guessModelOffset"
+            | "guessModelConnections" => {
                 let mut m = self
                     .models
                     .get(index(&a[1])?)
                     .ok_or("unknown model")?
                     .borrow_mut();
                 match op {
+                    "guessModelConnections" => Ok(json!(m.guess_connections()?)),
+                    "guessModelOffset" => Ok(json!(m.guestimate_offset()?)),
                     "cloneModel" => {
                         let duplicate = m.duplicate()?;
                         drop(m);

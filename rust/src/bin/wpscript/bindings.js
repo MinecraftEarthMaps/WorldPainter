@@ -1730,10 +1730,28 @@ globalThis.print = (...args) => __print(args.join(" "));
         getName() { return this.name; }
         setName(name) { call("editModel",this.index,{name:String(name)}); this.name = String(name); }
         getDimensions() { return new Point3i(...this.size); }
+        getAllObjects() { return readOnlyList([this]); }
+        getObject() { return this; }
+        setSeed() {}
+        prepareForExport() {}
+        guessConnectBlocks() {
+            if (call("guessModelConnections",this.index)) this.setAttribute(WPObject.ATTRIBUTE_CONNECT_BLOCKS,true);
+        }
+        guessManageWaterlogged() {
+            this.visitBlocks((object,x,y,z,m) => {
+                if (m.getProperty("waterlogged") !== "true") return true;
+                this.setAttribute(WPObject.ATTRIBUTE_MANAGE_WATERLOGGED,false);
+                return false;
+            });
+        }
         getOffset() { return this.getAttribute(WPObject.ATTRIBUTE_OFFSET); }
         getMaterial(x,y,z) {
             const state = call("modelMaterial",this.index,[x,y,z],false);
-            return state == null ? null : stateMaterial(state);
+            return state == null ? null : Array.isArray(state) ? Material.get(...state) : stateMaterial(state);
+        }
+        guestimateOffset() {
+            const point = call("guessModelOffset",this.index);
+            return point && new Point3i(...point);
         }
         getMask(x,y,z) { return call("modelMaterial",this.index,[x,y,z],true) != null; }
         getAttributes() { return this.attrs.isEmpty() ? null : this.attrs; }
@@ -1765,6 +1783,26 @@ globalThis.print = (...args) => __print(args.join(" "));
             return copy;
         }
     }
+    // WPObject's default visitor is ordered by height, then x, then y.
+    // A false callback result stops iteration immediately.
+    for (const type of [Model,Plant]) {
+        type.prototype.visitBlocks = function(visitor) {
+            const visit = typeof visitor === "function" ? visitor : visitor.visitBlock.bind(visitor);
+            const d = this.getDimensions();
+            for (let z=0;z<d.z;z++) for (let x=0;x<d.x;x++) for (let y=0;y<d.y;y++) {
+                if (this.getMask(x,y,z) && !visit(this,x,y,z,this.getMaterial(x,y,z))) return false;
+            }
+            return true;
+        };
+        type.prototype.getAllMaterials = function() {
+            const materials = new HashSet();
+            this.visitBlocks((object,x,y,z,m) => materials.add(m));
+            return materials;
+        };
+    }
+    Plant.prototype.getAttribute = function(key) { return key.defaultValue; };
+    Plant.prototype.hasAttribute = function() { return false; };
+    Plant.prototype.guestimateOffset = function() { return this.getOffset(); };
     class Bo2ObjectTube {
         constructor(name, objects) {
             this.name = String(name);
@@ -1773,7 +1811,7 @@ globalThis.print = (...args) => __print(args.join(" "));
         }
         static load(name,files) {
             if (arguments.length === 1) { files = name; name = files.getName(); }
-            if (files instanceof File) files = files.listFiles()?.filter(f => /\.(nbt|schem)$/i.test(f.getName()));
+            if (files instanceof File) files = files.listFiles()?.filter(f => /\.(nbt|schem|schematic)$/i.test(f.getName()));
             if (!files?.length) throw new Error("Cannot create an object tube with no objects");
             return new Bo2ObjectTube(name,Array.from(files,file => new Model(file)));
         }
@@ -1971,6 +2009,13 @@ globalThis.print = (...args) => __print(args.join(" "));
         ["org.pepsoft.util.AttributeKey", AttributeKey],
         ["org.pepsoft.worldpainter.layers.Bo2Layer", Bo2Layer],
         ["org.pepsoft.worldpainter.layers.bo2.Bo2ObjectTube", Bo2ObjectTube],
+        ["org.pepsoft.worldpainter.layers.bo2.Schematic", {load(name,file) {
+            const model = new Model(file ?? name);
+            if (file) model.setName(name);
+            return model;
+        }}],
+        ["org.pepsoft.worldpainter.layers.bo2.Schem", {load:file => new Model(file)}],
+        ["org.pepsoft.worldpainter.layers.bo2.Structure", {load:file => new Model(file)}],
         ["org.pepsoft.worldpainter.plugins.CustomObjectManager", {getInstance: () => ({loadObject: file => new Model(file)})}],
         ["org.pepsoft.worldpainter.Terrain", Terrain],
         ["org.pepsoft.worldpainter.Tile", Tile],
