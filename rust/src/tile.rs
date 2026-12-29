@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Headless storage from WPCore Tile and Layer.DataSize.
+//! Coordinates inside a tile are WorldPainter X/Y, with height on Z.
+use std::collections::BTreeMap;
+
+pub const SIZE: usize = 128;
+pub const AREA: usize = SIZE * SIZE;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum DataSize {
+    Bit,
+    BitPerChunk,
+    Nibble,
+    Byte,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub struct Layer {
+    pub id: &'static str,
+    pub size: DataSize,
+    pub default: u8,
+}
+impl Layer {
+    pub const fn new(id: &'static str, size: DataSize, default: u8) -> Self {
+        match size {
+            DataSize::Bit | DataSize::BitPerChunk => assert!(default == 0),
+            DataSize::Nibble => assert!(default < 16),
+            DataSize::Byte => (),
+        }
+        Self { id, size, default }
+    }
+    fn storage(self) -> Vec<u8> {
+        match self.size {
+            DataSize::Bit => vec![0; AREA / 8],
+            DataSize::BitPerChunk => vec![0; AREA / 256 / 8],
+            DataSize::Nibble => vec![self.default * 17; AREA / 2],
+            DataSize::Byte => vec![self.default; AREA],
+        }
+    }
+    fn address(self, x: usize, y: usize) -> (usize, usize, u8) {
+        let i = index(x, y);
+        match self.size {
+            DataSize::Bit => (i >> 3, i & 7, 1),
+            DataSize::BitPerChunk => (y >> 4, x >> 4, 1),
+            DataSize::Nibble => (i >> 1, (i & 1) * 4, 15),
+            DataSize::Byte => (i, 0, 255),
+        }
+    }
+}
+pub const BIOME: Layer = Layer::new("Biome", DataSize::Byte, 255);
+pub const RESOURCES: Layer = Layer::new("Resources", DataSize::Nibble, 0);
+pub const FROST: Layer = Layer::new("Frost", DataSize::Bit, 0);
+pub const RIVER: Layer = Layer::new("River", DataSize::Bit, 0);
+pub const FLOOD_WITH_LAVA: Layer = Layer::new("FloodWithLava", DataSize::Bit, 0);
+pub const PINE: Layer = Layer::new("Pine", DataSize::Nibble, 0);
+pub const DECIDUOUS: Layer = Layer::new("Deciduous", DataSize::Nibble, 0);
+pub const SWAMP: Layer = Layer::new("Swamp", DataSize::Nibble, 0);
+pub const JUNGLE: Layer = Layer::new("Jungle", DataSize::Nibble, 0);
+pub const READ_ONLY: Layer = Layer::new("ReadOnly", DataSize::BitPerChunk, 0);
+pub const NOT_PRESENT: Layer = Layer::new("NotPresent", DataSize::BitPerChunk, 0);
+pub const POPULATE: Layer = Layer::new("Populate", DataSize::BitPerChunk, 0);
+pub const VOID: Layer = Layer::new("Void", DataSize::Bit, 0);
+
+fn index(x: usize, y: usize) -> usize {
+    assert!(x < SIZE && y < SIZE);
+    x | (y << 7)
+}
+
+#[derive(Clone)]
+enum Elevations {
+    Standard { height: Vec<u16>, water: Vec<u8> },
+    Tall { height: Vec<i32>, water: Vec<u16> },
+}
+
+#[derive(Clone)]
+pub struct Tile {
+    pub x: i32,
+    pub y: i32,
+    min: i32,
+    max: i32,
+    elevations: Elevations,
+    terrain: Vec<u8>,
+    layers: BTreeMap<Layer, Vec<u8>>,
+}
+
+impl Tile {
+    pub fn new(x: i32, y: i32, min: i32, max: i32) -> Self {
+        assert!((1..=65536).contains(&(i64::from(max) - i64::from(min))));
+        let elevations = if max - min > 256 {
+            Elevations::Tall {
+                height: vec![0; AREA],
+                water: vec![0; AREA],
+            }
+        } else {
+            Elevations::Standard {
+                height: vec![0; AREA],
+                water: vec![0; AREA],
+            }
+        };
+        Self {
+            x,
+            y,
+            min,
+            max,
+            elevations,
+            terrain: vec![0; AREA],
+            layers: BTreeMap::new(),
+        }
+    }
+    pub fn build_limits(&self) -> (i32, i32) {
+        (self.min, self.max)
+    }
+    pub fn raw_height(&self, x: usize, y: usize) -> i32 {
+        let i = index(x, y);
+        match &self.elevations {
+            Elevations::Standard { height, .. } => height[i] as i32,
+            Elevations::Tall { height, .. } => height[i],
+        }
+    }
+    pub fn set_raw_height(&mut self, x: usize, y: usize, raw: i32) {
+        let i = index(x, y);
+        match &mut self.elevations {
+            Elevations::Standard { height, .. } => height[i] = raw as u16,
+            Elevations::Tall { height, .. } => height[i] = raw,
+        }
+    }
+    pub fn height(&self, x: usize, y: usize) -> f32 {
+        self.raw_height(x, y) as f32 / 256. + self.min as f32
+    }
+    pub fn int_height(&self, x: usize, y: usize) -> i32 {
+        (self.height(x, y) + 0.5).floor() as i32
+    }
+    pub fn set_height(&mut self, x: usize, y: usize, z: f32) {
+        self.set_raw_height(x, y, ((z - self.min as f32) * 256.) as i32);
+    }
+    pub fn water_level(&self, x: usize, y: usize) -> i32 {
+        let i = index(x, y);
+        self.min
+            + match &self.elevations {
+                Elevations::Standard { water, .. } => water[i] as i32,
+                Elevations::Tall { water, .. } => water[i] as i32,
+            }
+    }
+    pub fn set_water_level(&mut self, x: usize, y: usize, z: i32) {
+        let i = index(x, y);
+        let raw = z.wrapping_sub(self.min);
+        match &mut self.elevations {
+            Elevations::Standard { water, .. } => water[i] = raw as u8,
+            Elevations::Tall { water, .. } => water[i] = raw as u16,
+        }
+    }
+    pub fn terrain(&self, x: usize, y: usize) -> u8 {
+        self.terrain[index(x, y)]
+    }
+    pub fn set_terrain(&mut self, x: usize, y: usize, ordinal: u8) {
+        self.terrain[index(x, y)] = ordinal;
+    }
+    pub fn layers(&self) -> impl Iterator<Item = Layer> + '_ {
+        self.layers.keys().copied()
+    }
+    pub fn clear_layer(&mut self, layer: Layer) {
+        self.layers.remove(&layer);
+    }
+    pub fn value(&self, layer: Layer, x: usize, y: usize) -> u8 {
+        let (offset, shift, mask) = layer.address(x, y);
+        self.layers
+            .get(&layer)
+            .map_or(layer.default, |values| (values[offset] >> shift) & mask)
+    }
+    pub fn set_value(&mut self, layer: Layer, x: usize, y: usize, value: u8) {
+        let (offset, shift, mask) = layer.address(x, y);
+        assert!(value <= mask);
+        if value == layer.default && !self.layers.contains_key(&layer) {
+            return;
+        }
+        let byte = &mut self.layers.entry(layer).or_insert_with(|| layer.storage())[offset];
+        *byte = (*byte & !(mask << shift)) | (value << shift);
+    }
+    pub fn bit(&self, layer: Layer, x: usize, y: usize) -> bool {
+        assert!(matches!(layer.size, DataSize::Bit | DataSize::BitPerChunk));
+        self.value(layer, x, y) != 0
+    }
+    pub fn clear_layer_at(&mut self, layer: Layer, x: usize, y: usize) {
+        self.set_value(layer, x, y, layer.default)
+    }
+    pub fn chunk_present(&self, x: usize, y: usize) -> bool {
+        !self.bit(READ_ONLY, x, y) && !self.bit(NOT_PRESENT, x, y)
+    }
+}
