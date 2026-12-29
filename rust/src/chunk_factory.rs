@@ -95,6 +95,11 @@ pub struct Materials {
 
 /// A terrain palette owns the platform-specific states and procedural materials.
 pub trait TerrainPalette {
+    /// A constant result for every integer level strictly below the surface.
+    /// Procedural and stateful samplers must keep their individual calls.
+    fn fixed_subsurface(&mut self, _terrain: Terrain) -> Result<Option<MaterialId>> {
+        Ok(None)
+    }
     fn stored(&self, id: MaterialId) -> MaterialId {
         id
     }
@@ -162,13 +167,54 @@ pub trait TerrainPalette {
     }
 }
 
+/// All 256 vertical columns in x + 16 * z order. A single allocation
+/// keeps adjacent columns together while retaining contiguous height slices.
+#[derive(Clone, Default)]
+pub struct Columns(Vec<MaterialId>);
+
+impl Columns {
+    pub fn filled(height: usize, id: MaterialId) -> Self {
+        Self(vec![id; height * 256])
+    }
+    pub(crate) fn from_blocks(blocks: Vec<MaterialId>) -> Self {
+        assert!(blocks.len() % 256 == 0);
+        Self(blocks)
+    }
+    pub(crate) fn into_blocks(self) -> Vec<MaterialId> {
+        self.0
+    }
+    pub fn height(&self) -> usize {
+        self.0.len() / 256
+    }
+    pub fn iter(&self) -> std::slice::ChunksExact<'_, MaterialId> {
+        self.0.chunks_exact(self.height().max(1))
+    }
+    pub fn iter_mut(&mut self) -> std::slice::ChunksExactMut<'_, MaterialId> {
+        let height = self.height();
+        self.0.chunks_exact_mut(height.max(1))
+    }
+}
+impl std::ops::Index<usize> for Columns {
+    type Output = [MaterialId];
+    fn index(&self, i: usize) -> &Self::Output {
+        let h = self.height();
+        &self.0[i * h..][..h]
+    }
+}
+impl std::ops::IndexMut<usize> for Columns {
+    fn index_mut(&mut self, i: usize) -> &mut Self::Output {
+        let h = self.height();
+        &mut self.0[i * h..][..h]
+    }
+}
+
 #[derive(Clone)]
 pub struct Chunk {
     pub x: i32,
     pub z: i32,
     pub min: i32,
     pub max: i32,
-    pub columns: Vec<Vec<MaterialId>>,
+    pub columns: Columns,
     pub heights: [i32; 256],
     pub biomes: Vec<[u8; 16]>,
     pub terrain_populated: bool,
@@ -526,9 +572,13 @@ impl<'a> WorldPainterChunkFactory<'a> {
             col[0] = ids.bedrock;
         }
         let base = bottom.max(min + i32::from(!d.bottomless));
-        let boundary = d
-            .top_layer
-            .subsurface(x, y, h, |a, b| d.int_height_at(a, b));
+        let boundary = d.top_layer.subsurface(x, y, h, |a, b| {
+            if (a >> 7, b >> 7) == (tile.x, tile.y) {
+                Some(tile.int_height((a & 127) as usize, (b & 127) as usize))
+            } else {
+                d.int_height_at(a, b)
+            }
+        });
         let offset = |terrain, relative: bool| {
             if relative {
                 palette
@@ -543,6 +593,22 @@ impl<'a> WorldPainterChunkFactory<'a> {
         for (is_top, source, offset) in [(false, d.subsurface, sub), (true, terrain, top)] {
             if only_solid && !is_top {
                 continue;
+            }
+            // Both integer arguments receive the same pattern offset, so
+            // their wrapping difference is z - h throughout this span.
+            let last = boundary.min(max - 1);
+            if !is_top && base <= last && last < h && h.checked_sub(base).is_some() {
+                if let Some(id) = palette.fixed_subsurface(source)? {
+                    let stored = palette.stored(id);
+                    // Keep replace_block's section history for writes of air.
+                    if stored != ids.air {
+                        let end = (last + 1).min(limit);
+                        if base < end {
+                            col[(base - min) as usize..(end - min) as usize].fill(stored);
+                        }
+                        continue;
+                    }
+                }
             }
             let column = TerrainColumn {
                 base,
@@ -661,7 +727,7 @@ impl<'a> WorldPainterChunkFactory<'a> {
             z: cz,
             min,
             max,
-            columns: vec![vec![ids.air; (max - min) as usize]; 256],
+            columns: Columns::filled((max - min) as usize, ids.air),
             heights: [min; 256],
             biomes: vec![[0; 16]; ((max - 1).div_euclid(4) - min.div_euclid(4) + 1) as usize],
             terrain_populated: !(self.supports_population

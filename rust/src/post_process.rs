@@ -4,7 +4,7 @@ mod legacy;
 use crate::export::progress::{Pass, Reporter};
 use crate::{
     anvil::Result,
-    chunk_factory::{MaterialId, TerrainPalette},
+    chunk_factory::{Columns, MaterialId, TerrainPalette},
     export::Region,
     materials::{legacy_state, NamedPalette},
     object_stream::{Handle, Stream},
@@ -281,23 +281,68 @@ pub trait ColumnContext {
     }
 }
 
+// Only skip a bottom prefix of inert, dry solids. No block in the
+// prefix can change its predecessor, require support or admit a drop.
+// A custom material definition may override even a built-in name.
+fn stable_ground(p: &NamedPalette, id: MaterialId) -> bool {
+    let m = p.properties(id);
+    !m.very_insubstantial
+        && !m.insubstantial
+        && !m.empty
+        && !m.any_water
+        && !m.lava
+        && !m.leaf
+        && !m.vegetation
+        && m.snowy.is_none()
+        && matches!(
+            p.name(id),
+            "bedrock"
+                | "stone"
+                | "dirt"
+                | "deepslate"
+                | "andesite"
+                | "granite"
+                | "diorite"
+                | "tuff"
+                | "sandstone"
+                | "netherrack"
+                | "end_stone"
+                | "clay"
+        )
+}
+
+struct FluidColumn {
+    x: i32,
+    y: i32,
+    levels: std::ops::Range<usize>,
+}
+
 struct RegionColumn<'a> {
     region: &'a mut Region,
-    col: &'a mut [MaterialId],
+    columns: &'a mut Columns,
+    index: usize,
+    height: usize,
     x: i32,
     y: i32,
     min: i32,
 }
 impl ColumnContext for RegionColumn<'_> {
     fn read(&mut self, _: &mut NamedPalette, i: usize) -> Result<MaterialId> {
-        Ok(self.col[i])
+        Ok(self.columns[self.index][i])
     }
-    fn height(&mut self, p: &NamedPalette) -> Result<usize> {
-        Ok(p.highest_non_air(self.col).map_or(0, |i| i + 1))
+    fn height(&mut self, _: &NamedPalette) -> Result<usize> {
+        Ok(self.height)
     }
     fn isolated(&mut self, p: &NamedPalette, i: usize) -> Result<bool> {
         let z = self.min + i as i32;
-        Ok(sides(self.x, self.y).into_iter().all(|(a, b)| {
+        // Only fire needs horizontal reads. Make the current chunk visible
+        // to the same region lookup used across chunk boundaries.
+        let key = (self.x >> 4, self.y >> 4);
+        std::mem::swap(
+            self.columns,
+            &mut self.region.chunks.get_mut(&key).unwrap().columns,
+        );
+        let isolated = sides(self.x, self.y).into_iter().all(|(a, b)| {
             self.region.block(a, b, z).is_none_or(|v| {
                 if p.numbered() {
                     // Nonzero metadata on air does not support fire.
@@ -306,10 +351,15 @@ impl ColumnContext for RegionColumn<'_> {
                     p.properties(v).empty
                 }
             })
-        }))
+        });
+        std::mem::swap(
+            self.columns,
+            &mut self.region.chunks.get_mut(&key).unwrap().columns,
+        );
+        Ok(isolated)
     }
     fn write(&mut self, p: &NamedPalette, i: usize, id: MaterialId) -> Result<()> {
-        if !p.numbered() && id == p.materials().air && self.col[i] != id {
+        if !p.numbered() && id == p.materials().air && self.columns[self.index][i] != id {
             self.region
                 .chunks
                 .get_mut(&(self.x >> 4, self.y >> 4))
@@ -317,7 +367,7 @@ impl ColumnContext for RegionColumn<'_> {
                 .nbt
                 .mark_removed_block(self.min, self.min + i as i32);
         }
-        self.col[i] = id;
+        self.columns[self.index][i] = id;
         Ok(())
     }
 }
@@ -465,36 +515,80 @@ impl PostProcessor {
                     && (bounds.lo[1] >> 4..=bounds.hi[1] >> 4).contains(&cy)
             })
             .collect();
+        let ground: Vec<_> = if p.numbered() || bounds.lo[2] != i32::MIN {
+            Vec::new()
+        } else {
+            (0..p.state_count())
+                .map(|id| stable_ground(p, id as MaterialId))
+                .collect()
+        };
+        let schedule = !p.numbered() && (self.flow_water || self.flow_lava);
+        let mut wet = std::collections::BTreeMap::new();
         // Neighbour checks (notably unsupported fire) see the results of
         // earlier columns even across chunk boundaries.
         for (key, dx) in crate::export::column_strips(&keys) {
             if report.observer.is_some() {
                 emit(key.0 * 16 + dx as i32 - bounds.lo[0], false)?;
             }
-            let min = r.chunks[&key].min;
-            for dy in 0..16 {
-                let i = dx + 16 * dy;
+            let mut pending = schedule.then(|| wet.entry(key).or_insert_with(Vec::new));
+            let chunk = r.chunks.get_mut(&key).unwrap();
+            let min = chunk.min;
+            let mut columns = std::mem::take(&mut chunk.columns);
+            let len = columns.height();
+            let result = (0..16).try_for_each(|dy| -> Result<()> {
+                let index = dx + 16 * dy;
                 let (x, y) = (key.0 * 16 + dx as i32, key.1 * 16 + dy as i32);
                 if !bounds.contains(x, y) {
-                    continue;
+                    return Ok(());
                 }
-                let mut col = std::mem::take(&mut r.chunks.get_mut(&key).unwrap().columns[i]);
-                let len = col.len();
-                let result = self.process_column(
+                let height = p.highest_non_air(&columns[index]).map_or(0, |i| i + 1);
+                let mut range = bounds.vertical(min, height);
+                // Java skips the bottom of the requested volume for ticks.
+                // The first level above a skipped prefix is still eligible.
+                let first_tick = range.start + 1;
+                if !ground.is_empty() && range.start == 0 {
+                    range.start = columns[index][..range.end]
+                        .iter()
+                        .position(|&id| !ground[id as usize])
+                        .unwrap_or(range.end);
+                }
+                if range.is_empty() {
+                    return Ok(());
+                }
+                self.process_column(
                     &mut RegionColumn {
                         region: r,
-                        col: &mut col,
+                        columns: &mut columns,
+                        index,
+                        height,
                         x,
                         y,
                         min,
                     },
                     p,
                     len,
-                    bounds.vertical(min, len),
-                );
-                r.chunks.get_mut(&key).unwrap().columns[i] = col;
-                result?;
-            }
+                    range.clone(),
+                )?;
+                // Drops only write downwards and stop at the solid prefix.
+                // Remember wet columns in chunk-local X/Y order. No later
+                // column can edit this one, but its neighbours may change.
+                if let Some(list) = &mut pending {
+                    let col = &columns[index];
+                    let start = first_tick.max(range.start);
+                    if let Some(first) =
+                        (start..range.end).find(|&i| self.flows(p.properties(col[i])))
+                    {
+                        list.push(FluidColumn {
+                            x,
+                            y,
+                            levels: first..range.end,
+                        });
+                    }
+                }
+                Ok(())
+            });
+            r.chunks.get_mut(&key).unwrap().columns = columns;
+            result?;
         }
         emit(512, false)?;
         if self.flow_water || self.flow_lava {
@@ -508,19 +602,26 @@ impl PostProcessor {
                 }
                 return emit(1024, true);
             }
-            for key in keys {
+            for (key, pending) in wet {
                 if report.observer.is_some() {
                     emit(512 + key.0 * 16 - bounds.lo[0], true)?;
                 }
+                if pending.is_empty() {
+                    continue;
+                }
                 let mut ticks =
                     std::mem::take(&mut r.chunks.get_mut(&key).unwrap().nbt.fluid_ticks);
-                self.fluid_ticks(r, key, p, bounds, &mut ticks);
+                self.fluid_ticks(r, key, p, pending, &mut ticks);
                 r.chunks.get_mut(&key).unwrap().nbt.fluid_ticks = ticks;
             }
             emit(1024, true)
         } else {
             report.fraction(Pass::Post, 1.)
         }
+    }
+
+    fn flows(&self, m: crate::block_properties::Properties) -> bool {
+        (self.flow_water && m.any_water) || (self.flow_lava && m.lava)
     }
 
     // PostProcessor.isWaterContained/isLavaContained and MC118AnvilChunk.addFluidTick.
@@ -530,7 +631,7 @@ impl PostProcessor {
         r: &Region,
         key: (i32, i32),
         p: &NamedPalette,
-        bounds: Bounds,
+        pending: Vec<FluidColumn>,
         ticks: &mut Vec<fastnbt::Value>,
     ) {
         use fastnbt::{nbt, Value};
@@ -548,55 +649,44 @@ impl PostProcessor {
                 }
             }
         }
-        for dx in 0..16 {
-            for dy in 0..16 {
-                let (x, y) = (key.0 * 16 + dx, key.1 * 16 + dy);
-                if !bounds.contains(x, y) {
+        for FluidColumn { x, y, levels } in pending {
+            let col = &c.columns[((x & 15) + (y & 15) * 16) as usize];
+            for i in levels {
+                let id = col[i];
+                let m = p.properties(id);
+                if !self.flows(m) {
                     continue;
                 }
-                let col = &c.columns[(dx + dy * 16) as usize];
-                let Some(top) = p.highest_non_air(col) else {
+                let water = self.flow_water && m.any_water;
+                let z = c.min + i as i32;
+                if contained(r, p, x, y, z, col[i - 1], water) {
                     continue;
-                };
-                for i in bounds.vertical(c.min, top + 1).skip(1) {
-                    let id = col[i];
-                    let m = p.properties(id);
-                    let water = self.flow_water && m.any_water;
-                    if !water && !(self.flow_lava && m.lava) {
-                        continue;
-                    }
-                    let z = c.min + i as i32;
-                    if contained(r, p, x, y, z, col[i - 1], water) {
-                        continue;
-                    }
-                    let fluid = if water {
-                        if m.contains_water {
-                            "minecraft:water"
-                        } else {
-                            "minecraft:flowing_water"
-                        }
-                    } else if property(p.state(id), "level")
-                        .is_none_or(|v| v.parse::<i32>() == Ok(0))
-                    {
-                        "minecraft:lava"
+                }
+                let fluid = if water {
+                    if m.contains_water {
+                        "minecraft:water"
                     } else {
-                        "minecraft:flowing_lava"
-                    };
-                    let old = positions.get(&(x, z, y)).copied();
-                    if let Some(index) = old {
-                        if let Value::Compound(fields) = &ticks[index] {
-                            if matches!(fields.get("i"),Some(Value::String(name)) if name==fluid) {
-                                continue;
-                            }
+                        "minecraft:flowing_water"
+                    }
+                } else if property(p.state(id), "level").is_none_or(|v| v.parse::<i32>() == Ok(0)) {
+                    "minecraft:lava"
+                } else {
+                    "minecraft:flowing_lava"
+                };
+                let old = positions.get(&(x, z, y)).copied();
+                if let Some(index) = old {
+                    if let Value::Compound(fields) = &ticks[index] {
+                        if matches!(fields.get("i"),Some(Value::String(name)) if name==fluid) {
+                            continue;
                         }
                     }
-                    let delay = fluid_tick_delay(c.nbt.named_biomes);
-                    let tick = nbt!({"x":x,"y":z,"z":y,"i":fluid,"p":0i32,"t":delay});
-                    if let Some(index) = old {
-                        removed.push(index);
-                    }
-                    ticks.push(tick);
                 }
+                let delay = fluid_tick_delay(c.nbt.named_biomes);
+                let tick = nbt!({"x":x,"y":z,"z":y,"i":fluid,"p":0i32,"t":delay});
+                if let Some(index) = old {
+                    removed.push(index);
+                }
+                ticks.push(tick);
             }
         }
         if !removed.is_empty() {

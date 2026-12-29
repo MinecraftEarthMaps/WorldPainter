@@ -220,7 +220,17 @@ impl NamedPalette {
                 .iter()
                 .rposition(|&id| numbers[id as usize].is_none_or(|n| (n >> 4) as u8 != 0))
         } else {
-            column.iter().rposition(|&id| id != self.basic.air)
+            // Compare a section at a time through the empty sky. The top
+            // section and any partial section still use exact block indices.
+            let air = self.basic.air;
+            let mut rest = column;
+            while let Some((last, lower)) = rest.split_last_chunk::<16>() {
+                if *last != [air; 16] {
+                    break;
+                }
+                rest = lower;
+            }
+            rest.iter().rposition(|&id| id != air)
         }
     }
     pub(crate) fn numbered(&self) -> bool {
@@ -650,6 +660,19 @@ pub enum SurfaceObject {
 }
 
 impl NamedPalette {
+    fn fixed_layer(&mut self, terrain: Terrain, depth: usize) -> Result<Option<MaterialId>> {
+        let index = terrain.0 as usize;
+        if let Some(id) = self.fixed_ids[index][depth] {
+            return Ok(Some(id));
+        }
+        let Some(layers) = terrain.fixed_layers() else {
+            return Ok(None);
+        };
+        let id = self.intern(layers[depth])?;
+        self.fixed_ids[index][depth] = Some(id);
+        Ok(Some(id))
+    }
+
     fn sample_terrain(&mut self, seed: i64, p: Sample, integer: Option<i32>) -> Result<MaterialId> {
         let (x, y) = (p.x, p.y);
         let z = integer.unwrap_or_else(|| crate::tile::round_height(p.z));
@@ -702,17 +725,9 @@ impl NamedPalette {
             Terrain::GRASS_PATH if self.legacy_path => "grass_path",
             Terrain::GRASS_PATH => "dirt_path",
             terrain => {
-                let index = terrain.0 as usize;
-                let depth = usize::from(dz < 0);
-                if let Some(id) = self.fixed_ids[index][depth] {
-                    return Ok(id);
-                }
-                let layers = terrain
-                    .fixed_layers()
-                    .ok_or_else(|| format!("Unconfigured terrain ordinal {}", terrain.0))?;
-                let id = self.intern(layers[depth])?;
-                self.fixed_ids[index][depth] = Some(id);
-                return Ok(id);
+                return self
+                    .fixed_layer(terrain, usize::from(dz < 0))?
+                    .ok_or_else(|| format!("Unconfigured terrain ordinal {}", terrain.0).into());
             }
         };
         self.intern(state)
@@ -720,6 +735,17 @@ impl NamedPalette {
 }
 
 impl TerrainPalette for NamedPalette {
+    fn fixed_subsurface(&mut self, terrain: Terrain) -> Result<Option<MaterialId>> {
+        if self
+            .custom
+            .get(terrain.0 as usize)
+            .is_some_and(Option::is_some)
+        {
+            return Ok(None);
+        }
+        self.fixed_layer(terrain, 1)
+    }
+
     fn stored(&self, id: MaterialId) -> MaterialId {
         self.storage[id as usize]
     }

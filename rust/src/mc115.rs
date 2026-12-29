@@ -18,7 +18,7 @@ fn section(c: &Chunk, p: &NamedPalette, y: i32) -> Result<Option<Value>> {
     let mut indices = Vec::with_capacity(4096);
     let start = (16 * y) as usize;
     for h in start..start + 16 {
-        for col in &c.columns {
+        for col in c.columns.iter() {
             let id = col[h];
             let index = *reverse.entry(id).or_insert_with(|| {
                 palette.push(id);

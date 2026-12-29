@@ -2,7 +2,7 @@
 //! AbstractWorldExporter.mergeCeilingChunk, InvertedChunk and InvertedWorld.
 use crate::{
     anvil::Result,
-    chunk_factory::{Chunk, MaterialId, TerrainPalette, WorldPainterChunkFactory},
+    chunk_factory::{Chunk, Columns, MaterialId, TerrainPalette, WorldPainterChunkFactory},
     export::{Region, SecondPassLayerExporter},
     materials::NamedPalette,
 };
@@ -224,7 +224,7 @@ impl Ceiling<'_> {
                 z: source.z,
                 min,
                 max: source.max,
-                columns: vec![vec![p.materials().air; (source.max - min) as usize]; 256],
+                columns: Columns::filled((source.max - min) as usize, p.materials().air),
                 biomes: vec![[0; 16]; source.biomes.len()],
                 heights: [min; 256],
                 // A ceiling merged into a hole starts with a fresh platform
@@ -240,7 +240,12 @@ impl Ceiling<'_> {
         let track_entities =
             !source.nbt.block_entities.is_empty() || !dest.nbt.block_entities.is_empty();
         let mut moved = std::collections::BTreeSet::new();
-        for (index, (column, ceiling)) in dest.columns.iter_mut().zip(&source.columns).enumerate() {
+        for (index, (column, ceiling)) in dest
+            .columns
+            .iter_mut()
+            .zip(source.columns.iter())
+            .enumerate()
+        {
             for i in usize::from(!bottomless && !(span == 1 && overwrite_top))..span {
                 let old = p.properties(column[i]);
                 let top = overwrite_top && i == span - 1;
@@ -357,7 +362,7 @@ impl Ceiling<'_> {
         for c in r.chunks.values_mut() {
             let view = c.nbt.ceiling.take().expect("ceiling pass chunk");
             let mut saved = view.tail.as_slice();
-            for col in &mut c.columns {
+            for col in c.columns.iter_mut() {
                 let (restore, rest) = saved.split_at((max - self.height) as usize);
                 col[span..].copy_from_slice(restore);
                 saved = rest;

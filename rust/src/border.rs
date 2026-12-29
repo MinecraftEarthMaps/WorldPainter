@@ -2,7 +2,7 @@
 //! AbstractWorldExporter border scheduling, BorderChunkFactory and WallChunk.
 use crate::{
     anvil::Result,
-    chunk_factory::{Chunk, TerrainPalette, WorldPainterChunkFactory},
+    chunk_factory::{Chunk, Columns, TerrainPalette, WorldPainterChunkFactory},
     dimension::{Dimension, Realm},
     export::Coordinates,
     materials::NamedPalette,
@@ -301,7 +301,7 @@ impl Edges {
             z,
             min,
             max,
-            columns: vec![vec![fill; (max - min) as usize]; 256],
+            columns: Columns::filled((max - min) as usize, fill),
             heights: [height; 256],
             biomes: vec![[biome; 16]; ((max - 1).div_euclid(4) - min.div_euclid(4) + 1) as usize],
             terrain_populated: wall || !(f.supports_population && d.populate),
@@ -354,7 +354,7 @@ impl Edges {
                 }
             }
             if let Some(roof) = f.roof {
-                for col in &mut c.columns {
+                for col in c.columns.iter_mut() {
                     *col.last_mut().unwrap() = roof;
                 }
             }
@@ -364,7 +364,7 @@ impl Edges {
                 }
             }
         } else if let Some(roof) = f.roof {
-            for col in &mut c.columns {
+            for col in c.columns.iter_mut() {
                 *col.last_mut().unwrap() = roof;
             }
         }

@@ -64,8 +64,8 @@ impl Record {
     fn pack(c: Chunk) -> Self {
         let blocks = c
             .columns
+            .into_blocks()
             .into_iter()
-            .flatten()
             .flat_map(u16::to_le_bytes)
             .map(|v| v as i8)
             .collect();
@@ -132,15 +132,12 @@ impl Record {
         if span == 0 || self.blocks.len() != span * 512 || self.biomes.len() % 16 != 0 {
             return Err("invalid staged chunk".into());
         }
-        let columns = self
-            .blocks
-            .chunks_exact(span * 2)
-            .map(|col| {
-                col.chunks_exact(2)
-                    .map(|b| u16::from_le_bytes([b[0] as u8, b[1] as u8]))
-                    .collect()
-            })
-            .collect();
+        let columns = crate::chunk_factory::Columns::from_blocks(
+            self.blocks
+                .chunks_exact(2)
+                .map(|b| u16::from_le_bytes([b[0] as u8, b[1] as u8]))
+                .collect(),
+        );
         let biomes = self
             .biomes
             .chunks_exact(16)
