@@ -31,6 +31,7 @@ mod script_paths;
 mod subsurface;
 mod surface;
 mod bo2;
+mod plants;
 mod fixup;
 mod volume;
 
@@ -244,6 +245,7 @@ fn run(args: Vec<String>, dir: String) -> Result<()> {
         subsurface::install(&globals)?;
         surface::install(&globals)?;
         bo2::install(&globals)?;
+        plants::install(&globals)?;
         fixup::install(&globals)?;
         heights::install_noise(&globals, host.clone())?;
         let maps = host.clone();
@@ -322,7 +324,9 @@ fn run(args: Vec<String>, dir: String) -> Result<()> {
             Func::from(|index: usize, growth: i32, legacy: bool| {
                 wp_slope::plants::RealisedPlant::new(index, growth, legacy).map(|plant| {
                     let height = plant.height();
-                    rquickjs::prelude::List((height, Func::from(move |z: i32| plant.state(z))))
+                    rquickjs::prelude::List((height, Func::from(move |z: i32, growth: rquickjs::function::Opt<i32>| {
+                        plant.state_at_growth(z, growth.0)
+                    })))
                 })
             }),
         )?;

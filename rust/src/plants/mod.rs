@@ -2,6 +2,7 @@
 //! PlantLayer, its weighted provider and PlantLayerExporter.
 mod catalog;
 mod foundation;
+pub mod placement;
 use crate::{
     anvil::Result,
     chunk_factory::{MaterialId, TerrainPalette},
@@ -21,7 +22,7 @@ use crate::{
         World2,
     },
 };
-use foundation::{foundation, Category};
+pub use foundation::Foundation;
 
 /// AbstractCavesExporter selects the species and growth using the cave
 /// RNG. Plant.realise uses Plants.RANDOM separately, as in PlantLayer.
@@ -214,10 +215,16 @@ impl RealisedPlant {
     }
     /// None denotes the numbered double-plant upper half (175:8).
     pub fn state(&self, z: i32) -> Option<String> {
+        self.state_at_growth(z, None)
+    }
+    pub fn state_at_growth(&self, z: i32, growth: Option<i32>) -> Option<String> {
         if self.legacy && catalog::Variant::legacy_upper(self.name, z) {
             return None;
         }
-        Some(self.variant.state(self.name, self.growth, z))
+        Some(
+            self.variant
+                .state(self.name, growth.unwrap_or(self.growth), z),
+        )
     }
 }
 
@@ -283,9 +290,7 @@ impl PlantLayer {
         intensity: i32,
         seed: i64,
     ) -> Result<()> {
-        if z >= d.base().build_limits().1 - 1
-            || intensity < 100 && Random::new(seed).bounded(100) >= intensity
-        {
+        if z >= d.base().build_limits().1 - 1 || !placement::incidental(seed, intensity) {
             return Ok(());
         }
         let mut cache = Default::default();
@@ -310,90 +315,34 @@ impl PlantLayer {
         water: Option<i32>,
         rng: &mut Random,
     ) -> Result<()> {
-        let (index, mut growth) = self.pool.pick(rng)?;
+        let (index, growth) = self.pool.pick(rng)?;
         let name = catalog::PLANTS[index];
         let variant = catalog::Variant::pick(name);
-        let kind = foundation(name, w, [x, y, h], self.check);
-        // Only addFeatures permits rejected plants when rules are disabled.
-        // Incidental apply still requires a valid foundation.
-        if kind.is_none() && (!self.disable_block_rules || water.is_none()) {
-            return Ok(());
-        }
-        let kind = kind.unwrap_or(Category::Unrestricted);
+        let kind = foundation::foundation(index, w, [x, y, h], self.check);
         let max = w.d.base().build_limits().1;
-        let mut z = h + 1;
-        let ids = w.p.materials();
-        if kind == Category::Floating {
-            if water.is_none() {
-                z += 1;
-            }
-            loop {
-                z += 1;
-                if z >= max {
-                    return Ok(());
-                }
-                let props = w.p.properties(w.id([x, y, z]));
-                if !props.contains_water {
-                    if props.lava || !props.very_insubstantial {
-                        return Ok(());
-                    }
-                    break;
-                }
-            }
-        } else if kind != Category::Unrestricted {
-            if let Some(water) = water {
-                // PlantLayerExporter clears vegetation only up to the world's
-                // reported highest block. InvertedWorld can report no block
-                // even when the ceiling contains vegetation below zero.
-                let mut end = max;
-                if let Some(c) = w.region.chunks.get(&(x >> 4, y >> 4)) {
-                    if c.nbt.ceiling.is_some() {
-                        let index = ((x & 15) + 16 * (y & 15)) as usize;
-                        end = c
-                            .feature_top(index, w.p)
-                            .map_or(z, |i| c.min + i as i32 + 1);
-                    }
-                }
-                for a in z..end {
-                    let props = w.p.properties(w.id([x, y, a]));
-                    if !props.vegetation {
-                        break;
-                    }
-                    w.region.set_block(
-                        x,
-                        y,
-                        a,
-                        if props.contains_water {
-                            ids.water
-                        } else {
-                            ids.air
-                        },
-                    );
-                }
-                if kind == Category::Aquatic && {
-                    let bottom = variant.material(w.p, name, growth, 0)?;
-                    !w.p.properties(bottom).waterloggable
-                } {
-                    let available = water - h;
-                    if available <= 0 {
-                        return Ok(());
-                    }
-                    if catalog::height(name, growth) > available {
-                        growth = available;
-                        if catalog::height(name, growth) > available {
-                            return Ok(());
-                        }
-                    }
-                }
-            }
-            if kind == Category::Crops && w.p.name(w.id([x, y, h])) != "farmland" {
-                if !self.farmland {
-                    return Ok(());
-                }
-                w.region
-                    .set_block(x, y, h, w.p.intern("farmland[moisture=4]")?);
-            }
-        }
+        let mut column = placement::NativeColumn {
+            w,
+            point: [x, y, h],
+            water,
+            farmland: self.farmland,
+            name,
+            variant,
+            growth,
+        };
+        let Some(z) = placement::anchor(
+            &mut column,
+            kind,
+            h,
+            max,
+            water.is_some(),
+            self.disable_block_rules,
+        )?
+        else {
+            return Ok(());
+        };
+        let placement::NativeColumn {
+            growth, variant, ..
+        } = column;
         if catalog::height(name, growth) > max - z {
             return Ok(());
         }
@@ -402,7 +351,7 @@ impl PlantLayer {
             &object,
             Placement {
                 anchor: [x, y, z],
-                floating: kind == Category::Floating,
+                floating: kind == Some("FLOATING_PLANTS"),
                 transform: Transform::IDENTITY,
             },
         )
@@ -445,7 +394,7 @@ impl SecondPassLayerExporter for PlantLayer {
             if !t.layers().any(|l| l == self.layer) {
                 continue;
             }
-            let mut rng = Random::new(((t.x as i64) << 32) ^ t.y as i64 ^ d.seed());
+            let mut rng = Random::new(placement::tile_seed(d.seed(), t.x, t.y));
             for u in 0..128 {
                 for v in 0..128 {
                     if !t.bit(self.layer, u, v) {

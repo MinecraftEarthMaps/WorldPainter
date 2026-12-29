@@ -110,7 +110,13 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
     const trees=bind(types.get(layers+"TreeLayer"),"exporters.TreesExporter",AbstractLayerExporter,incidental,features);
     bind("SwampLand","trees.SwampLandExporter",trees,incidental,features);
     const Bo2=bind(types.get(layers+"Bo2Layer"),"bo2.Bo2LayerExporter",objects,incidental,features,true);
-    bind(types.get(layers+"plants.PlantLayer"),"plants.PlantLayerExporter",objects,incidental,features,true);
+    const PlantExporter=bind(types.get(layers+"plants.PlantLayer"),"plants.PlantLayerExporter",objects,incidental,features,true,
+        exporter=>{
+            let total=0;
+            for (const settings of exporter.layer.getConfiguredPlants().values()) total+=settings.occurrence;
+            if (total>2147483647) throw new Error("Total occurrence of plants configured on PlantLayer "+exporter.layer+" higher than 2147483647");
+            exporter.empty=total<=0;
+        });
     const Cover=bind(types.get(layers+"groundcover.GroundCoverLayer"),"groundcover.GroundCoverLayerExporter",
         AbstractLayerExporter,["first","incidental"],null,true,exporter=>{
             const settings=exporter.layer.getNoiseSettings();
@@ -352,6 +358,68 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
     const previewArgs=layers+"pockets.UndergroundPocketsLayer,int,int";
     for (const suffix of ["",","+root+"ColourScheme,"+root+"Terrain,"+root+"Platform"])
         Pockets["createPreview("+previewArgs+suffix+")"]=Pockets.createPreview;
+
+    const exportPlants=__exportPlants;
+    delete globalThis.__exportPlants;
+    function plantPass(exporter,area,world,point=null,intensity=0) {
+        if (exporter.empty) return null;
+        const {dimension:d,platform,layer}=exporter;
+        let seed=BigInt(d.getSeed());
+        if (point) seed+=BigInt(point.x)+BigInt(point.y)*4099n+BigInt(point.z)*65537n+BigInt(layer.hashCode());
+        const disabled=!point && String(types.get("java.lang.System").getProperty("org.pepsoft.worldpainter.enforceBlockRules")).toLowerCase()==="false";
+        const farmland=!point && layer.isGenerateFarmland(), check=!point && layer.isOnlyOnValidBlocks();
+        let provider=point ? null : layer.getObjectProvider(platform);
+        let tile,x,y,h,plant;
+        exportPlants({
+            area,point,intensity,disabled,seed:BigInt.asIntN(64,seed),min:world.getMinHeight(),max:world.getMaxHeight(),
+            tile(tx,ty) {
+                tile=d.getTile(tx,ty);
+                return tile!=null && tile.hasLayer(layer);
+            },
+            reset(value) {
+                provider ??= layer.getObjectProvider(platform);
+                provider.setSeed(BigInt(value));
+            },
+            height:(u,v)=>tile.getBitLayerValue(layer,u,v) ? tile.getIntHeight(u,v) : null,
+            select(a,b,height) {
+                x=a; y=b; h=height;
+                plant=provider.getObject();
+                return plant.isValidFoundation(world,x,y,h,point ? layer.isOnlyOnValidBlocks() : check)?.name() ?? null;
+            },
+            clear(z) {
+                if (z>world.getHighestNonAirBlock(x,y)) return false;
+                const m=world.getMaterialAt(x,y,z);
+                if (!m.vegetation) return false;
+                world.setMaterialAt(x,y,z,m.containsWater() ? Material.STATIONARY_WATER : Material.AIR);
+                return true;
+            },
+            floating(z) {
+                const m=world.getMaterialAt(x,y,z);
+                return m.containsWater() ? null : m.veryInsubstantial && !m.isNamed("minecraft:lava");
+            },
+            fit() {
+                if (plant.getMaterial(0,0,0).hasProperty(Material.WATERLOGGED)) return true;
+                const available=tile.getWaterLevel(x&127,y&127)-h;
+                if (available<=0) return false;
+                if (plant.getDimensions().z>available) plant=plant.realise(available,platform);
+                return plant.getDimensions().z<=available;
+            },
+            farmland(z) {
+                if (world.getMaterialAt(x,y,z).isNamed("minecraft:farmland")) return true;
+                if (!(point ? layer.isGenerateFarmland() : farmland)) return false;
+                world.setMaterialAt(x,y,z,Material.FARMLAND.withProperty(Material.MOISTURE,4));
+                return true;
+            },
+            render:z=>objects.renderObject(world,d,platform,plant,x,y,z,false)
+        });
+        return null;
+    }
+    PlantExporter.prototype.addFeatures=function(area,exportedArea,world) {
+        return plantPass(this,exportedArea,world);
+    };
+    PlantExporter.prototype.apply=function(location,intensity,exportedArea,world) {
+        return plantPass(this,exportedArea,world,location,intensity);
+    };
 
     const exportBo2=__exportBo2;
     delete globalThis.__exportBo2;
@@ -596,6 +664,6 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
     };
     // SecondPassLayerExporter supplies no-op methods for unused stages.
     for (const type of [Void,Cliff]) type.prototype.addFeatures=()=>null;
-    for (const type of [Frost,River,Annotations,Bo2]) type.prototype.carve=()=>null;
-    for (const type of [Void,Cliff,Frost,River,Annotations,Bo2]) type.prototype.render=()=>null;
+    for (const type of [Frost,River,Annotations,Bo2,PlantExporter]) type.prototype.carve=()=>null;
+    for (const type of [Void,Cliff,Frost,River,Annotations,Bo2,PlantExporter]) type.prototype.render=()=>null;
 };

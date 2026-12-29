@@ -3318,6 +3318,8 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     MixedMaterial.Mode = MaterialMode;
     // Plants.ALL_PLANTS indices are persisted in PlantLayer.settings.
     const [categoryNames,...plantRows] = call("plantCatalog").trimEnd().split("\n");
+    const plantCategory=__plantCategory;
+    delete globalThis.__plantCategory;
     const PlantCategory = enumType(categoryNames.split(","));
     class Plant {
         getName() { return this.name; }
@@ -3326,6 +3328,27 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         setAttribute() { throw new Error("UnsupportedOperationException: Plant is unmodifiable"); }
         toString() { return this.name; }
         getCategories() { return this.categories.slice(); }
+        isValidFoundation(world,x,y,z,check) {
+            const base=world.getMaterialAt(x,y,z), realised=this!==Plants.ALL_PLANTS[this.index];
+            const special=this===Plants.PUMPKIN || this===Plants.MELON || realised &&
+                [Plants.NETHER_WART,Plants.CARVED_PUMPKIN,Plants.JACK_O_LANTERN].includes(Plants.ALL_PLANTS[this.index]);
+            let sides=true;
+            const category=this.categories[0];
+            if (category===PlantCategory.CACTUS || category===PlantCategory.SUGAR_CANE) {
+                const around=[[x-1|0,y],[x,y-1|0],[x+1|0,y],[x,y+1|0]];
+                sides=category===PlantCategory.SUGAR_CANE ?
+                    around.some(([a,b])=>world.getMaterialAt(a,b,z).containsWater()) :
+                    around.every(([a,b])=>{
+                        const m=world.getMaterialAt(a,b,z+1|0);
+                        return !m.isNamed("minecraft:cactus") && m.veryInsubstantial;
+                    });
+            }
+            const above=special ? Material.AIR : world.getMaterialAt(x,y,z+1|0);
+            const result=plantCategory({index:this.index,realised,check:!!check,soil:base.name,
+                solid:base.solid,opaque:base.opaque,natural:base.natural,sides,
+                wet:above.containsWater(),lava:above.isNamed("minecraft:lava")});
+            return result==null ? null : PlantCategory.valueOf(result);
+        }
         getDefaultGrowth() { return this.defaultGrowth; }
         getMaxGrowth() { return this.maxGrowth; }
         getDimensions() { return new Point3i(1,1,this.height); }
@@ -3337,6 +3360,14 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         prepareForExport() {}
         clone() { return this; }
         realise(growth,platform) {
+            // Re-sizing a realised aquatic plant keeps the original random
+            // kelp age or dripleaf facing while moving its top block.
+            const template=Plants.ALL_PLANTS[this.index];
+            if (this!==template && (template===Plants.KELP || template===Plants.BIG_DRIPLEAF)) {
+                const source=this.sourceState ?? this.stateAt;
+                return Object.assign(Object.create(template),{height:growth|0,defaultGrowth:this.defaultGrowth,
+                    sourceState:source,stateAt:z=>source(z,growth|0)});
+            }
             // SimplePlant inherits Plant.realise(), which returns the same
             // object. The two carved pumpkins override it to randomise facing.
             if (this.maxGrowth===1 && this.height===1 && this!==Plants.CARVED_PUMPKIN && this!==Plants.JACK_O_LANTERN)
