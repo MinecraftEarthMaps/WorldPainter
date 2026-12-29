@@ -35,6 +35,8 @@ pub struct WorldExportSettings {
     pub skip: HashSet<Step>,
     /// Local files or directories to search for data packs referenced by the project.
     pub data_packs: Vec<std::path::PathBuf>,
+    /// CSV files or directories overriding WorldPainter's materials directory.
+    pub materials: Vec<std::path::PathBuf>,
 }
 
 impl Stream {

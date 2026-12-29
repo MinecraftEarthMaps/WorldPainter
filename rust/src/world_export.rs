@@ -439,6 +439,7 @@ impl World2 {
     fn passes<'a>(
         &self,
         options: &WorldExportSettings,
+        definitions: &std::sync::Arc<crate::block_properties::CustomMaterials>,
         project: &ProjectDimension,
         anchor: &crate::world_io::Anchor,
         pending: &mut BTreeSet<String>,
@@ -460,7 +461,7 @@ impl World2 {
         factory.column_biomes = version == 2230;
         factory.top_relative = s.string_field(h, "topLayerAnchor") == Some("TERRAIN");
         factory.subsurface_relative = s.string_field(h, "subsurfaceLayerAnchor") == Some("TERRAIN");
-        let mut palette = NamedPalette::new(d.seed());
+        let mut palette = NamedPalette::with_definitions(d.seed(), definitions.clone());
         if version <= 1343 {
             palette.use_numbers();
         }
@@ -525,6 +526,10 @@ impl World2 {
         let version = self.export_version()?;
         let time = SystemTime::now().duration_since(UNIX_EPOCH)?;
         let mut pending = BTreeSet::new();
+        let definitions = std::sync::Arc::new(crate::block_properties::CustomMaterials::load(
+            &options.materials,
+            &mut pending,
+        )?);
         let mut dimensions = BTreeMap::new();
         let limits = self.level_limits(version)?;
         let (level, generation) =
@@ -588,8 +593,15 @@ impl World2 {
             if let Some(master) = self.master(a.dim) {
                 self.attach_master(surface.to_mut(), master, selection, &mut pending)?;
             }
-            let (mut factory, mut palette, mut second_pass) =
-                self.passes(options, project, a, &mut pending, &mut used, &surface)?;
+            let (mut factory, mut palette, mut second_pass) = self.passes(
+                options,
+                &definitions,
+                project,
+                a,
+                &mut pending,
+                &mut used,
+                &surface,
+            )?;
             let ceiling_project = self.dimensions.get(&crate::world_io::Anchor {
                 invert: true,
                 ..a.clone()
@@ -601,6 +613,7 @@ impl World2 {
                 if let (Some(upper), Some(dim)) = (ceiling_project, upper_dimension.as_deref()) {
                     let (factory, palette, layers) = self.passes(
                         options,
+                        &definitions,
                         upper,
                         &crate::world_io::Anchor {
                             invert: true,

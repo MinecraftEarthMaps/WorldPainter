@@ -2,7 +2,12 @@
 //! MaterialImporter CSV definitions, scoped to a native export.
 use super::{matches_selector, Properties};
 use crate::anvil::Result;
-use std::{collections::HashMap, fs, path::Path};
+use std::{
+    collections::BTreeSet,
+    collections::HashMap,
+    fs,
+    path::{Path, PathBuf},
+};
 
 #[derive(Default)]
 pub struct CustomMaterials {
@@ -10,7 +15,90 @@ pub struct CustomMaterials {
     entities: HashMap<String, Vec<String>>,
 }
 
+fn config_dir() -> Option<PathBuf> {
+    let snapshot = include_str!("../../../WorldPainter/pom.xml")
+        .split_once("<version>")?
+        .1
+        .split_once("</version>")?
+        .0
+        .ends_with("-SNAPSHOT");
+    let app = if snapshot {
+        "WorldPainter [SNAPSHOT]"
+    } else {
+        "WorldPainter"
+    };
+    let env = |name| {
+        std::env::var_os(name)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+    };
+    if cfg!(windows) {
+        if let Some(base) = env("APPDATA") {
+            return Some(base.join(app));
+        }
+    }
+    let home = env("HOME").or_else(|| env("USERPROFILE"))?;
+    if cfg!(target_os = "macos") {
+        return Some(home.join("Library/Application Support").join(app));
+    }
+    let name = if snapshot {
+        "worldpainter-snapshot"
+    } else {
+        "worldpainter"
+    };
+    let old = home.join(format!(".{name}"));
+    Some(if old.is_dir() {
+        old
+    } else {
+        env("XDG_DATA_HOME")
+            .unwrap_or_else(|| home.join(".local/share"))
+            .join(name)
+    })
+}
+
 impl CustomMaterials {
+    pub(crate) fn load(sources: &[PathBuf], pending: &mut BTreeSet<String>) -> Result<Self> {
+        let mut result = Self::default();
+        let defaults;
+        let sources = if sources.is_empty() {
+            let Some(dir) = config_dir()
+                .map(|p| p.join("materials"))
+                .filter(|p| p.is_dir())
+            else {
+                return Ok(result);
+            };
+            defaults = [dir];
+            &defaults[..]
+        } else {
+            sources
+        };
+        let mut files = BTreeSet::new();
+        for source in sources {
+            if source.is_dir() {
+                for entry in fs::read_dir(source)? {
+                    let path = entry?.path();
+                    if path.is_file()
+                        && path
+                            .extension()
+                            .is_some_and(|s| s.eq_ignore_ascii_case("csv"))
+                    {
+                        files.insert(path);
+                    }
+                }
+            } else if source.is_file() {
+                files.insert(source.clone());
+            } else {
+                return Err(format!("missing material source {}", source.display()).into());
+            }
+        }
+        for file in files {
+            if let Err(e) = result.import(&file) {
+                pending.insert(format!("custom materials {}: {e}", file.display()));
+            }
+        }
+        Ok(result)
+    }
+
     /// Like MaterialImporter, retain rows preceding a malformed definition.
     pub fn import(&mut self, path: &Path) -> Result<()> {
         let mut csv = csv::ReaderBuilder::new()

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Named block states and seeded Terrain.java material selection.
-use crate::block_properties::Properties;
+use crate::block_properties::{CustomMaterials, Properties};
 use crate::{
     anvil::Result,
     chunk_factory::{MaterialId, Materials, Sample, TerrainPalette},
@@ -9,8 +9,10 @@ use crate::{
     terrain::Terrain,
 };
 use std::collections::HashMap;
+use std::sync::Arc;
 
 pub struct NamedPalette {
+    pub(crate) definitions: Arc<CustomMaterials>,
     numbers: Option<Vec<Option<u16>>>,
     exact_ids: HashMap<u16, MaterialId>,
     raised: HashMap<MaterialId, MaterialId>,
@@ -66,6 +68,9 @@ impl NamedPalette {
         mesa
     }
     pub fn new(seed: i64) -> Self {
+        Self::with_definitions(seed, Arc::default())
+    }
+    pub(crate) fn with_definitions(seed: i64, definitions: Arc<CustomMaterials>) -> Self {
         let states: Vec<_> = [
             "air",
             "bedrock",
@@ -85,7 +90,8 @@ impl NamedPalette {
             exact_ids: HashMap::new(),
             raised: HashMap::new(),
             seed,
-            properties: states.iter().map(|s| Properties::resolve(s)).collect(),
+            properties: states.iter().map(|s| definitions.resolve(s)).collect(),
+            definitions,
             states,
             ids,
             basic: Materials {
@@ -180,7 +186,7 @@ impl NamedPalette {
         if let Some(numbers) = &mut self.numbers {
             numbers.push(crate::numbered::numeric(state));
         }
-        self.properties.push(Properties::resolve(state));
+        self.properties.push(self.definitions.resolve(state));
         self.states.push(state.to_owned());
         self.ids.insert(state.to_owned(), id);
         Ok(id)

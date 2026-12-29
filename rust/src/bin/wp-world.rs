@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use std::{env, fs::File, io::BufReader, path::Path};
 use wp_slope::{anvil::Result, export_settings::WorldExportSettings, world_io::World2};
-const USAGE: &str = "usage: wp-world PROJECT.world NEW_WORLD_DIRECTORY [--name NAME] [--data-pack FILE_OR_DIRECTORY] [--saved-settings | [--dimension ID] [--tile X,Y] [--skip STEP]]
+const USAGE: &str = "usage: wp-world PROJECT.world NEW_WORLD_DIRECTORY [--name NAME] [--materials FILE_OR_DIRECTORY] [--data-pack FILE_OR_DIRECTORY] [--saved-settings | [--dimension ID] [--tile X,Y] [--skip STEP]]
 --name sets the Minecraft display name independently of the output directory.
+Repeat --materials to supply custom block CSVs instead of the default materials directory.
 Repeat --data-pack to supply files or directories containing referenced packs.
 Repeat --dimension for multiple dimensions (0 overworld, 1 nether, 2 end).
 Repeat --tile for multiple tiles in exactly one dimension.
@@ -25,6 +26,10 @@ fn main() -> Result<()> {
             continue;
         }
         let value = args.next().ok_or(USAGE)?;
+        if arg == "--materials" {
+            options.materials.push(value.into());
+            continue;
+        }
         if arg == "--data-pack" {
             options.data_packs.push(value.into());
             continue;
@@ -53,9 +58,10 @@ fn main() -> Result<()> {
     eprintln!("Partial WorldPainter port. Layer export and post-processing are incomplete.");
     let world = World2::load_file(BufReader::new(File::open(input)?))?;
     if saved {
-        let packs = options.data_packs;
+        let supplied = options;
         options = world.saved_export_settings()?;
-        options.data_packs = packs;
+        options.data_packs = supplied.data_packs;
+        options.materials = supplied.materials;
     }
     for (slot, _) in &world.repaired_terrains {
         eprintln!(
