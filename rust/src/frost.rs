@@ -105,7 +105,9 @@ impl FrostExporter {
                 for j in (0..=top.min(col.len() - 2)).rev() {
                     let id = col[j];
                     let info = p.properties(id);
-                    if (p.name(id) == "water" && !p.state(id).contains("layers="))
+                    // FrostExporter reads LAYERS with a zero default, even
+                    // on water. LEVEL is a separate property.
+                    if (p.name(id) == "water" && info.zero_layers)
                         || (info.contains_water && info.insubstantial)
                     {
                         col[j] = ice;
@@ -131,9 +133,8 @@ impl FrostExporter {
                         }
                     } else {
                         if p.properties(above).empty
-                            || matches!(p.name(above), "grass" | "fern")
+                            || matches!(p.state(above), "grass" | "fern")
                             || above == snow[1]
-                            || p.state(above) == "snow"
                         {
                             let n = self.thickness(d, x, y, c.min + j as i32, &mut rng);
                             col[j + 1] = snow[n];

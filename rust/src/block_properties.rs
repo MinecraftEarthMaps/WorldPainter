@@ -24,6 +24,7 @@ pub struct Properties {
     pub any_water: bool,
     pub lava: bool,
     pub snowy: Option<bool>,
+    pub zero_layers: bool,
 }
 type Specs = HashMap<&'static str, Vec<(&'static str, Properties)>>;
 #[derive(Default)]
@@ -127,11 +128,17 @@ impl Properties {
                 }
             });
         let has = |value: &str| props.split(',').any(|v| v == value);
-        p.contains_water = p.watery
-            || has("waterlogged=true")
-            || (name == "water" && (!props.contains("level=") || has("level=0")));
+        let zero_or_absent = |key: &str| {
+            props
+                .split(',')
+                .find_map(|pair| pair.strip_prefix(key))
+                .is_none_or(|v| v.parse::<i32>() == Ok(0))
+        };
+        p.contains_water =
+            p.watery || has("waterlogged=true") || (name == "water" && zero_or_absent("level="));
         p.any_water = p.contains_water || name == "water";
         p.lava = name == "lava";
+        p.zero_layers = zero_or_absent("layers=");
         p.snowy = props.contains("snowy=").then(|| has("snowy=true"));
         p.air = matches!(name, "air" | "cave_air" | "void_air");
         p.empty = p.air || name == "light";
