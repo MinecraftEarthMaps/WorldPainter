@@ -124,7 +124,40 @@ impl World2 {
         };
         (kind, seed, generator)
     }
-    fn level_tags(&self, options: &WorldExportSettings, ms: i64) -> Result<(Value, Option<Value>)> {
+    // JavaWorldExporter.createWorld takes the World2 limits. A detail
+    // dimension may occupy only part of that vertical range.
+    fn level_limits(&self, version: i32) -> Result<(i32, i32)> {
+        let s = &self.stream;
+        let surface = self.detail(0).ok_or("missing overworld detail dimension")?;
+        let limits = surface.dimension.build_limits();
+        if s.legacy_world(self.source) {
+            // WorldIO.migrate constructs World2 from the old tile factory.
+            return Ok(limits);
+        }
+        let wp = s.int(self.source, "wpVersion", 0);
+        let platform_min = if version >= 2860 { -64 } else { 0 };
+        let min = if wp < 12 || version <= 2230 {
+            platform_min
+        } else {
+            s.int(self.source, "minHeight", platform_min)
+        };
+        // World2's serialized maximum retains its original lowercase spelling.
+        let max = match s.int(self.source, "maxheight", limits.1) {
+            0 if wp < 1 => 128,
+            n => n,
+        };
+        if max.checked_sub(min).is_none_or(|height| height <= 0) {
+            return Err("invalid World2 build limits".into());
+        }
+        Ok((min, max))
+    }
+
+    fn level_tags(
+        &self,
+        options: &WorldExportSettings,
+        ms: i64,
+        max_height: i32,
+    ) -> Result<(Value, Option<Value>)> {
         let s = &self.stream;
         let w = self.source;
         let version = self.export_version()?;
@@ -154,10 +187,7 @@ impl World2 {
             "Version".into(),
             nbt!({"Id":version,"Name":"WorldPainter","Snapshot":1i8}),
         );
-        data.insert(
-            "MapHeight".into(),
-            Value::Int(surface.dimension.build_limits().1),
-        );
+        data.insert("MapHeight".into(), Value::Int(max_height));
         let mode =
             s.string_field(w, "gameTypeObj")
                 .unwrap_or_else(|| match s.int(w, "gameType", 0) {
@@ -219,7 +249,7 @@ impl World2 {
             data.remove("DataVersion");
             data.insert("version".into(), Value::Int(0x4abc));
         }
-        if surface.dimension.build_limits().1 == if version == 0 { 128 } else { 256 } {
+        if max_height == if version == 0 { 128 } else { 256 } {
             data.remove("MapHeight");
         }
         if version <= 2230 {
@@ -438,23 +468,17 @@ impl World2 {
         let time = SystemTime::now().duration_since(UNIX_EPOCH)?;
         let mut pending = BTreeSet::new();
         let mut dimensions = BTreeMap::new();
-        let (level, generation) = self.level_tags(options, time.as_millis().try_into()?)?;
+        let limits = self.level_limits(version)?;
+        let (level, generation) =
+            self.level_tags(options, time.as_millis().try_into()?, limits.1)?;
         let s = &self.stream;
         fs::create_dir(path)?;
         let lock = path.join("session.lock");
         fs::write(&lock, (time.as_millis() as i64).to_be_bytes())?;
         if version == 0 {
-            crate::numbered::height_files(
-                path,
-                self.detail(0).unwrap().dimension.build_limits().1,
-            )?;
+            crate::numbered::height_files(path, limits.1)?;
         }
-        self.write_data_packs(
-            path,
-            self.detail(0).unwrap().dimension.build_limits(),
-            options,
-            &mut pending,
-        )?;
+        self.write_data_packs(path, limits, options, &mut pending)?;
         let mut used = BTreeSet::new();
         for (a, project) in &self.dimensions {
             if !options.includes(a.dim) {
