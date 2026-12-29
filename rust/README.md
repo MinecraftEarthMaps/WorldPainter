@@ -9,7 +9,9 @@ vegetation and forest-floor objects. The latest [lighting and leaf-distance
 benchmarks](results/pnw-326-lighting.md) compare the native engine with the
 [terrain and post-processing build](results/pnw-326-terrain.md). The earlier
 [region storage measurements](results/pnw-326-optimized.md) cover the first
-round of lighting optimizations.
+round of lighting optimizations. The [generation time breakdown](results/pnw-326-outside-wpscript.md)
+covers preparation and validation outside wpscript, including measurements
+with different thread settings and repeated exports.
 
 Script support is limited to registered
 classes and methods. Arbitrary Java plugins require a different runtime.

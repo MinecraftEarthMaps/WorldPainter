@@ -1,0 +1,710 @@
+{
+  "project": "PNW 326",
+  "date_utc": "2026-12-29",
+  "rust_commit": "cb95618563713b3afc422441bcdd56d38dafffc0",
+  "binary_sha256": "2c443d247f6e714137547bab184a6751f4f1383a53730285030f12a584224201",
+  "source_manifest_sha256": "cabcbcdaf03fb76b749016dff86569be8c043f92f55ad93202a4328c7287254d",
+  "input_manifest_sha256": "658e86fea694205767cf8bb92d6428032c8724cbeb98e0565678ae4d4c098776",
+  "mc_earth_maps_checkout": "097fd98af3ad193b526ac81be701b212104c8799 with pre-existing local edits",
+  "cpu": "AMD Ryzen 9 9900X, 12 cores, 24 logical CPUs",
+  "combined_script_sha256": "459774896c8b829a3b6ca200461e1cad742067d04eb84949048e92f646d97bf6",
+  "python": "3.12.3",
+  "settings_source": "pnw-326.json",
+  "timing_source": "EarthGenerator.generate elapsed time, batch.0.0 manifest timers and elapsed log markers. All values in seconds.",
+  "thread_settings": {
+    "GDAL_NUM_THREADS": "4",
+    "OPENBLAS_NUM_THREADS": "1",
+    "OMP_NUM_THREADS": "1"
+  },
+  "python_processes": [
+    [
+      "newl1"
+    ],
+    [
+      "newl2"
+    ],
+    [
+      "newl3"
+    ],
+    [
+      "newl4"
+    ],
+    [
+      "lean1",
+      "lean2",
+      "lean3"
+    ],
+    [
+      "gd1",
+      "gd2"
+    ],
+    [
+      "orig1"
+    ],
+    [
+      "gd3",
+      "gd4"
+    ],
+    [
+      "lean4",
+      "lean5"
+    ],
+    [
+      "orig2"
+    ],
+    [
+      "orig3"
+    ],
+    [
+      "lean6",
+      "lean7"
+    ],
+    [
+      "gd5",
+      "gd6"
+    ],
+    [
+      "control1"
+    ],
+    [
+      "env1"
+    ],
+    [
+      "env2"
+    ],
+    [
+      "control2"
+    ],
+    [
+      "control3"
+    ],
+    [
+      "env3"
+    ]
+  ],
+  "runs": {
+    "newl1": {
+      "full": 11.354638,
+      "engine": 4.458,
+      "outside": 6.896638,
+      "setup": 0.613,
+      "overview": 1.165,
+      "rivers": 0.146,
+      "batch_start": 0.483,
+      "masks": 1.371,
+      "trees": 1.061,
+      "validation": 2.012,
+      "remainder": 0.046638
+    },
+    "newl2": {
+      "full": 11.48753,
+      "engine": 4.422,
+      "outside": 7.06553,
+      "setup": 0.615,
+      "overview": 1.182,
+      "rivers": 0.147,
+      "batch_start": 0.488,
+      "masks": 1.476,
+      "trees": 1.09,
+      "validation": 2.029,
+      "remainder": 0.03853
+    },
+    "newl3": {
+      "full": 11.365774,
+      "engine": 4.324,
+      "outside": 7.041774,
+      "setup": 0.62,
+      "overview": 1.196,
+      "rivers": 0.149,
+      "batch_start": 0.505,
+      "masks": 1.446,
+      "trees": 1.071,
+      "validation": 2.006,
+      "remainder": 0.047774
+    },
+    "newl4": {
+      "full": 11.059646,
+      "engine": 4.273,
+      "outside": 6.786646,
+      "setup": 0.588,
+      "overview": 1.147,
+      "rivers": 0.147,
+      "batch_start": 0.473,
+      "masks": 1.37,
+      "trees": 1.064,
+      "validation": 1.952,
+      "remainder": 0.045646
+    },
+    "lean1": {
+      "full": 10.943286,
+      "engine": 4.332,
+      "outside": 6.611286,
+      "setup": 0.604,
+      "overview": 1.156,
+      "rivers": 0.145,
+      "batch_start": 0.506,
+      "masks": 1.324,
+      "trees": 1.066,
+      "validation": 1.765,
+      "remainder": 0.045286
+    },
+    "lean2": {
+      "full": 10.132057,
+      "engine": 4.23,
+      "outside": 5.902057,
+      "setup": 0.353,
+      "overview": 1.141,
+      "rivers": 0.136,
+      "batch_start": 0.469,
+      "masks": 1.333,
+      "trees": 0.682,
+      "validation": 1.76,
+      "remainder": 0.029057
+    },
+    "lean3": {
+      "full": 10.245883,
+      "engine": 4.258,
+      "outside": 5.987883,
+      "setup": 0.358,
+      "overview": 1.125,
+      "rivers": 0.158,
+      "batch_start": 0.507,
+      "masks": 1.354,
+      "trees": 0.69,
+      "validation": 1.767,
+      "remainder": 0.028883
+    },
+    "gd1": {
+      "full": 10.652135,
+      "engine": 4.245,
+      "outside": 6.407135,
+      "setup": 0.586,
+      "overview": 1.129,
+      "rivers": 0.143,
+      "batch_start": 0.469,
+      "masks": 1.356,
+      "trees": 0.971,
+      "validation": 1.708,
+      "remainder": 0.045135
+    },
+    "gd2": {
+      "full": 10.336832,
+      "engine": 4.515,
+      "outside": 5.821832,
+      "setup": 0.36,
+      "overview": 1.116,
+      "rivers": 0.159,
+      "batch_start": 0.468,
+      "masks": 1.334,
+      "trees": 0.602,
+      "validation": 1.751,
+      "remainder": 0.031832
+    },
+    "orig1": {
+      "full": 11.883949,
+      "engine": 4.752,
+      "outside": 7.131949,
+      "setup": 0.656,
+      "overview": 1.205,
+      "rivers": 0.148,
+      "batch_start": 0.518,
+      "masks": 1.422,
+      "trees": 1.079,
+      "validation": 2.061,
+      "remainder": 0.042949
+    },
+    "gd3": {
+      "full": 10.779667,
+      "engine": 4.305,
+      "outside": 6.474667,
+      "setup": 0.615,
+      "overview": 1.163,
+      "rivers": 0.146,
+      "batch_start": 0.478,
+      "masks": 1.353,
+      "trees": 0.973,
+      "validation": 1.703,
+      "remainder": 0.043667
+    },
+    "gd4": {
+      "full": 10.128743,
+      "engine": 4.293,
+      "outside": 5.835743,
+      "setup": 0.354,
+      "overview": 1.134,
+      "rivers": 0.135,
+      "batch_start": 0.476,
+      "masks": 1.37,
+      "trees": 0.623,
+      "validation": 1.713,
+      "remainder": 0.030743
+    },
+    "lean4": {
+      "full": 10.827045,
+      "engine": 4.287,
+      "outside": 6.540045,
+      "setup": 0.595,
+      "overview": 1.143,
+      "rivers": 0.146,
+      "batch_start": 0.478,
+      "masks": 1.347,
+      "trees": 1.048,
+      "validation": 1.738,
+      "remainder": 0.045045
+    },
+    "lean5": {
+      "full": 10.465703,
+      "engine": 4.395,
+      "outside": 6.070703,
+      "setup": 0.352,
+      "overview": 1.141,
+      "rivers": 0.161,
+      "batch_start": 0.471,
+      "masks": 1.354,
+      "trees": 0.693,
+      "validation": 1.82,
+      "remainder": 0.078703
+    },
+    "orig2": {
+      "full": 12.466588,
+      "engine": 4.978,
+      "outside": 7.488588,
+      "setup": 0.661,
+      "overview": 1.245,
+      "rivers": 0.156,
+      "batch_start": 0.559,
+      "masks": 1.585,
+      "trees": 1.165,
+      "validation": 2.074,
+      "remainder": 0.044588
+    },
+    "orig3": {
+      "full": 11.396004,
+      "engine": 4.482,
+      "outside": 6.914004,
+      "setup": 0.623,
+      "overview": 1.189,
+      "rivers": 0.15,
+      "batch_start": 0.489,
+      "masks": 1.364,
+      "trees": 1.065,
+      "validation": 1.989,
+      "remainder": 0.045004
+    },
+    "lean6": {
+      "full": 11.162129,
+      "engine": 4.456,
+      "outside": 6.706129,
+      "setup": 0.598,
+      "overview": 1.151,
+      "rivers": 0.142,
+      "batch_start": 0.502,
+      "masks": 1.341,
+      "trees": 1.047,
+      "validation": 1.878,
+      "remainder": 0.047129
+    },
+    "lean7": {
+      "full": 11.557737,
+      "engine": 5.085,
+      "outside": 6.472737,
+      "setup": 0.384,
+      "overview": 1.227,
+      "rivers": 0.18,
+      "batch_start": 0.515,
+      "masks": 1.53,
+      "trees": 0.763,
+      "validation": 1.84,
+      "remainder": 0.033737
+    },
+    "gd5": {
+      "full": 11.269351,
+      "engine": 4.611,
+      "outside": 6.658351,
+      "setup": 0.629,
+      "overview": 1.216,
+      "rivers": 0.153,
+      "batch_start": 0.498,
+      "masks": 1.374,
+      "trees": 1.008,
+      "validation": 1.733,
+      "remainder": 0.047351
+    },
+    "gd6": {
+      "full": 10.445085,
+      "engine": 4.528,
+      "outside": 5.917085,
+      "setup": 0.373,
+      "overview": 1.176,
+      "rivers": 0.168,
+      "batch_start": 0.485,
+      "masks": 1.345,
+      "trees": 0.615,
+      "validation": 1.723,
+      "remainder": 0.032085
+    },
+    "control1": {
+      "full": 11.061764,
+      "engine": 4.249,
+      "outside": 6.812764,
+      "setup": 0.593,
+      "overview": 1.142,
+      "rivers": 0.147,
+      "batch_start": 0.479,
+      "masks": 1.363,
+      "trees": 1.042,
+      "validation": 2.002,
+      "remainder": 0.044764
+    },
+    "env1": {
+      "full": 10.86588,
+      "engine": 4.27,
+      "outside": 6.59588,
+      "setup": 0.593,
+      "overview": 1.13,
+      "rivers": 0.143,
+      "batch_start": 0.475,
+      "masks": 1.332,
+      "trees": 0.959,
+      "validation": 1.918,
+      "remainder": 0.04588
+    },
+    "env2": {
+      "full": 10.987249,
+      "engine": 4.26,
+      "outside": 6.727249,
+      "setup": 0.61,
+      "overview": 1.201,
+      "rivers": 0.147,
+      "batch_start": 0.494,
+      "masks": 1.362,
+      "trees": 0.97,
+      "validation": 1.897,
+      "remainder": 0.046249
+    },
+    "control2": {
+      "full": 11.147525,
+      "engine": 4.323,
+      "outside": 6.824525,
+      "setup": 0.599,
+      "overview": 1.153,
+      "rivers": 0.145,
+      "batch_start": 0.48,
+      "masks": 1.385,
+      "trees": 1.059,
+      "validation": 1.961,
+      "remainder": 0.043525
+    },
+    "control3": {
+      "full": 11.11141,
+      "engine": 4.23,
+      "outside": 6.88141,
+      "setup": 0.583,
+      "overview": 1.135,
+      "rivers": 0.144,
+      "batch_start": 0.515,
+      "masks": 1.429,
+      "trees": 1.047,
+      "validation": 1.984,
+      "remainder": 0.04441
+    },
+    "env3": {
+      "full": 10.955592,
+      "engine": 4.248,
+      "outside": 6.707592,
+      "setup": 0.6,
+      "overview": 1.173,
+      "rivers": 0.146,
+      "batch_start": 0.481,
+      "masks": 1.379,
+      "trees": 0.975,
+      "validation": 1.91,
+      "remainder": 0.044592
+    }
+  },
+  "groups": {
+    "published_reference": {
+      "tags": [
+        "newl1",
+        "newl2",
+        "newl3",
+        "newl4"
+      ],
+      "mean": {
+        "full": 11.316897,
+        "engine": 4.36925,
+        "outside": 6.947647,
+        "setup": 0.609,
+        "overview": 1.1725,
+        "rivers": 0.14725,
+        "batch_start": 0.48725,
+        "masks": 1.41575,
+        "trees": 1.0715,
+        "validation": 1.99975,
+        "remainder": 0.044647
+      }
+    },
+    "fresh_original_repeats": {
+      "tags": [
+        "orig1",
+        "orig2",
+        "orig3"
+      ],
+      "mean": {
+        "full": 11.915514,
+        "engine": 4.737333,
+        "outside": 7.17818,
+        "setup": 0.646667,
+        "overview": 1.213,
+        "rivers": 0.151333,
+        "batch_start": 0.522,
+        "masks": 1.457,
+        "trees": 1.103,
+        "validation": 2.041333,
+        "remainder": 0.04418
+      }
+    },
+    "light_entry_first": {
+      "tags": [
+        "lean1",
+        "lean4",
+        "lean6"
+      ],
+      "mean": {
+        "full": 10.977487,
+        "engine": 4.358333,
+        "outside": 6.619153,
+        "setup": 0.599,
+        "overview": 1.15,
+        "rivers": 0.144333,
+        "batch_start": 0.495333,
+        "masks": 1.337333,
+        "trees": 1.053667,
+        "validation": 1.793667,
+        "remainder": 0.04582
+      }
+    },
+    "light_entry_second": {
+      "tags": [
+        "lean2",
+        "lean5",
+        "lean7"
+      ],
+      "mean": {
+        "full": 10.718499,
+        "engine": 4.57,
+        "outside": 6.148499,
+        "setup": 0.363,
+        "overview": 1.169667,
+        "rivers": 0.159,
+        "batch_start": 0.485,
+        "masks": 1.405667,
+        "trees": 0.712667,
+        "validation": 1.806667,
+        "remainder": 0.047166
+      }
+    },
+    "light_entry_threads_first": {
+      "tags": [
+        "gd1",
+        "gd3",
+        "gd5"
+      ],
+      "mean": {
+        "full": 10.900384,
+        "engine": 4.387,
+        "outside": 6.513384,
+        "setup": 0.61,
+        "overview": 1.169333,
+        "rivers": 0.147333,
+        "batch_start": 0.481667,
+        "masks": 1.361,
+        "trees": 0.984,
+        "validation": 1.714667,
+        "remainder": 0.045384
+      }
+    },
+    "light_entry_threads_second": {
+      "tags": [
+        "gd2",
+        "gd4",
+        "gd6"
+      ],
+      "mean": {
+        "full": 10.303553,
+        "engine": 4.445333,
+        "outside": 5.85822,
+        "setup": 0.362333,
+        "overview": 1.142,
+        "rivers": 0.154,
+        "batch_start": 0.476333,
+        "masks": 1.349667,
+        "trees": 0.613333,
+        "validation": 1.729,
+        "remainder": 0.031553
+      }
+    },
+    "original_control": {
+      "tags": [
+        "control1",
+        "control2",
+        "control3"
+      ],
+      "mean": {
+        "full": 11.1069,
+        "engine": 4.267333,
+        "outside": 6.839566,
+        "setup": 0.591667,
+        "overview": 1.143333,
+        "rivers": 0.145333,
+        "batch_start": 0.491333,
+        "masks": 1.392333,
+        "trees": 1.049333,
+        "validation": 1.982333,
+        "remainder": 0.044233
+      }
+    },
+    "original_threads": {
+      "tags": [
+        "env1",
+        "env2",
+        "env3"
+      ],
+      "mean": {
+        "full": 10.93624,
+        "engine": 4.259333,
+        "outside": 6.676907,
+        "setup": 0.601,
+        "overview": 1.168,
+        "rivers": 0.145333,
+        "batch_start": 0.483333,
+        "masks": 1.357667,
+        "trees": 0.968,
+        "validation": 1.908333,
+        "remainder": 0.045574
+      }
+    }
+  },
+  "prepared_batch_load_seconds": [
+    0.001,
+    0.001,
+    0.001,
+    0.001
+  ],
+  "paired_repeat_savings": {
+    "full": 0.427909,
+    "engine": -0.135,
+    "outside": 0.562909,
+    "setup": 0.241833,
+    "overview": 0.003833,
+    "rivers": -0.010667,
+    "batch_start": 0.007833,
+    "masks": -0.0285,
+    "trees": 0.355833,
+    "validation": -0.013667,
+    "remainder": 0.006243
+  },
+  "validation": {
+    "by_worker_count": {
+      "3": [
+        1.75295,
+        1.82638,
+        1.88443
+      ],
+      "4": [
+        1.44482,
+        1.60731,
+        1.43777
+      ],
+      "6": [
+        1.06509,
+        1.20551,
+        1.08867
+      ],
+      "8": [
+        1.01977,
+        1.08582,
+        0.97213
+      ]
+    },
+    "already_normalized_3": [
+      1.01289,
+      1.08452,
+      1.05246
+    ],
+    "raw_hashes": {
+      "r.-82.-37.mca": "714cc8dd428d6ff649fa34135792f859c929f3d3157be70e9023b2ae39c05e9f",
+      "r.-82.-36.mca": "d88cdfa3e750550e2012d56a07b78032d22e9432ec05b45b1697b8041faee0bf",
+      "r.-81.-38.mca": "74752f88d3ffd17b2766e4bcb27592d6cb58ee9d7e7a38371ec646a5e2bcce81",
+      "r.-83.-36.mca": "73e700b5b39f84c870f5fd7a861ba37c499cfcbf9318bfdeecc2bb01dda4c991",
+      "r.-83.-37.mca": "4061493af82c2c4f2456aea656515b7adbe4716ce7a3aa652c66d30ad30dcb85",
+      "r.-83.-38.mca": "90e7f488b6b133d274bcc77870cb382fded5bf9a4a13c9e54dfbd16c3c5c527f",
+      "r.-84.-38.mca": "b9679e63ed25536d6f88406d97f25a2f3d75766a0de0f376c30ec815e8824093",
+      "r.-82.-38.mca": "01601fb37b81e955fa1c05fdbe2e4e674aa418b81551c8f7bb349144eded1518",
+      "r.-84.-37.mca": "971fa899e1d39e2ae320c96a49f60a2aa160880be3ed57742fc53b390b2acfa4",
+      "r.-81.-37.mca": "c96f7ce3ac5485b4bb0ce261af3b7e23bf1de7216f57a94f9b75133b3f0d8b13",
+      "r.-84.-36.mca": "10c92810a01c46fea6d686c01e53ee16a632313e97ef76fb47054f620c9eb711",
+      "r.-81.-36.mca": "be2bf558c7d24d4063777fc4fed4f9308ca9d950e73a52c44759eac20d4eff66"
+    },
+    "validated_hashes": {
+      "r.-81.-36.mca": "8e28c6808dbb0887cb7fd7c5d2a4314eb455f0b78b03e4ac04fe278b45d5c9ec",
+      "r.-81.-37.mca": "ff3d1c53b48bb38193d130d5f7c4e424022d6dd8b2e0436d2838152654f9aaa4",
+      "r.-81.-38.mca": "724391696508148fe140853e78c26db20c94ab98508aee282e0d45bd36c602f5",
+      "r.-82.-36.mca": "4aa86c10d937072781b774f87dcb7d36b4e87933ca2d3532d3f4e30d729d62e5",
+      "r.-82.-37.mca": "49c4935c0bc861177f18dc5e4074a36cbb0421200b2810f50fe32dfe071af50a",
+      "r.-82.-38.mca": "9c8287ecc41a79778ecbdc75c14286a22a56047e8dec53e1103273ba07ecbaee",
+      "r.-83.-36.mca": "abd7a3fca7c2193b0371a6778857bc660ffec012cacd8296e591b1598d4b4dfc",
+      "r.-83.-37.mca": "2db81b62c0d468540ad00a0437554a72113170681c5afb97fa2da6ee7618a0ce",
+      "r.-83.-38.mca": "e8e07d2a50e58bbfadbe8e843a5d457153df97592e5e76bba831d9ff095b2cdf",
+      "r.-84.-36.mca": "10c92810a01c46fea6d686c01e53ee16a632313e97ef76fb47054f620c9eb711",
+      "r.-84.-37.mca": "e22a1d9d03aa4e3d7570d7c36c49de418ccd9d1d61f3d561a26dc1469d575fff",
+      "r.-84.-38.mca": "24f94fdf4d3dca0a89e9bed6eabf0a0b92e83cbdae593680e13d951c20241a59"
+    },
+    "rewrites": {
+      "chunks": 12288,
+      "entries_changed": 11630,
+      "regions": 12,
+      "rewritten_regions": 11,
+      "rewritten_chunks": 8818
+    },
+    "mean_seconds": {
+      "3": 1.821253,
+      "4": 1.496633,
+      "6": 1.119757,
+      "8": 1.025907
+    },
+    "mean_second_validation_seconds": 1.049957
+  },
+  "validated_pairs": {
+    "newl1 vs lean1": {
+      "chunks": 12288,
+      "leaf_litter_direction_changes": 29215,
+      "fluid_delay_changes": 26862,
+      "save_metadata_change": "LastPlayed"
+    },
+    "newl1 vs lean2": {
+      "chunks": 12288,
+      "leaf_litter_direction_changes": 29305,
+      "fluid_delay_changes": 26822,
+      "save_metadata_change": "LastPlayed"
+    },
+    "newl1 vs gd1": {
+      "chunks": 12288,
+      "leaf_litter_direction_changes": 29210,
+      "fluid_delay_changes": 26840,
+      "save_metadata_change": "LastPlayed"
+    },
+    "newl1 vs gd2": {
+      "chunks": 12288,
+      "leaf_litter_direction_changes": 29044,
+      "fluid_delay_changes": 26838,
+      "save_metadata_change": "LastPlayed"
+    },
+    "control1 vs env1": {
+      "chunks": 12288,
+      "leaf_litter_direction_changes": 29132,
+      "fluid_delay_changes": 26850,
+      "save_metadata_change": "LastPlayed"
+    }
+  }
+}
