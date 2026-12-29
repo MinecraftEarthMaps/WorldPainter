@@ -34,7 +34,32 @@ pub struct ResourcesExporter {
     minimum: u8,
     deposits: Vec<Deposit>,
 }
-fn defaults(d: &Dimension, version: i32, legacy: bool) -> Result<Vec<Settings>> {
+/// Material.hashCode and Material.Identity.hashCode for the stock resource keys.
+/// Default settings put fourteen entries (including disabled deposits) into
+/// a Java HashMap, which grows to 32 buckets. Iteration preserves insertion
+/// order within each bucket. Saved projects supply their own iteration order.
+fn default_bucket(row: &Settings) -> u32 {
+    fn hash(s: &str) -> u32 {
+        s.encode_utf16()
+            .fold(0u32, |h, c| h.wrapping_mul(31).wrapping_add(c as u32))
+    }
+    let (name, fields) = row.state.split_once('[').unwrap_or((&row.state, ""));
+    let properties = fields
+        .trim_end_matches(']')
+        .split(',')
+        .filter_map(|field| field.split_once('='))
+        .fold(0u32, |h, (key, value)| {
+            h.wrapping_add(hash(key) ^ hash(value))
+        });
+    let identity = hash(&format!("minecraft:{name}"))
+        .wrapping_mul(37)
+        .wrapping_add(properties);
+    let legacy = crate::numbered::numeric(&row.state)
+        .map_or(1, |id| u32::from(id >> 4) * 17 + u32::from(id & 15));
+    let h = legacy.wrapping_mul(4099).wrapping_add(identity);
+    (h ^ (h >> 16)) & 31
+}
+fn defaults(d: &Dimension, version: i32, legacy: bool) -> Vec<Settings> {
     let (min, limit) = d.build_limits();
     let max = limit - 1;
     let rows = match if legacy { Realm::Normal } else { d.realm } {
@@ -59,12 +84,8 @@ fn defaults(d: &Dimension, version: i32, legacy: bool) -> Result<Vec<Settings>> 
         ],
         Realm::End => vec![],
     };
-    let mut random = Random::new(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)?
-            .as_nanos() as i64,
-    );
-    Ok(rows
+    let mut random = Random::unseeded();
+    let mut settings: Vec<_> = rows
         .into_iter()
         .map(|(state, min, max, chance)| {
             let offset = random.next_long();
@@ -84,7 +105,9 @@ fn defaults(d: &Dimension, version: i32, legacy: bool) -> Result<Vec<Settings>> 
                 offset,
             }
         })
-        .collect())
+        .collect();
+    settings.sort_by_key(default_bucket);
+    settings
 }
 // WorldIO.migrate and Dimension.readObject restore the pre-layer
 // Resources terrain by changing only chance and maximum height. Existing
@@ -234,14 +257,14 @@ impl ResourcesExporter {
                 return Ok(None);
             }
             let mut rows = if settings == Handle::default() {
-                defaults(d, 0, true)?
+                defaults(d, 0, true)
             } else {
                 saved(s, settings)?
             };
             restore_terrain(&mut rows, true);
             (minimum, rows)
         } else if s.int(source, "wpVersion", 0) < 1 && resources {
-            let mut rows = defaults(d, 1343, true)?;
+            let mut rows = defaults(d, 1343, true);
             restore_terrain(&mut rows, false);
             (8, rows)
         } else if settings == Handle::default() {
@@ -250,7 +273,7 @@ impl ResourcesExporter {
             }
             let cave_floor =
                 s.string_field(s.reference(source, "anchor"), "role") == Some("CAVE_FLOOR");
-            (if cave_floor { 0 } else { 8 }, defaults(d, version, false)?)
+            (if cave_floor { 0 } else { 8 }, defaults(d, version, false))
         } else {
             let minimum = s.int(settings, "minimumLevel", 8).clamp(0, 15) as u8;
             if minimum == 0 && !d.has_layer(RESOURCES) {
