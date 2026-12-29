@@ -77,7 +77,10 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
                 if (parent===objects) Object.assign(this,{dimension:d,platform:p,settings,layer:owner});
                 if (parent===tunnelBase) {
                     this.helper=helper ?? owner.getHelper(d);
-                    if (owner.getLayerMode()===Tunnel.LayerMode.FLOATING) this.dimension=owner.floorDimension(d);
+                    if (owner.getLayerMode()===Tunnel.LayerMode.FLOATING) {
+                        this.outer=d;
+                        this.dimension=owner.floorDimension(d);
+                    }
                 }
                 if (init) init(this);
             }
@@ -215,7 +218,116 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
     const tunnelColumn=globalThis.__tunnelColumn,modernBiome=globalThis.__modernBiome;
     delete globalThis.__tunnelColumn;
     delete globalThis.__modernBiome;
-    function visitTunnel(exporter,area,world,visit) {
+    const terrainColumn=globalThis.__terrainColumn;
+    delete globalThis.__terrainColumn;
+    function subsurfaceBoundary(d,x,y,h,steep) {
+        let top=(h-d.getTopLayerDepth(x,y,h))|0;
+        if (steep) top=Math.min(top,d.getIntHeightAt(x-1,y,2147483647),d.getIntHeightAt(x+1,y,2147483647),
+            d.getIntHeightAt(x,y-1,2147483647),d.getIntHeightAt(x,y+1,2147483647));
+        return top;
+    }
+    function patternHeight(terrain) {
+        if (!terrain.isCustom()) return null;
+        const m=types.get(root+"Terrain").getCustomMaterial(terrain.getCustomTerrainIndex());
+        return m.getMode()===types.get(root+"MixedMaterial").Mode.LAYERED ? m.getPatternHeight() : null;
+    }
+    class WorldPainterChunkFactory {
+        constructor(d,exporters,platform,max) {
+            const anchor=types.get(root+"Dimension$LayerAnchor").TERRAIN;
+            this.dimension=d;
+            this.exporters=exporters;
+            this.platform=platform;
+            this.min=d.getMinHeight();
+            this.max=Math.min(max,d.getMaxHeight());
+            this.base=this.min+(d.isBottomless()?0:1);
+            this.steep=d.isCoverSteepTerrain();
+            this.seed=d.getSeed();
+            this.sub=d.getSubsurfaceMaterial();
+            this.subPattern=d.getSubsurfaceLayerAnchor()===anchor ? patternHeight(this.sub) : null;
+            this.relative=d.getTopLayerAnchor()===anchor;
+        }
+        getMinHeight() {return this.min;}
+        getMaxHeight() {return this.max;}
+        isAdjacentWater(tile,height,x,y) {
+            return x>=0 && x<128 && y>=0 && y<128 && tile.getWaterLevel(x,y)===height
+                && !tile.getBitLayerValue(builtins.get("FloodWithLava"),x,y)
+                && !tile.getBitLayerValue(builtins.get("Frost"),x,y) && tile.getIntHeight(x,y)<height;
+        }
+        renderObject(chunk,object,x,y,z) {
+            const height=object.getDimensions().z;
+            if (y<this.min || y+height>=this.max) return;
+            for (let dy=0;dy<height;dy++) {
+                if (!object.getMask(0,0,dy)) continue;
+                let block=object.getMaterial(0,0,dy);
+                if (chunk.getMaterial(x,y+dy,z).isNamed("minecraft:water") && !block.containsWater()) {
+                    if (!block.hasProperty(Material.WATERLOGGED)) continue;
+                    block=block.withProperty(Material.WATERLOGGED,true);
+                }
+                chunk.setMaterial(x,y+dy,z,block);
+            }
+        }
+        applyTopLayer(tile,chunk,u,v,minZ,onlyWhereSolid) {
+            this.column(tile,chunk,u,v,minZ,true,onlyWhereSolid);
+        }
+        applySubSurface(tile,chunk,u,v,minZ) {
+            this.column(tile,chunk,u,v,minZ,false,false);
+        }
+        column(tile,chunk,u,v,minZ,top,onlyWhereSolid) {
+            const {dimension:d,platform,seed}=this, x=(tile.getX()<<7)|u,y=(tile.getY()<<7)|v;
+            const terrain=top ? tile.getTerrain(u,v) : this.sub;
+            const height=top ? tile.getHeight(u,v) : tile.getIntHeight(u,v), surface=Math.round(height);
+            const water=top ? tile.getWaterLevel(u,v) : surface;
+            const lava=water>surface && tile.getBitLayerValue(builtins.get("FloodWithLava"),u,v);
+            const pattern=top ? (this.relative ? patternHeight(terrain) : null) : this.subPattern;
+            const offset=pattern==null ? 0 : pattern-1-surface;
+            const boundary=subsurfaceBoundary(d,x,y,surface,this.steep);
+            // Java constrains the top layer only. The subsurface ends at the calculated boundary.
+            const max=top ? this.max : 2147483647;
+            terrainColumn({height,surface,water,offset,boundary,max,base:Math.max(minZ,this.base)},top,
+                (z,level,h,precise,doubleSlab)=>{
+                    if (onlyWhereSolid && !chunk.getMaterial(u&15,z,v&15).solid) return;
+                    let block;
+                    if (level===undefined) block=lava ? Material.STATIONARY_LAVA : Material.STATIONARY_WATER;
+                    else {
+                        block=terrain.getMaterial(platform,seed,x,y,level,h,!precise);
+                        if (doubleSlab && [44,126,182].includes(block.blockType)) block=Material.get(block.blockType-1,block.data);
+                    }
+                    chunk.setMaterial(u&15,z,v&15,block);
+                });
+        }
+    }
+    register(exporting+"WorldPainterChunkFactory",WorldPainterChunkFactory);
+
+    function floorLayers(d) {
+        return [...d.getAllLayers(false),...d.getMinimumLayers()].sort((a,b)=>a.compareTo(b));
+    }
+    function carveFloor(exporter,custom,area,exportedArea,world) {
+        const {dimension:d,platform}=exporter, {min,max}=coverLimits(exporter);
+        const first=[],second=[],fixups=new ArrayList();
+        for (const l of floorLayers(custom)) {
+            const type=l.getExporterType();
+            if (!implementsPass(type,"first") && !implementsPass(type,"second")) continue;
+            const e=l.getExporter(custom,platform,custom.getLayerSettings(l));
+            if (e instanceof First) first.push(e);
+            if (e instanceof Second && e.getStages().contains(CARVE)) second.push(e);
+        }
+        const factory=new WorldPainterChunkFactory(custom,null,platform,max);
+        let floorTile;
+        visitTunnel(exporter,area,world,(chunk,tile,x,y)=>{
+            if (!d.getBitLayerValueAt(builtins.get("Void"),x,y))
+                factory.applyTopLayer(floorTile,chunk,x&127,y&127,min,true);
+        },tile=>{floorTile=custom.getTile(tile.getX(),tile.getY());},(cx,cy)=>{
+            if (!first.length) return;
+            const chunk=world.getChunkForEditing(cx,cy);
+            for (const e of first) e.render(floorTile,chunk);
+        });
+        for (const e of second) {
+            const pending=e.carve(area,exportedArea,world);
+            if (pending) fixups.addAll(pending);
+        }
+        return fixups.length ? fixups : null;
+    }
+    function visitTunnel(exporter,area,world,visit,beforeChunk,afterChunk) {
         const {dimension:d,layer,helper}=exporter, {bed,max}=coverLimits(exporter);
         const all=d.getLayerSettings(layer)?.isApplyEverywhere();
         const left=area.x>>4,right=(area.x+area.width-1)>>4,top=area.y>>4,bottom=(area.y+area.height-1)>>4;
@@ -225,6 +337,7 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
             for (let cx=Math.max(left,tx*8);cx<=Math.min(right,tx*8+7);cx++)
                 for (let cy=Math.max(top,ty*8);cy<=Math.min(bottom,ty*8+7);cy++) {
                     if (!world.isChunkPresent(cx,cy)) continue;
+                    beforeChunk?.(tile);
                     let chunk;
                     for (let x=cx*16;x<cx*16+16;x++) for (let y=cy*16;y<cy*16+16;y++) {
                         if (!tile.getBitLayerValue(layer,x&127,y&127)) continue;
@@ -234,14 +347,14 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
                         chunk ??= world.getChunkForEditing(cx,cy);
                         visit(chunk,tile,x,y,h,c.floor,c.roof,c.lower,c.upper);
                     }
+                    afterChunk?.(cx,cy);
                 }
         }
     }
     cave.prototype.carve=function(area,exportedArea,world) {
         const {dimension:d,platform,layer}=this, {min,bed,max}=coverLimits(this);
-        if (layer.getFloorMode()===Tunnel.Mode.CUSTOM_DIMENSION && layer.getFloorDimensionId()!=null && layer.floorDimension(d))
-            throw new Error("Direct TunnelLayerExporter.carve with a custom floor dimension requires the floor chunk factory");
-        const mixes=[layer.getFloorMaterial(),layer.getWallMaterial(),layer.getRoofMaterial()];
+        const custom=layer.getFloorMode()===Tunnel.Mode.CUSTOM_DIMENSION && layer.getFloorDimensionId()!=null && layer.floorDimension(d);
+        const mixes=[custom ? null : layer.getFloorMaterial(),layer.getWallMaterial(),layer.getRoofMaterial()];
         const remove=layer.isRemoveWater(),empty=builtins.get("Void"), caps=platform.capabilities;
         let chunk,terrain,water,cx,cy,h,tileWater;
         function start(x,y) {
@@ -256,6 +369,7 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
             cy=y;
             h=height;
             tileWater=tile.getWaterLevel(x&127,y&127);
+            api.prepare?.(x,y);
             tunnelColumn(api,x,y,floor,roof,lower,upper);
         });
         if (mixes.some(Boolean)) pass({
@@ -272,9 +386,10 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
                 else world.setMaterialAt(x,y,z,material);
             }
         });
-        const seed=d.getSeed(),lava=layer.isFloodWithLava(),biome=layer.getTunnelBiome();
-        const volume=biome!=null && (caps.contains(Capability.BIOMES_3D) || caps.contains(Capability.NAMED_BIOMES));
-        let fill,mix,name;
+        const seed=d.getSeed(),biomeAt=volumeWriter(custom || d);
+        let lava=layer.isFloodWithLava(),biome=layer.getTunnelBiome(),fill,mix;
+        const volume=(custom || biome!=null) && (caps.contains(Capability.BIOMES_3D) || caps.contains(Capability.NAMED_BIOMES));
+        const fallback=[1,8,9][d.getAnchor().dim];
         switch (layer.getFillMode()) {
             case Tunnel.FillMode.CAVE_AIR: fill=caps.contains(Capability.NAME_BASED)?Material.CAVE_AIR:Material.AIR;break;
             case Tunnel.FillMode.AIR: fill=Material.AIR;break;
@@ -284,21 +399,23 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
         }
         pass({
             lining:false,min,flood:layer.getFloodLevel(),start,
+            prepare:custom ? function(x,y) {
+                this.flood=custom.getWaterLevelAt(x,y);
+                lava=custom.getBitLayerValueAt(builtins.get("FloodWithLava"),x,y);
+                if (volume) {
+                    biome=custom.getLayerValueAt(builtins.get("Biome"),x,y);
+                    if (biome===255) biome=custom.getAutoBiome(x,y,fallback);
+                }
+            } : null,
             set(x,y,z,wet,bottom) {
                 const material=wet ? (bottom ? (lava?Material.STATIONARY_LAVA:Material.STATIONARY_WATER)
                     : (lava?Material.LAVA:Material.WATER)) : fill ?? mix.getMaterial(seed,x,y,z);
                 chunk.setMaterial(x&15,z,y&15,material);
                 if (bottom || !volume) return;
-                const a=(x&15)>>2,b=(y&15)>>2;
-                if (chunk.is3DBiomesSupported()) chunk.set3DBiome(a,z>>2,b,biome);
-                else if (chunk.isNamedBiomesSupported()) {
-                    name ??= modernBiome(biome) ?? Array.from(d.getCustomBiomes() ?? []).find(v=>v.getId()===biome)?.getName();
-                    if (name==null) throw new Error("Unregistered tunnel biome "+biome);
-                    chunk.setNamedBiome(a,z>>2,b,name);
-                } else throw new Error("Chunk does not support 3D biomes");
+                biomeAt(chunk,x,y,z,biome);
             }
         });
-        return null;
+        return custom ? carveFloor(this,custom,area,exportedArea,world) : null;
     };
     function tunnelLevels(helper,x,y,h,min,max) {
         let floor=helper.calculateFloorLevel(x,y,h,min,max);
@@ -379,8 +496,7 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
         const Point=types.get("javax.vecmath.Point3i"), Noise=types.get(root+"heightMaps.NoiseHeightMap");
         const custom=layer.getFloorMode()===Tunnel.Mode.CUSTOM_DIMENSION && layer.getFloorDimensionId()!=null && layer.floorDimension(d);
         if (custom) {
-            const layers=[...custom.getAllLayers(false),...custom.getMinimumLayers()].sort((a,b)=>a.compareTo(b));
-            for (const l of layers) {
+            for (const l of floorLayers(custom)) {
                 if (!implementsPass(l.getExporterType(),"second")) continue;
                 const e=l.getExporter(custom,platform,custom.getLayerSettings(l));
                 if (!e.getStages().contains(ADD_FEATURES)) continue;
@@ -414,7 +530,90 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
         }
         return fixups.length ? fixups : null;
     };
-    const floating=bind(null,"tunnel.FloatingLayerExporter",tunnelBase,["first","second"],features,true);
+    const floating=bind(null,"tunnel.FloatingLayerExporter",tunnelBase,["first","second"],features,true,initFloating);
+    function volumeWriter(source) {
+        const names=new Map();
+        return (chunk,x,y,z,biome)=>{
+            const a=(x&15)>>2,b=(y&15)>>2;
+            if (chunk.is3DBiomesSupported()) chunk.set3DBiome(a,z>>2,b,biome);
+            else if (chunk.isNamedBiomesSupported()) {
+                let name=names.get(biome);
+                if (name==null) {
+                    name=modernBiome(biome) ?? Array.from(source.getCustomBiomes() ?? []).find(v=>v.getId()===biome)?.getName();
+                    if (name==null) throw new Error("Unregistered biome "+biome);
+                    names.set(biome,name);
+                }
+                chunk.setNamedBiome(a,z>>2,b,name);
+            } else throw new Error("Chunk does not support 3D biomes");
+        };
+    }
+    const caneField=globalThis.__caneField;
+    delete globalThis.__caneField;
+    function initFloating(e) {
+        const {layer,dimension:d,platform,helper,outer}=e,{min,max}=coverLimits(e);
+        e.factory=new WorldPainterChunkFactory(d,null,platform,outer.getMaxHeight());
+        e.cache=new Map();
+        e.cane=caneField(d.getSeed());
+        e.minimum={
+            getRange:()=>[min,max-1],
+            getHeight(x,y) {
+                if (!outer.getBitLayerValueAt(layer,x,y)) return max;
+                const floor=helper.calculateFloorLevel(x,y,outer.getIntHeightAt(x,y),min,max-1);
+                return helper.calculateBottomLevel(x,y,min,max-1,floor,helper.getDistanceToWall(x,y));
+            }
+        };
+    }
+    function floatingExporters({dimension:d,platform,cache},tile) {
+        const key=tile.getX()+","+tile.getY();
+        if (!cache.has(key)) {
+            const ordered=[...tile.getLayers(),...d.getMinimumLayers()].sort((a,b)=>a.compareTo(b));
+            cache.set(key,ordered.filter((l,i)=>(i===0 || ordered[i-1].compareTo(l)!==0) && implementsPass(l.getExporterType(),"first"))
+                .map(l=>l.getExporter(d,platform,d.getLayerSettings(l))));
+        }
+        return cache.get(key);
+    }
+    floating.prototype.render=function(surface,chunk) {
+        const {dimension:d,layer,helper,platform,factory}=this,{min,bed,max}=coverLimits(this);
+        const tile=d.getTile(surface.getX(),surface.getY()), exporters=floatingExporters(this,tile);
+        const cx=chunk.getxPos(),cy=chunk.getzPos(),ox=(cx&7)<<4,oy=(cy&7)<<4;
+        const seed=factory.seed,random=new Random(seed+BigInt(ox*3+oy*5));
+        const above=layer.isApplyBiomesAboveGround()?layer.getBiomeHeightAboveGround():0;
+        const below=layer.isApplyBiomesBelowGround(),underground=d.getUndergroundBiome() ?? -1;
+        const volume=(chunk.is3DBiomesSupported() || chunk.isNamedBiomesSupported()) && (above>0 || below);
+        const biomeAt=volumeWriter(d),fallback=[1,8,9][d.getAnchor().dim];
+        const T=types.get(root+"Terrain"),caneTerrains=[T.GRASS,T.DESERT,T.RED_DESERT,T.BEACHES];
+        for (let i=0;i<16;i++) for (let j=0;j<16;j++) {
+            const u=ox+i,v=oy+j,x=cx*16+i,y=cy*16+j;
+            if (!surface.getBitLayerValue(layer,u,v) || tile.getBitLayerValue(builtins.get("Void"),u,v)) continue;
+            const h=tile.getIntHeight(u,v),floor=helper.calculateFloorLevel(x,y,h,bed,max-1);
+            const bottom=helper.calculateBottomLevel(x,y,bed,max-1,floor,helper.getDistanceToWall(x,y));
+            const water=tile.getWaterLevel(u,v),terrain=tile.getTerrain(u,v);
+            factory.applySubSurface(tile,chunk,u,v,bottom);
+            factory.applyTopLayer(tile,chunk,u,v,bottom,false);
+            if (water<=h || !tile.getBitLayerValue(builtins.get("FloodWithLava"),u,v)) {
+                let object=null;
+                if (water<=h && caneTerrains.includes(terrain) && this.cane(x,y)
+                    && (factory.isAdjacentWater(tile,h,u-1,v) || factory.isAdjacentWater(tile,h,u+1,v)
+                        || factory.isAdjacentWater(tile,h,u,v-1) || factory.isAdjacentWater(tile,h,u,v+1))) {
+                    const block=chunk.getBlockType(i,h,j);
+                    if (random.nextInt(5)>0 && [2,3,12,83].includes(block))
+                        object=types.get(layers+"plants.Plants").SUGAR_CANE.realise(random.nextInt(3)+1,platform);
+                }
+                object ??= terrain.getSurfaceObject(platform,seed,x,y,Math.max(0,water-h));
+                if (object) factory.renderObject(chunk,object,i,h+1,j);
+            }
+            if (!volume) continue;
+            // FloatingLayerExporter.applyBiomes samples at chunk-local coordinates.
+            const height=d.getIntHeightAt(i,j),start=(height-d.getTopLayerDepth(i,j,height))|0;
+            let biome=d.getLayerValueAt(builtins.get("Biome"),i,j);
+            if (biome===255) biome=d.getAutoBiome(i,j,fallback);
+            if (below) for (let z=Math.max(bottom,min);z<Math.min(start,max);z++)
+                biomeAt(chunk,i,j,z,underground===-1?biome:underground);
+            if (above>0) for (let z=Math.max(start,min);z<Math.min((height+above)|0,max);z++)
+                biomeAt(chunk,i,j,z,biome);
+        }
+        for (const e of exporters) e.render(tile,chunk,this.minimum);
+    };
     Tunnel.prototype.getExporterType=function() {return this.getLayerMode()===Tunnel.LayerMode.CAVE ? cave : floating;};
     Tunnel.prototype.getExporter=function(d,p) {
         const type=this.getExporterType();
@@ -556,9 +755,7 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
             if (strength<=0) continue;
             if (strength>15) throw new RangeError("ArrayIndexOutOfBoundsException: "+strength);
             const x=tx|u,y=ty|v,h=tile.getIntHeight(u,v);
-            let top=h-d.getTopLayerDepth(x,y,h);
-            if (steep) top=Math.min(top,d.getIntHeightAt(x-1,y,2147483647),d.getIntHeightAt(x+1,y,2147483647),
-                d.getIntHeightAt(x,y-1,2147483647),d.getIntHeightAt(x,y+1,2147483647));
+            const top=subsurfaceBoundary(d,x,y,h,steep);
             visit(i,j,x,y,h,top,strength);
         }
     }

@@ -21,6 +21,61 @@ pub struct Sample {
     pub surface: i32,
 }
 
+/// Vertical sampling plan shared by region exports and script-supplied chunks.
+#[derive(Clone, Copy)]
+pub struct TerrainColumn {
+    pub base: i32,
+    pub boundary: i32,
+    pub max: i32,
+    pub height: f32,
+    pub surface: i32,
+    pub water: i32,
+    pub offset: i32,
+}
+
+pub enum ColumnBlock {
+    Fluid,
+    Terrain {
+        level: f32,
+        surface: i32,
+        precise: bool,
+        double_slab: bool,
+    },
+}
+
+impl TerrainColumn {
+    pub fn blocks(self, top: bool) -> impl Iterator<Item = (i32, ColumnBlock)> {
+        let Self {
+            base,
+            boundary,
+            max,
+            height,
+            surface,
+            water,
+            offset,
+        } = self;
+        let range = if top {
+            base.max(boundary + 1)..=surface.max(water).min(max - 1)
+        } else {
+            base..=boundary.min(max - 1)
+        };
+        range.map(move |z| {
+            let block = if top && z > surface {
+                ColumnBlock::Fluid
+            } else {
+                let precise = top && z == surface && offset == 0;
+                ColumnBlock::Terrain {
+                    level: if precise { height } else { (z + offset) as f32 },
+                    surface: surface + offset,
+                    precise,
+                    double_slab: top && z == surface && water <= surface && height > surface as f32,
+                }
+            };
+            (z, block)
+        })
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Materials {
     pub air: MaterialId,
@@ -447,17 +502,48 @@ impl<'a> WorldPainterChunkFactory<'a> {
         };
         let sub = offset(d.subsurface, self.subsurface_relative);
         let top = offset(terrain, self.top_relative);
-        if !only_solid {
-            for z in base..=boundary.min(max - 1) {
-                let id = palette.material_at_seed(
-                    d.seed(),
-                    Sample {
-                        terrain: d.subsurface,
-                        z: (z + sub) as f32,
-                        surface: h + sub,
-                        ..point
-                    },
-                )?;
+        for (is_top, source, offset) in [(false, d.subsurface, sub), (true, terrain, top)] {
+            if only_solid && !is_top {
+                continue;
+            }
+            let column = TerrainColumn {
+                base,
+                boundary,
+                max,
+                height: point.z,
+                surface: h,
+                water,
+                offset,
+            };
+            for (z, block) in column.blocks(is_top) {
+                if only_solid && !palette.solid(col[(z - min) as usize]) {
+                    continue;
+                }
+                let id = match block {
+                    ColumnBlock::Fluid if lava => ids.lava,
+                    ColumnBlock::Fluid => ids.water,
+                    ColumnBlock::Terrain {
+                        level,
+                        surface,
+                        double_slab,
+                        ..
+                    } => {
+                        let id = palette.material_at_seed(
+                            d.seed(),
+                            Sample {
+                                terrain: source,
+                                z: level,
+                                surface,
+                                ..point
+                            },
+                        )?;
+                        if double_slab {
+                            palette.double_slab(id)?
+                        } else {
+                            id
+                        }
+                    }
+                };
                 if z < limit {
                     chunk.nbt.replace_block(
                         min,
@@ -466,41 +552,6 @@ impl<'a> WorldPainterChunkFactory<'a> {
                         palette.stored(id),
                     );
                 }
-            }
-        }
-        for z in base.max(boundary + 1)..=h.max(water).min(max - 1) {
-            if only_solid && !palette.solid(col[(z - min) as usize]) {
-                continue;
-            }
-            let block = if z > h {
-                if lava {
-                    ids.lava
-                } else {
-                    ids.water
-                }
-            } else {
-                let precise = z == h && top == 0;
-                let id = palette.material_at_seed(
-                    d.seed(),
-                    Sample {
-                        z: if precise { point.z } else { (z + top) as f32 },
-                        surface: h + top,
-                        ..point
-                    },
-                )?;
-                if z == h && !flooded && point.z > h as f32 {
-                    palette.double_slab(id)?
-                } else {
-                    id
-                }
-            };
-            if z < limit {
-                chunk.nbt.replace_block(
-                    min,
-                    z,
-                    &mut col[(z - min) as usize],
-                    palette.stored(block),
-                );
             }
         }
         if !only_solid && !lava && (min..max).contains(&h) {
