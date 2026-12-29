@@ -39,6 +39,9 @@ pub struct World2 {
     pub repaired_terrains: Vec<(usize, Terrain)>,
 }
 impl Stream {
+    pub(crate) fn legacy_world(&self, h: Handle) -> bool {
+        self.class_name(h) == Some("org.pepsoft.worldpainter.World")
+    }
     pub(crate) fn roof_type(&self, h: Handle) -> Option<&str> {
         if self.int(h, "wpVersion", 0) < 5 && self.int(h, "darkLevel", 0) != 0 {
             Some("BEDROCK")
@@ -261,15 +264,33 @@ fn read_dimension(
         2 => Realm::End,
         _ => return Err("unknown realm".into()),
     };
-    let min = s.int(h, "minHeight", 0);
-    let max = match s.int(h, "maxHeight", 128) {
+    // WorldIO.migrate creates one normal detail dimension. Its vertical
+    // bounds and terrain seed come from the old world's tile factory.
+    let old_world = s.legacy_world(h);
+    let factory = if old_world {
+        s.reference(h, "tileFactory")
+    } else {
+        h
+    };
+    let min = s.int(factory, "minHeight", 0);
+    let max = match s.int(factory, "maxHeight", 128) {
         0 if version < 1 => 128,
         n => n,
     };
     if !(1..=65536).contains(&(i64::from(max) - i64::from(min))) {
         return Err("invalid dimension height".into());
     }
-    let seed = s.number(h, "seed").unwrap_or(0);
+    if old_world && (min != 0 || !(32..=2048).contains(&max)) {
+        return Err("invalid MCRegion tile factory build limits".into());
+    }
+    let seed = s
+        .number(factory, "seed")
+        .or_else(|| s.number(h, "seed"))
+        .unwrap_or(0);
+    let minecraft_seed = match s.number(h, "minecraftSeed") {
+        None | Some(i64::MIN) if old_world => s.number(h, "seed").unwrap_or(seed),
+        value => value.unwrap_or(seed),
+    };
     let mut d = Dimension::new(realm, seed, min, max);
     d.border = crate::border::Border::load(s, h)?;
     d.top_layer.minimum = s.int(h, "topLayerMinDepth", 3);
@@ -311,7 +332,7 @@ fn read_dimension(
         anchor,
         ProjectDimension {
             dimension: d,
-            minecraft_seed: s.number(h, "minecraftSeed").unwrap_or(seed),
+            minecraft_seed,
             ceiling_height: if s.int(h, "wpVersion", 0) < 3 {
                 max
             } else {
@@ -401,8 +422,11 @@ impl World2 {
             .roots
             .iter()
             .copied()
-            .find(|&h| s.class_name(h) == Some("org.pepsoft.worldpainter.World2"))
-            .ok_or("World2 root missing")?;
+            .find(|&h| {
+                s.class_name(h) == Some("org.pepsoft.worldpainter.World2") || s.legacy_world(h)
+            })
+            .ok_or("WorldPainter world root missing")?;
+        let old_world = s.legacy_world(source);
         let name = s
             .string_field(source, "name")
             .unwrap_or("Generated World")
@@ -417,6 +441,7 @@ impl World2 {
         }
         let parts = match parts {
             Some(parts) => parts,
+            None if old_world => vec![(source, vec![])],
             None => s
                 .entries(map)?
                 .into_iter()
@@ -445,7 +470,13 @@ impl World2 {
         if dimensions.is_empty() {
             return Err("world has no dimensions".into());
         }
-        let version = s.int(source, "wpVersion", 0);
+        // A World is migrated into a newly constructed World2, so it does
+        // not pass through the old World2.readObject migrations.
+        let version = if old_world {
+            i32::MAX
+        } else {
+            s.int(source, "wpVersion", 0)
+        };
         if version < 1 {
             let surface = Anchor {
                 dim: 0,
