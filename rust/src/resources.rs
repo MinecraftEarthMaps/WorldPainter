@@ -133,7 +133,7 @@ pub(crate) fn defaults(d: &Dimension, version: i32, legacy: bool) -> Vec<Setting
 // WorldIO.migrate and Dimension.readObject restore the pre-layer
 // Resources terrain by changing only chance and maximum height. Existing
 // minimum heights and seed offsets belong to the saved resource settings.
-fn restore_terrain(rows: &mut [Settings], original_world: bool) {
+pub(crate) fn restore_terrain(rows: &mut [Settings], original_world: bool) {
     for row in rows {
         // The migration calls setChance and setMaxLevel with the
         // specific legacy constants, all of which have data value zero.
@@ -378,15 +378,7 @@ impl ResourcesExporter {
             return Ok(None);
         }
         let minimum = configured.unwrap_or(if d.cave_floor { 0 } else { 8 });
-        let rows = if s.legacy_world(source) {
-            let mut rows = if settings == Handle::default() {
-                defaults(d, 0, true)
-            } else {
-                saved(s, settings)?
-            };
-            restore_terrain(&mut rows, true);
-            rows
-        } else if s.int(source, "wpVersion", 0) < 1
+        let rows = if s.int(source, "wpVersion", 0) < 1
             && s.string_field(source, "subsurfaceMaterial") == Some("RESOURCES")
         {
             let mut rows = defaults(d, 1343, true);

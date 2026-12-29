@@ -8,6 +8,7 @@ mod history;
 pub mod import;
 pub mod import_theme;
 mod layer_settings;
+mod migration;
 pub mod platform;
 mod properties;
 mod save;
@@ -768,8 +769,10 @@ impl World2 {
             stream: s,
             repaired_terrains,
         };
-        if version < 3 && !world.stream.legacy_world(source) {
-            world.init_history(true)?;
+        if old_world {
+            world.migrate_original()?;
+        } else if version < 3 {
+            world.init_legacy_history(false)?;
         }
         Ok(world)
     }

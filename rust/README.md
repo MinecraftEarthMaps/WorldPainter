@@ -292,7 +292,9 @@ bicubic scaling and PNG output. They implement a subset of Java2D. Pixel equival
 WorldPainter has not been verified.
 
 Compatibility is incomplete. Only registered `Java.type` classes are available.
-Saving supports World2 projects without migration from older World formats.
+The reader migrates original pre-0.2 `World` projects into an editable
+MCRegion `World2` with one Surface dimension. Subsequent saves use World2.
+Legacy migration and Java reopening still need runtime verification.
 Some custom layers lack exporters. Script behaviour, saved projects, exported
 blocks and performance still need comparison with Java.
 

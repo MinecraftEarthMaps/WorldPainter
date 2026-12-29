@@ -50,14 +50,20 @@ impl World2 {
         Ok(values)
     }
 
+    // HistoryEntry.WORLD_LEGACY_PRE_0_2 and WORLD_LEGACY_PRE_2_0_0
+    // are different events even though neither has arguments.
+    pub(super) fn init_legacy_history(&mut self, original: bool) -> Result<()> {
+        self.init_history(Some(if original { 1 } else { 2 }))
+    }
+
     // HeightMapImporter adds one entry at world creation and another when
     // the height map is applied. Both are visible before the first save.
-    pub(super) fn init_history(&mut self, legacy: bool) -> Result<()> {
+    pub(super) fn init_history(&mut self, legacy: Option<i64>) -> Result<()> {
         let mut graph = Graph::new(&Stream::empty(), vec![], &Default::default())?;
         let now = chrono::Utc::now().timestamp_millis();
         let mut items = vec![];
-        if legacy {
-            items.push(graph.history_entry(2, now, vec![])?);
+        if let Some(key) = legacy {
+            items.push(graph.history_entry(key, now, vec![])?);
         } else {
             let file = if let Some(path) = self.stream.string_field(self.source, "importFile") {
                 let path = graph.text(path);

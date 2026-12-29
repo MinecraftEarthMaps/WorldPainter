@@ -48,6 +48,13 @@ impl Graph {
             .ok_or_else(|| format!("missing serialization schema for {key}").into())
     }
     fn descriptor(&self, name: &str) -> Result<Handle> {
+        // The SDK schema includes Direction as the NORTH instance rather
+        // than a separate Class root. Its descriptor covers all four values.
+        if name == "org.pepsoft.minecraft.Direction" {
+            if let Node::Enum(desc, _) = self.s.node(self.get("north")?) {
+                return Ok(*desc);
+            }
+        }
         match self.s.node(self.get(name)?) {
             Node::Class(d) => Ok(*d),
             _ => Err(format!("not a class: {name}").into()),

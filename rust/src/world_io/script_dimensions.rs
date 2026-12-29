@@ -5,6 +5,14 @@ use crate::object_stream::Field::{Float, Number, Ref};
 
 impl World2 {
     pub fn script_world(id: &str, min: i32, max: i32) -> Result<Self> {
+        let mut world = Self::prepare_height_import("Generated World".into(), None)?;
+        world.init_world(id, min, max)?;
+        Ok(world)
+    }
+
+    // WorldIO.migrate keeps the old tile factory and exporter settings in
+    // the same arena so their object references survive the conversion.
+    pub(super) fn init_world(&mut self, id: &str, min: i32, max: i32) -> Result<()> {
         let platform = platform::Platform::get(id)?;
         if !(platform.min_min_height..=platform.max_min_height).contains(&min)
             || !(platform.min_max_height..=platform.max_max_height).contains(&max)
@@ -15,11 +23,10 @@ impl World2 {
             )
             .into());
         }
-        let mut world = Self::prepare_height_import("Generated World".into(), None)?;
-        let s = &mut world.stream;
+        let s = &mut self.stream;
         let id = s.text_node(id);
         let platform = s.object("org.pepsoft.worldpainter.Platform", &[("id", Ref(id))]);
-        world.source = s.object(
+        self.source = s.object(
             "org.pepsoft.worldpainter.World2",
             &[
                 ("platform", Ref(platform)),
@@ -32,7 +39,7 @@ impl World2 {
                 ("allowMerging", Number(1)),
             ],
         );
-        Ok(world)
+        Ok(())
     }
 
     // World2.addDimension also populates the legacy World2.generator field.

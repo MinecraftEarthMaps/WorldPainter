@@ -355,7 +355,7 @@ impl World2 {
     }
 }
 
-fn resource_data(minimum: u8, rows: Vec<resources::Settings>) -> Value {
+pub(super) fn resource_data(minimum: u8, rows: Vec<resources::Settings>) -> Value {
     let rows=rows.into_iter().map(|r|{
         let state=if r.state.contains(':'){r.state}else{format!("minecraft:{}",r.state)};
         let name=state.split('[').next().unwrap();

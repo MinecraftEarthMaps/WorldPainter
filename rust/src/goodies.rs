@@ -45,13 +45,7 @@ pub(crate) struct GoodiesChest {
 
 impl GoodiesChest {
     pub(crate) fn load(w: &World2, version: i32) -> Option<Self> {
-        // World.readObject enables the chest for files predating the
-        // subsurface material field.
-        let original_defaults = w.stream.legacy_world(w.source)
-            && w.stream
-                .string_field(w.source, "subsurfaceMaterial")
-                .is_none();
-        if !original_defaults && w.stream.int(w.source, "createGoodiesChest", 0) == 0 {
+        if w.stream.int(w.source, "createGoodiesChest", 0) == 0 {
             return None;
         }
         // Tile selection may relocate the player, but Java uses the project's

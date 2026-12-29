@@ -473,9 +473,6 @@ impl World2 {
     ) -> Result<SaveCleanup> {
         self.check_factory_save()?;
         let source = self.source;
-        if self.stream.legacy_world(source) {
-            return Err("pre-World2 projects require migration before saving".into());
-        }
         let dims: HashSet<_> = self.dimensions.values().map(|d| d.source).collect();
         let layers = self.layers.values().copied().collect::<BTreeMap<_, _>>();
         let mut roots = vec![source];

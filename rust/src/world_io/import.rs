@@ -379,7 +379,7 @@ impl World2 {
             let values = world.script_settings(&anchor, "Resources")?;
             world.set_script_settings(&anchor, "Resources", &values, None)?;
         }
-        world.init_history(false)
+        world.init_history(None)
     }
 }
 

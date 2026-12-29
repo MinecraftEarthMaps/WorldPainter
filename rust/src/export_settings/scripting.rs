@@ -137,11 +137,11 @@ impl World2 {
         let s = &self.stream;
         let h = s.reference(self.source, "exportSettings");
         let opts = self.saved_export_settings()?;
-        let legacy = s.int(self.source, "wpVersion", 0) < 11 && !s.legacy_world(self.source) && {
+        let legacy = s.int(self.source, "wpVersion", 0) < 11 && {
             let old = self.selection(self.source, s.int(self.source, "wpVersion", 0))?;
             !old.dimensions.is_empty() || !old.tiles.is_empty()
         };
-        if !legacy && (h == Handle::default() || s.legacy_world(self.source)) {
+        if !legacy && h == Handle::default() {
             return Ok(Value::Null);
         }
         let dimensions = if legacy {

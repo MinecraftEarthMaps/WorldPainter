@@ -58,11 +58,6 @@ pub struct WorldExportSettings {
 impl World2 {
     pub fn saved_export_settings(&self) -> Result<WorldExportSettings> {
         let s = &self.stream;
-        // WorldIO migrates the original World into a new World2 without
-        // transferring export selections.
-        if s.legacy_world(self.source) {
-            return Ok(WorldExportSettings::default());
-        }
         let version = s.int(self.source, "wpVersion", 0);
         if version < 11 {
             let old = self.selection(self.source, version)?;

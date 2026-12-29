@@ -81,9 +81,6 @@ pub struct ExportReport {
 impl World2 {
     pub(crate) fn export_version(&self) -> Result<i32> {
         let s = &self.stream;
-        if s.legacy_world(self.source) {
-            return Ok(0);
-        }
         // A script can retarget a loaded project after migration.
         if s.int(self.source, "scriptPlatform", 0) != 0 {
             let id = s
@@ -109,7 +106,7 @@ impl World2 {
     // WorldIO.migrate keeps the new World2 mapFeatures default. Saved
     // World2 instances without this flag deserialize it as false.
     pub(crate) fn map_features(&self) -> bool {
-        self.stream.legacy_world(self.source) || self.stream.int(self.source, "mapFeatures", 0) != 0
+        self.stream.int(self.source, "mapFeatures", 0) != 0
     }
     fn detail(&self, dim: i32) -> Option<&ProjectDimension> {
         self.dimensions
@@ -155,11 +152,7 @@ impl World2 {
                 let theme = crate::master::factory_theme(s, factory);
                 let low = version < 1
                     && s.instance_of(factory, crate::master::HEIGHT_MAP_FACTORY)
-                    && s.int(theme, "waterHeight", 62) < 32
-                    // WorldIO.migrate also checks base height. The later
-                    // World2.readObject migration only checks water level.
-                    && (!s.legacy_world(self.source)
-                        || crate::master::base_height(s, factory).is_some_and(|z| z < 32.));
+                    && s.int(theme, "waterHeight", 62) < 32;
                 if low
                     || (version < 1 && s.string_field(self.source, "generatorName") == Some("FLAT"))
                 {
@@ -177,10 +170,6 @@ impl World2 {
         let s = &self.stream;
         let surface = self.detail(0).ok_or("missing overworld detail dimension")?;
         let limits = surface.dimension.build_limits();
-        if s.legacy_world(self.source) {
-            // WorldIO.migrate constructs World2 from the old tile factory.
-            return Ok(limits);
-        }
         let wp = s.int(self.source, "wpVersion", 0);
         let platform_min = if version >= 2860 { -64 } else { 0 };
         let min = if wp < 12 || version <= 2230 {
