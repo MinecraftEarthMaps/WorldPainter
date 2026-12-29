@@ -124,7 +124,8 @@ impl Renderer<'_> {
                 },
             )?;
         }
-        if o.flag("manageWaterlogged", true)
+        if !self.p.numbered()
+            && o.flag("manageWaterlogged", true)
             && (self.p.properties(old).opacity < 15 || self.p.state(old).contains("waterlogged="))
             && (if leaf {
                 self.wet_leaves
@@ -141,7 +142,8 @@ impl Renderer<'_> {
             return Ok(());
         }
         let connector = connecting(self.p.name(id));
-        if o.flag("connectBlocks", false)
+        if !self.p.numbered()
+            && o.flag("connectBlocks", false)
             && (connector || (!props.very_insubstantial && props.opacity == 15))
         {
             for (dx, dy, side, reverse) in SIDES {
@@ -162,6 +164,15 @@ impl Renderer<'_> {
         Ok(())
     }
     pub fn render(&mut self, o: &Object, place: Placement, random: &mut Random) -> Result<()> {
+        self.render_object(o, place, random, false)
+    }
+    pub(super) fn render_object(
+        &mut self,
+        o: &Object,
+        place: Placement,
+        random: &mut Random,
+        fixup: bool,
+    ) -> Result<()> {
         let (min, max) = self.d.build_limits();
         let floor = min + i32::from(!self.d.bottomless);
         let underground = o.attr("undergroundMode", 1);
@@ -203,9 +214,9 @@ impl Renderer<'_> {
             if o.replace == Some(id) {
                 id = self.p.materials().air;
             }
-            let Some(terrain) = self.d.int_height_at(x, y) else {
-                continue;
-            };
+            // A border chunk may exist without a corresponding terrain tile.
+            // WPObjectExporter permits overhangs there but skips foundations.
+            let terrain = self.d.int_height_at(x, y).unwrap_or(i32::MIN);
             let solid = !self.p.properties(id).very_insubstantial;
             let soft = self.p.properties(self.id([x, y, z])).very_insubstantial;
             if if z <= terrain {
@@ -219,7 +230,7 @@ impl Renderer<'_> {
             } {
                 self.write(o, [x, y, z], id)?;
             }
-            if extend && b.pos[2] == 0 && z > terrain && solid {
+            if extend && b.pos[2] == 0 && terrain != i32::MIN && z > terrain && solid {
                 for h in (min..z).rev() {
                     if !self.p.properties(self.id([x, y, h])).very_insubstantial {
                         break;
@@ -250,11 +261,10 @@ impl Renderer<'_> {
             if !(min as f64..max as f64).contains(&z) {
                 continue;
             }
-            if let Some(c) = self
-                .region
-                .chunks
-                .get_mut(&((x.floor() as i32) >> 4, (y.floor() as i32) >> 4))
-            {
+            // CachingMinecraftWorld.addEntity casts towards zero during
+            // fixups. WorldRegion.addEntity floors the initial placement.
+            let chunk = |n: f64| (if fixup { n } else { n.floor() }) as i32 >> 4;
+            if let Some(c) = self.region.chunks.get_mut(&(chunk(x), chunk(y))) {
                 let mut tag = tag.clone();
                 t.entity(&mut tag);
                 let Value::Compound(fields) = &mut tag else {

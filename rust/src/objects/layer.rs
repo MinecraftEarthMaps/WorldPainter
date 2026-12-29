@@ -383,7 +383,7 @@ impl ObjectFixup {
             return Ok(false);
         }
         let (lo, hi) = self.bounds()?;
-        w.render(&self.object, self.place, &mut Random::new(self.seed))?;
+        w.render_object(&self.object, self.place, &mut Random::new(self.seed), true)?;
         w.region.object_fixups.push((
             [self.place.anchor[0], self.place.anchor[1]],
             [lo[0], lo[1], hi[0], hi[1]],
