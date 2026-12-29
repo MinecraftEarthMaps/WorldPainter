@@ -26,11 +26,31 @@ pub(super) struct Fancy {
 }
 
 impl Fancy {
-    pub fn load(w: &World2, h: Handle, seed: i64) -> Result<Self> {
+    pub fn load(w: &World2, h: Handle, factory: Handle, reseed: Option<i64>) -> Result<Self> {
         let s = &w.stream;
-        let map = |field: &str, seed| {
-            Heights::load(s, s.reference(h, field), seed)
-                .ok_or_else(|| format!("unsupported FancyTheme {field}"))
+        // Java shares child maps by reference. ScalingHelper reseeds the
+        // factory height map and FancyTheme.setSeed reseeds the climate
+        // maps. A shared child sees the change through every reference.
+        let mut seeded = std::collections::HashSet::new();
+        if reseed.is_some() {
+            let mut stack = vec![
+                s.reference(factory, "heightMap"),
+                s.reference(h, "humidityMap"),
+                s.reference(h, "temperatureMap"),
+            ];
+            while let Some(node) = stack.pop() {
+                if node == Handle::default() || !seeded.insert(node) {
+                    continue;
+                }
+                stack.extend(s.elements(s.reference(node, "children")));
+                stack.extend(["heightMap1", "heightMap2"].map(|key| s.reference(node, key)));
+            }
+        }
+        let map = |field: &str| {
+            Heights::load(s, s.reference(h, field), |node| {
+                reseed.filter(|_| seeded.contains(&node))
+            })
+            .ok_or_else(|| format!("unsupported FancyTheme {field}"))
         };
         let terrain = |field, default| {
             s.string_field(h, field)
@@ -49,7 +69,7 @@ impl Fancy {
                 .ok_or("missing FancyPostGenerationTheme dimension")?;
             Elevation::Saved(Box::new(saved.dimension.clone()))
         } else {
-            Elevation::Map(map("heightMap", None)?)
+            Elevation::Map(map("heightMap")?)
         };
         let snow = s.reference(h, "snowLayer");
         let snow = if snow == Handle::default() {
@@ -64,11 +84,10 @@ impl Fancy {
         };
         Ok(Self {
             elevation,
-            // FancyTheme.setSeed changes only the two climate maps.
-            humidity: map("humidityMap", Some(seed))?,
-            temperature: map("temperatureMap", Some(seed))?,
-            forest: map("forestMap", None)?,
-            noise: map("randomNoiseMap", None)?,
+            humidity: map("humidityMap")?,
+            temperature: map("temperatureMap")?,
+            forest: map("forestMap")?,
+            noise: map("randomNoiseMap")?,
             water: s.int(h, "waterHeight", 62),
             desert_max: s.int(h, "desertMaxHeight", 82) as f32,
             base: terrain("baseTerrain", Terrain::GRASS),
@@ -104,7 +123,7 @@ impl Fancy {
         let near_water =
             || height(0, 0) < water || (-5..=5).any(|a| (-5..=5).any(|b| height(a, b) < water));
         let low = slope < 0.75 && h < self.desert_max;
-        let forest = slope <= 2. && h > water - 4. && self.forest.sample(x, y) > 0.35;
+        let forest = slope <= 2. && h > water - 4. && self.forest.sample(x, y) > f64::from(0.35f32);
         let terrain = if slope > 2. {
             self.stone
         } else if slope > 1.5 {
@@ -113,7 +132,8 @@ impl Fancy {
             Terrain::BEACHES
         } else if h < water + 2. && near_water() {
             // A warm shore may carry both Jungle and SwampLand.
-            if temp > 20. && humidity > 55. && low && self.forest.sample(x, y) > 0.35 {
+            if temp > 20. && humidity > 55. && low && self.forest.sample(x, y) > f64::from(0.35f32)
+            {
                 t.set_value(JUNGLE, u, v, 8);
             }
             Terrain::BEACHES

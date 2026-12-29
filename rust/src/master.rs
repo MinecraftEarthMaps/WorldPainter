@@ -323,16 +323,10 @@ impl HeightMapTileFactory {
         // setSeed on the scaled map (including every child) and its theme.
         let seed = s.number(factory, "seed").unwrap_or(0);
         let height = Heights::from_factory(s, factory, scaled.then_some(seed));
-        // An unscaled saved factory retains its maps' and theme's own seeds.
-        let theme_seed = if scaled {
-            seed
-        } else {
-            s.number(theme, "seed").unwrap_or(seed)
-        };
         Ok(Self {
             height,
             lava: s.int(factory, "floodWithLava", 0) != 0,
-            theme: theme::Theme::load(w, theme, theme_seed, d, pending)?,
+            theme: theme::Theme::load(w, theme, factory, scaled.then_some(seed), d, pending)?,
         })
     }
 

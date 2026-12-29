@@ -25,7 +25,7 @@ impl Heights {
     pub(super) fn from_factory(s: &Stream, factory: Handle, seed: Option<i64>) -> Option<Self> {
         let map = s.reference(factory, "heightMap");
         if map != Handle::default() {
-            return Self::load(s, map, seed);
+            return Self::load(s, map, |_| seed);
         }
         // The original flat and noise factories predate the heightMap field.
         match s.class_name(factory)? {
@@ -55,10 +55,19 @@ impl Heights {
         }
     }
 
-    pub(super) fn load(s: &Stream, h: Handle, seed: Option<i64>) -> Option<Self> {
-        Self::decode(s, h, seed, 0)
+    pub(super) fn load(
+        s: &Stream,
+        h: Handle,
+        seed: impl Fn(Handle) -> Option<i64>,
+    ) -> Option<Self> {
+        Self::decode(s, h, &seed, 0)
     }
-    fn decode(s: &Stream, h: Handle, seed: Option<i64>, depth: u8) -> Option<Self> {
+    fn decode(
+        s: &Stream,
+        h: Handle,
+        seed: &dyn Fn(Handle) -> Option<i64>,
+        depth: u8,
+    ) -> Option<Self> {
         if depth > 32 {
             return None;
         }
@@ -112,7 +121,7 @@ impl Heights {
             "ProductHeightMap" => Some(Self::Product(child(0)?, child(1)?)),
             "ConstantHeightMap" => Some(Self::Constant(height)),
             "NoiseHeightMap" => {
-                let seed = seed
+                let seed = seed(h)
                     .or_else(|| s.number(h, "seed"))
                     .unwrap_or(0)
                     .wrapping_add(s.number(h, "seedOffset").unwrap_or(0));

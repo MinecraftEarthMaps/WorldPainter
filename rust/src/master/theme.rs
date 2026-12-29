@@ -20,7 +20,8 @@ impl Theme {
     pub fn load(
         w: &World2,
         h: Handle,
-        seed: i64,
+        factory: Handle,
+        reseed: Option<i64>,
         d: &Dimension,
         pending: &mut BTreeSet<String>,
     ) -> Result<Self> {
@@ -28,8 +29,14 @@ impl Theme {
         if s.class_name(h).is_some_and(|name| {
             name.ends_with(".FancyTheme") || name.ends_with(".FancyPostGenerationTheme")
         }) {
-            return Ok(Self::Fancy(Box::new(fancy::Fancy::load(w, h, seed)?)));
+            return Ok(Self::Fancy(Box::new(fancy::Fancy::load(
+                w, h, factory, reseed,
+            )?)));
         }
+        let seed = reseed
+            .or_else(|| s.number(h, "seed"))
+            .or_else(|| s.number(factory, "seed"))
+            .unwrap_or(0);
         let (min, max) = d.build_limits();
         let n = (max - min) as usize;
         let mut terrain = s

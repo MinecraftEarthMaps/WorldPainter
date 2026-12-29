@@ -4,7 +4,7 @@
 use crate::anvil::Result;
 use std::{collections::BTreeMap, io::Read, sync::Arc};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Handle(usize);
 #[derive(Clone, Debug)]
 pub enum Field {
