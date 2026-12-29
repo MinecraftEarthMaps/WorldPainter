@@ -71,8 +71,14 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
         const finish = (dir,x,y,sediment) => invoke("finish", String(dir), [x,y,Number(sediment)]);
         const invoke = (method, ...args) => call("dimension", world, id, method, ...args);
         if (!invoke("exists")) return null;
+        const setWater = __waterWriter(world,id);
         const api = {
             finish,
+            setWaterLevelAt(x,y,z) {
+                const error = typeof x === "object" ? setWater(Number(x.x), Number(x.y), Number(y))
+                    : setWater(Number(x), Number(y), Number(z));
+                if (error) throw new Error(error);
+            },
             getMinHeight: () => invoke("getMinHeight"),
             getMaxHeight: () => invoke("getMaxHeight"),
             getAnchor: () => ({dim:id < 0 ? ~id : id, invert:id < 0, role:"DETAIL", id:0,
@@ -112,7 +118,7 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
         for (const method of ["getHeightAt","getRawHeightAt","getWaterLevelAt","getSlope","isTilePresent"]) {
             api[method] = (x,y) => invoke(method,...coordinates(x,y));
         }
-        for (const method of ["setHeightAt","setRawHeightAt","setWaterLevelAt","setTerrainAt"]) {
+        for (const method of ["setHeightAt","setRawHeightAt","setTerrainAt"]) {
             api[method] = (x,y,v) => {
                 const value = typeof x === "object" ? y : v;
                 return invoke(method,...coordinates(x,y),method === "setTerrainAt" ? value.ordinal() : Number(value));
@@ -324,13 +330,26 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
                     getRaster: () => ({getSamples(x,y,w,h,band,buf) {
                         if (band !== 0) throw new Error("Only the height channel is available");
                         buf ??= new Int32Array(w*h);
-                        for (let row = 0; row < h; row++)
-                            buf.set(call("samples", b.index, x, y+row, w), row*w);
+                        for (let row = 0; row < h; row++) {
+                            const values = __samples(b.index, x, y+row, w);
+                            if (!values) throw new RangeError("Invalid sample bounds");
+                            buf.set(values, row*w);
+                        }
                         return buf;
                     }}),
                     getWidth: () => b.width,
                     getHeight: (x, y) => x === undefined ? b.height : call("sample", b.index, Number(x), Number(y)),
                     getBitDepth: () => b.bitDepth,
+                    getColour: (x,y) => call("colour",b.index,Number(x),Number(y)),
+                    getRange: () => (b.range ??= call("range",b.index)).slice(),
+                    getMinHeight: () => b.limits[0],
+                    getMaxHeight: () => b.limits[1],
+                    getChannel: () => b.channel,
+                    getImageFile: () => new File(b.file),
+                    hasAlpha: () => b.alpha,
+                    isSigned: () => b.limits[0] < 0,
+                    isFloatingPoint: () => b.floating,
+                    isRepeat: () => false,
                     getExtent: () => ({x: 0, y: 0, width: b.width, height: b.height})
                 });
             });

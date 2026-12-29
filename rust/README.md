@@ -1,8 +1,33 @@
 # Rust headless WorldPainter
 
-For Sogndal see the [native MC Earth Maps exporter](mcem/README.md).
+## Native wpscript (in development)
 
-This page covers the independent Rust exporter for one Minecraft Java 1.18 terrain profile, a Java reference driver, and a comparison harness. The Rust executable takes a raw heightmap and writes a complete save. It runs without a JVM or a WorldPainter installation.
+Build the scripting executable from this directory.
+
+```sh
+cargo build --release --locked --bin wpscript
+```
+
+Point the launcher at the absolute path to `target/release/wpscript`. Keep the
+existing script, argument list, environment and working directory. The separate
+MC Earth Maps wiring branch accepts this path through `WP_SCRIPT_EXECUTABLE`.
+The executable takes `wpscript SCRIPT.js [arguments ...]` and honours
+`WP_THREADS` for export. Use trusted scripts only. Scripts can read files and
+replace saved worlds.
+
+QuickJS runs the JavaScript. Rust implements the WorldPainter operations,
+project I/O and export. Neither the build nor generation starts a JVM.
+The Java utilities in `tools/WorldSchemas.java` and `tools/ScriptCatalog.java`
+are for maintainers refreshing embedded serialization descriptors and constants.
+
+Compatibility is incomplete. Only registered `Java.type` classes are available.
+Saving supports World2 projects without migration from older World formats.
+Some custom layers lack exporters. Script behaviour, saved projects, exported
+blocks and performance still need comparison with Java.
+
+## Standalone heightmap exporter
+
+The rest of this page covers the independent Rust exporter for one Minecraft Java 1.18 terrain profile, a Java reference driver, and a comparison harness. The Rust executable takes a raw heightmap and writes a complete save. It runs without a JVM or a WorldPainter installation.
 
 ## Export a world
 

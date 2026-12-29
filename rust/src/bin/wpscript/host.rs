@@ -36,6 +36,36 @@ pub(super) fn reader(file: &str) -> Result<BufReader<File>> {
     ))
 }
 impl Host {
+    pub fn set_water(
+        &mut self,
+        world: usize,
+        anchor: &Anchor,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> Result<()> {
+        let project = self
+            .worlds
+            .get_mut(world)
+            .and_then(|w| w.dimensions.get_mut(anchor))
+            .ok_or("missing dimension")?;
+        if let Some((tile, u, v)) = project.dimension.at_mut(x, y) {
+            tile.set_water_level(u, v, z);
+        }
+        Ok(())
+    }
+    pub fn samples(&self, index: usize, x: usize, y: usize, width: usize) -> Option<Vec<i32>> {
+        let image = self.bitmaps.get(index)?.as_ref()?;
+        let end = x.checked_add(width)?;
+        if y >= image.height || end > image.width {
+            return None;
+        }
+        Some(
+            (x..end)
+                .map(|u| image.sample(u as i32, y as i32) as i32)
+                .collect(),
+        )
+    }
     pub fn release(&mut self, id: usize) {
         if let Some(slot) = self.bitmaps.get_mut(id) {
             *slot = None;
@@ -195,33 +225,28 @@ impl Host {
                 request.apply(w, image, mask, &layers)?;
                 Ok(Value::Null)
             }
-            "samples" => {
-                let image = self
-                    .bitmaps
-                    .get(index(&a[1])?)
-                    .and_then(Option::as_ref)
-                    .ok_or("unknown height map")?;
-                let (x, y, width) = (index(&a[2])?, index(&a[3])?, index(&a[4])?);
-                if y >= image.height || x.saturating_add(width) > image.width {
-                    return Err("invalid sample bounds".into());
-                }
-                Ok(json!((x..x + width)
-                    .map(|u| image.sample(u as i32, y as i32) as i32)
-                    .collect::<Vec<_>>()))
-            }
             "heightMap" => {
                 let file = string(&a[1])?;
                 let image = super::bitmap::Bitmap::load(file, a[2].as_u64().map(|n| n as usize))?;
-                let result = json!({"index":self.bitmaps.len(),"width":image.width,"height":image.height,"bitDepth":image.bits,"name":Path::new(file).file_name().and_then(|s|s.to_str())});
+                let result = json!({"index":self.bitmaps.len(),"width":image.width,"height":image.height,"bitDepth":image.bits,"channel":image.channel,"limits":image.limits(),"alpha":image.alpha,"floating":image.floating(),"name":Path::new(file).file_name().and_then(|s|s.to_str())});
                 self.bitmaps.push(Some(image));
                 Ok(result)
             }
-            "sample" => {
+            "sample" | "colour" | "range" => {
                 let image = self
                     .bitmaps
                     .get(index(&a[1])?)
                     .and_then(Option::as_ref)
                     .ok_or("unknown height map")?;
+                if op == "range" {
+                    return Ok(json!(image.range()));
+                }
+                if op == "colour" {
+                    return Ok(json!(image.colour(
+                        a[2].as_f64().ok_or("invalid x")? as i32,
+                        a[3].as_f64().ok_or("invalid y")? as i32
+                    )? as i32));
+                }
                 Ok(json!(image.sample(
                     a[2].as_f64().ok_or("invalid x")? as i32,
                     a[3].as_f64().ok_or("invalid y")? as i32
@@ -354,14 +379,8 @@ impl Host {
                     None
                 };
                 let id = i32::try_from(a[2].as_i64().ok_or("invalid dimension")?)?;
-                if !(-3..=2).contains(&id) {
+                let Ok(anchor) = super::mapping::anchor(id) else {
                     return Ok(Value::Null);
-                }
-                let anchor = Anchor {
-                    dim: if id < 0 { -id - 1 } else { id },
-                    role: "DETAIL".into(),
-                    invert: id < 0,
-                    id: 0,
                 };
                 match string(&a[3])? {
                     "getLayerSettings" | "defaultSettings" => {

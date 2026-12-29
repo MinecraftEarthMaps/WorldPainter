@@ -50,6 +50,13 @@ fn evaluate<'js>(ctx: Ctx<'js>, file: String) -> rquickjs::Result<Value<'js>> {
     ctx.eval_with_options(source, options)
 }
 
+struct Samples(Vec<i32>);
+impl<'js> rquickjs::IntoJs<'js> for Samples {
+    fn into_js(self, ctx: &Ctx<'js>) -> rquickjs::Result<Value<'js>> {
+        Ok(rquickjs::TypedArray::<i32>::new(ctx.clone(), self.0)?.into_value())
+    }
+}
+
 // QuickJS may release handles during collection. Defer changes to the Rust
 // arena until the next host call, outside the collector.
 struct Lease(usize, Rc<RefCell<Vec<usize>>>);
@@ -112,7 +119,33 @@ fn run() -> Result<()> {
         globals.set("__print", Func::from(|line: String| println!("{line}")))?;
         globals.set("__gc", Func::from(|ctx: Ctx| ctx.run_gc()))?;
         globals.set("load", Func::from(evaluate))?;
-        let mut host = host::Host::default();
+        let host = Rc::new(RefCell::new(host::Host::default()));
+        // Keep the per-pixel path out of the JSON dispatcher. Resolve the
+        // anchor once, but look up the tile on every edit as tiles can change.
+        let water = host.clone();
+        globals.set(
+            "__waterWriter",
+            Func::from(move |world: usize, id: i32| {
+                let host = water.clone();
+                let anchor = mapping::anchor(id).ok();
+                Func::from(move |x: i32, y: i32, z: i32| {
+                    let Some(anchor) = &anchor else {
+                        return Some("invalid dimension".to_owned());
+                    };
+                    host.borrow_mut()
+                        .set_water(world, anchor, x, y, z)
+                        .err()
+                        .map(|e| e.to_string())
+                })
+            }),
+        )?;
+        let raster = host.clone();
+        globals.set(
+            "__samples",
+            Func::from(move |index: usize, x: usize, y: usize, width: usize| {
+                raster.borrow().samples(index, x, y, width).map(Samples)
+            }),
+        )?;
         let expired = Rc::new(RefCell::new(Vec::new()));
         let queue = expired.clone();
         globals.set(
@@ -128,6 +161,7 @@ fn run() -> Result<()> {
         globals.set(
             "__invoke",
             Func::from(MutFn::from(move |request: String| {
+                let mut host = host.borrow_mut();
                 for id in expired.borrow_mut().drain(..) {
                     host.release(id);
                 }

@@ -90,10 +90,9 @@ pub fn cell(d: &mut Dimension, method: &str, a: &Value) -> Result<Value> {
         }
         "getFloodedCount" => json!(d.flooded_count(x, y, int(arg)?, flag(&a[7])?)),
         "isTilePresent" => json!(d.tile(x, y).is_some()),
-        "setWaterLevelAt" | "setHeightAt" | "setRawHeightAt" | "setTerrainAt" => {
+        "setHeightAt" | "setRawHeightAt" | "setTerrainAt" => {
             if let Some((t, u, v)) = d.at_mut(x, y) {
                 match method {
-                    "setWaterLevelAt" => t.set_water_level(u, v, int(arg)?),
                     "setHeightAt" => t.set_height(u, v, real(arg)?),
                     "setRawHeightAt" => t.set_raw_height(u, v, int(arg)?),
                     _ => {
