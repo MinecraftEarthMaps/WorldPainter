@@ -166,7 +166,7 @@ a = text.index("        if ((placement == Placement.ON_LAND)")
 b = text.index("    private static boolean wouldConnect", a)
 voxels.write_text(text[:a] + (base / "mcem/collision.java.inc").read_text() + text[b:])
 subprocess.run(
-    ["cargo", "build", "--release", "--lib", "--locked"], cwd=base, check=True
+    ["cargo", "build", "--release", "--lib", "--features", "hybrid", "--locked"], cwd=base, check=True
 )
 subprocess.run(
     [

@@ -7,7 +7,12 @@ license = "GPL-3.0-or-later"
 [dependencies]
 fastnbt = "2.7.1"
 flate2 = "1.2.0"
-jni = "0.21.1"
+jni = { version="0.21.1", optional=true }
+tiff = "0.11"
+serde_json = "1"
+
+[features]
+hybrid = ["dep:jni"]
 
 [lib]
 crate-type = ["rlib", "cdylib"]

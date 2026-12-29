@@ -39,5 +39,9 @@ fn diagonal() {
     assert_eq!(out[4], 4. / 8f32.sqrt());
 }
 
+pub mod anvil;
+#[cfg(feature = "hybrid")]
 mod compositor;
+#[cfg(feature = "hybrid")]
 mod objects;
+pub mod random;
