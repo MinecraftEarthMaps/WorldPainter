@@ -1765,6 +1765,7 @@ impl Host {
                         world.set_custom_biomes(&anchor, biomes)?;
                         return Ok(Value::Null);
                     }
+                    "getId" => return Ok(json!(world.dimension_uuid(&anchor)?.to_string())),
                     "getGenerator" => return world.script_generator(&anchor),
                     "setGenerator" => {
                         world.set_script_generator(&anchor, &a[4])?;

@@ -253,7 +253,10 @@ impl Graph {
                 name = self.text("Surface");
             }
             let attributes = self.map(vec![])?;
-            let overlays = self.list(vec![])?;
+            let overlays = match self.s.reference(h, "overlays") {
+                a if a == Handle::default() => self.list(vec![])?,
+                a => a,
+            };
             if self.s.reference(h, "lastViewPosition") == Handle::default() {
                 self.s.set_field(h, "lastViewPosition", Ref(spawn))?;
             }
@@ -281,7 +284,10 @@ impl Graph {
                 ("generator", "generator"),
                 ("subsurfaceMaterial", "subsurface"),
             ] {
-                if k == "generator" && self.s.int(h, "scriptDimension", 0) != 0 {
+                if k == "generator"
+                    && (self.s.int(h, "scriptDimension", 0) != 0
+                        || self.s.int(h, "scriptGenerator", 0) != 0)
+                {
                     continue;
                 }
                 if self.s.reference(h, k) == Handle::default() {

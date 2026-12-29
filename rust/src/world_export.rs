@@ -84,6 +84,13 @@ impl World2 {
         if s.legacy_world(self.source) {
             return Ok(0);
         }
+        // A script can retarget a loaded project after migration.
+        if s.int(self.source, "scriptPlatform", 0) != 0 {
+            let id = s
+                .string_field(s.reference(self.source, "platform"), "id")
+                .ok_or("missing platform")?;
+            return Ok(crate::world_io::platform::Platform::get(id)?.export_version());
+        }
         // World2.readObject replaces the platform at version six, even
         // when a stream also carries a newer platform field.
         if s.int(self.source, "wpVersion", 0) < 6 {

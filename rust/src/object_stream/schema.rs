@@ -296,6 +296,9 @@ impl Graph {
                 if sig == "Ljava.util.List;" {
                     return self.list(values.clone());
                 }
+                if sig == "Ljava.util.Set;" {
+                    return self.ordered_set(values.clone());
+                }
                 let desc = self.descriptor(&sig)?;
                 if let Node::Objects(_, c) = &mut self.s.nodes[h.0] {
                     *c = desc;

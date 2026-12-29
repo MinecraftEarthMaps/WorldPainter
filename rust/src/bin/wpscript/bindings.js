@@ -397,7 +397,8 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     }
     const dimensionIds = new WeakMap();
     const dimensionMappings = new WeakMap();
-    function dimension(world, id, loose=null) {
+    function dimension(world, id, loose=null, resources=null) {
+        let uuid;
         const route=[world,loose==null ? id : {...id,loose}];
         const finish = (dir,x,y,sediment) => invoke("finish", String(dir), [x,y,Number(sediment)]);
         const invoke = (method, ...args) => call("dimension", world, route[1], method, ...args);
@@ -457,6 +458,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             setMinHeight: n => invoke("setProperty","minHeight",n|0),
             setMaxHeight: n => invoke("setProperty","maxHeight",n|0),
             getAnchor: () => id,
+            getId: ()=>uuid ??= types.get("java.util.UUID").fromString(invoke("getId")),
             getName: () => invoke("getName") ?? id.getDefaultName(),
             setName: name => invoke("setProperty","name",String(name)),
             getScale: () => invoke("getScale"),
@@ -494,8 +496,10 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
                 if (settings!=null && (!(settings instanceof ExporterSettings) || settings.getLayer()!==layer))
                     throw new Error("Settings do not match "+name);
                 if (settingTypes.get(name)?.layer!==layer) return;
+                if (beans.equal(api.getLayerSettings(layer),settings)) return;
                 invoke("setLayerSettings",name,settings?.data ?? null);
                 bindSettings(name,settings ?? null);
+                api.changed();
             },
             getAllLayerSettings() {
                 const map=new HashMap();
@@ -589,7 +593,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         const write=(key,value)=>invoke("setProperty",key,value);
         dimensionEnums(api,read,write,true);
         for (const key of ["topLayerMinDepth","topLayerVariation","borderSize","borderLevel","gridSize",
-                "contourSeparation","gridEnabled","contoursEnabled","coverSteepTerrain"]) {
+                "contourSeparation","gridEnabled","contoursEnabled","overlaysEnabled","coverSteepTerrain"]) {
             const suffix=key[0].toUpperCase()+key.slice(1);
             const flag=key.endsWith("Enabled") || key==="coverSteepTerrain";
             api[(flag?"is":"get")+suffix]=()=>read(key);
@@ -623,6 +627,10 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         dimensionIds.set(api,route);
         tileWriters.set(api,writeCell);
         if (id.detached!=null) return api;
+        if (resources) {
+            invoke("setLayerSettings","Resources",resources.data);
+            bindSettings("Resources",resources);
+        }
         const callbacks=events.bindDimension(api);
         let revision=0;
         dimensionMappings.set(api,(req,layer)=>{
@@ -692,7 +700,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
                     for (const replacement of incoming) api.addTile(replacement);
                 } else callbacks.count(count);
                 if (mapped) factory.setHeightMap(mapped);
-                invoke("transformOverlays",[t.turns,t.dx,t.dy,t.scale]);
+                beans.overlays.get(api).transform(t);
                 progress?.setProgress(1);
             } finally {
                 dirtyTiles=null;
@@ -755,6 +763,22 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         api.visitTilesForEditing = () => new TileVisitationBuilder(api,false,snapshot);
         bindBiomes(api,invoke);
         generators.bind(api,invoke);
+        beans.bindOverlays(api,invoke,callbacks);
+        api.getHiddenPalettes=()=>{
+            const names=read("hiddenPalettes");
+            return names==null ? null : new HashSet(names);
+        };
+        api.setHiddenPalettes=names=>write("hiddenPalettes",names==null ? null : Array.from(names,String));
+        api.getSoloedPalette=()=>read("soloedPalette");
+        api.setSoloedPalette=name=>write("soloedPalette",name==null ? null : String(name));
+        api.isFixOverlayCoords=()=>read("fixOverlayCoords");
+        api.setFixOverlayCoords=value=>write("fixOverlayCoords",!!value);
+        beans.watch(api,["name","subsurfaceMaterial","populate","border","borderLevel","borderSize",
+            "minecraftSeed","gridEnabled","gridSize","overlaysEnabled","minHeight","maxHeight",
+            "contourSeparation","contoursEnabled","topLayerMinDepth","topLayerVariation","bottomless",
+            "lastViewPosition","customBiomes","coverSteepTerrain","undergroundBiome","ceilingHeight",
+            "subsurfaceLayerAnchor","topLayerAnchor","exportSettings","generator","wallType","roofType",
+            "scale","hiddenPalettes","soloedPalette"],api.changed);
         api.getTiles = () => new TileView(api,invoke,tile,Tile,()=>revision);
         api.getTileCoords = () => new TileView(api,invoke,(x,y)=>new Point(x,y),Point,()=>revision);
         return api;
@@ -968,7 +992,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         function getId() {
             if (id === undefined) {
                 const value = call("materialId",m.reference,m.index);
-                id = value == null ? null : Object.freeze({toString:()=>value,equals: other => String(other) === value});
+                id = value == null ? null : types.get("java.util.UUID").fromString(value);
             }
             return id;
         }
@@ -1116,16 +1140,16 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             const slot=call("newDimension",wi,anchor,String(name),String(factory.getSeed()),
                 String(BigInt.asIntN(64,BigInt(minecraftSeed))),[min,max,factory.getWaterHeight()],
                 factory.isFloodWithLava(),!!init);
-            const d=dimension(wi,anchor,slot);
+            const resources=init ? ResourceSettings.defaultSettings(world.getPlatform(),anchor,min,max) : null;
+            const d=dimension(wi,anchor,slot,resources);
             themes.attach(d,factory);
-            if (init) d.setLayerSettings(builtins.get("Resources"),
-                ResourceSettings.defaultSettings(world.getPlatform(),anchor,min,max));
             return d;
         }
         getClass() { return Dimension; }
     }
     function wrapWorld({index}) {
         const props = call("worldProperties",index);
+        let changes=0;
         const anchors = props.anchors.map(Anchor.from);
         const dimensions = new Map();
         const update = (key,value) => call("worldSet",index,key,value);
@@ -1139,8 +1163,21 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         }
         let spawn = new Point(...props.spawnPoint);
         let spawnDim = props.spawnPointDimension && Anchor.from(props.spawnPointDimension);
+        function transformSpawn(transform) {
+            const old=spawn;
+            spawn=transform.transform(old);
+            update("spawnPoint",coordinates(spawn));
+            support.firePropertyChange("spawnPoint",old,spawn);
+        }
         const world = {
             getName: () => props.name,
+            getChangeNo() {
+                let total=changes+border.getChangeNo();
+                for (const d of dimensions.values()) total+=d.getChangeNo();
+                return total;
+            },
+            getGenerator: ()=>world.getDimension(Anchor.NORMAL_DETAIL).getGenerator().getType(),
+            getGeneratorOptions: ()=>world.getDimension(Anchor.NORMAL_DETAIL).getGenerator()?.getName?.() ?? null,
             getHistory: () => worldHistory(world),
             addHistoryEntry(key,...args) {
                 worldHistory(world).add(new HistoryEntry(key,...args));
@@ -1155,6 +1192,11 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             setMinHeight(n) { update("minHeight",n|0); props.minHeight=n|0; },
             setMaxHeight(n) { update("maxHeight",n|0); props.maxHeight=n|0; },
             getPlatform: () => Platform.getById(props.platform),
+            setPlatform(platform) {
+                if (!(platform instanceof Platform)) throw new TypeError("Expected Platform");
+                update("platform",platform.id);
+                props.platform=platform.id;
+            },
             getTileCoordinates(x,y) {
                 const [u,v] = coordinates(x,y);
                 return new Point(u>>7,v>>7);
@@ -1200,7 +1242,8 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             transform(first,second,third) {
                 if (first instanceof Anchor) {
                     world.getDimension(first).transform(second,third);
-                    if (first.equals(Anchor.NORMAL_DETAIL)) world.setSpawnPoint(second.transform(spawn));
+                    if (first.equals(Anchor.NORMAL_DETAIL)) transformSpawn(second);
+                    changes++;
                     return;
                 }
                 const all=Array.from(world.getDimensions());
@@ -1208,8 +1251,12 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
                     setMessage:message=>second.setMessage(message),
                     setProgress:f=>second.setProgress(Math.fround((i+f)/all.length))
                 }));
-                world.setSpawnPoint(first.transform(spawn));
-                world.setUpIs(first.inverseTransform(world.getUpIs()));
+                transformSpawn(first);
+                const old=world.getUpIs(), next=first.inverseTransform(old);
+                update("upIs",next.name());
+                props.upIs=next.name();
+                support.firePropertyChange("upIs",old,next);
+                changes++;
             },
             clearLayerData(layer) { for (const d of world.getDimensions()) d.clearLayerData(layer); },
             getSpawnPoint: () => spawn,
@@ -1249,6 +1296,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
                 dimensionIds.get(d)[1]={...a,loose};
                 anchors.splice(anchors.indexOf(a),1);
                 dimensions.delete(a);
+                changes++;
                 world.addHistoryEntry(HistoryEntry.WORLD_DIMENSION_REMOVED,d.getName());
                 return d;
             },
@@ -1261,7 +1309,17 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
                 return result;
             }
         };
-        for (const key of ["allowCheats","mapFeatures","createGoodiesChest","allowMerging","extendedBlockIds"]) {
+        for (const key of ["importedFrom","mergedWith"]) {
+            const suffix=key[0].toUpperCase()+key.slice(1);
+            let file=props[key]==null ? null : new File(props[key]);
+            world["get"+suffix]=()=>file;
+            world["set"+suffix]=value=>{
+                if (value!=null && !(value instanceof File)) throw new TypeError("Expected File");
+                update(key,value?.getPath() ?? null);
+                file=value ?? null;
+            };
+        }
+        for (const key of ["allowCheats","mapFeatures","createGoodiesChest","allowMerging","extendedBlockIds","askToConvertToAnvil","askToRotate"]) {
             const suffix = key[0].toUpperCase()+key.slice(1);
             world["is"+suffix] = () => props[key];
             world["set"+suffix] = value => { update(key,!!value); props[key] = !!value; };
@@ -1272,7 +1330,19 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             if (!Number.isInteger(i) || i<0 || i>=materials.length) throw new RangeError("Invalid mixed material index");
         }
         world.getMixedMaterial = i => { checkSlot(Number(i)); return materials[Number(i)]; };
-        world.setMixedMaterial = (i,m) => { checkSlot(Number(i)); install(world,m ?? null,Number(i)+1); };
+        const support=beans.watch(world,["name","createGoodiesChest","spawnPoint","importedFrom","mapFeatures",
+            "gameType","minHeight","maxHeight","platform","askToConvertToAnvil","askToRotate","upIs",
+            "allowCheats","extendedBlockIds","difficulty","exportSettings","mergedWith","dataPacks",
+            "spawnPointDimension"],()=>{ changes++; });
+        world.setMixedMaterial = (i,m) => {
+            i=Number(i);
+            checkSlot(i);
+            const old=materials[i];
+            if (beans.equal(old,m)) return;
+            install(world,m ?? null,i+1);
+            changes++;
+            support.fireIndexedPropertyChange("mixedMaterial",i,old,m ?? null);
+        };
         Object.setPrototypeOf(world,World2.prototype);
         worlds.set(world, index);
         worldBiomeSync.set(world,()=>{
@@ -1282,6 +1352,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             for (const d of dimensions.values()) {
                 generators.flush(d);
                 themes.flush(d);
+                beans.overlays.get(d).flush();
             }
         });
         worldObjects.set(index, world);
@@ -2809,6 +2880,9 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             this.modes = args.slice(0,5);
             this.flags = args.slice(5);
         }
+        equals(other) {
+            return other instanceof JavaExportSettings && beans.equal(this.modes,other.modes) && beans.equal(this.flags,other.flags);
+        }
     }
     ["Water","Lava","Sand","Gravel","Cement"].forEach((name,i) => {
         JavaExportSettings.prototype["get"+name+"Mode"] = function() { return this.modes[i]; };
@@ -3857,6 +3931,8 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             layer["getDefault"+key[0].toUpperCase()+key.slice(1)]=()=>defaults[key];
     }
     platformBindings.register(types);
+    const beans=__propertyBindings({File,ArrayList,HashSet,types});
+    delete globalThis.__propertyBindings;
     __brushBindings(types,enumType,heightMaps.Rectangle);
     delete globalThis.__brushBindings;
     generators.register(types);

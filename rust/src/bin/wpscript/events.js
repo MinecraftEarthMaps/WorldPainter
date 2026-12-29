@@ -82,6 +82,7 @@ globalThis.__tileEvents = function(fixedSet,createSet) {
                 if (batch) batch[method].add(tile);
                 else if (listeners.get(d)?.length) fire(d,method,fixedSet(tile));
             },
+            overlay(method,index,overlay) { fire(d,method,index,overlay); },
             many(method,tiles) { fire(d,method,tiles); }
         };
     }

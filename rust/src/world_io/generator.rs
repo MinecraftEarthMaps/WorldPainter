@@ -343,7 +343,9 @@ impl World2 {
         let p = self.dimensions.get(a).ok_or("missing dimension")?;
         let (kind, seed, h) = self.generator_settings(a.dim, p);
         if h == Handle::default()
-            && (a.role != "DETAIL" || self.stream.int(p.source, "scriptDimension", 0) != 0)
+            && (a.role != "DETAIL"
+                || self.stream.int(p.source, "scriptDimension", 0) != 0
+                || self.stream.int(p.source, "scriptGenerator", 0) != 0)
         {
             return Ok(Value::Null);
         }
@@ -356,7 +358,11 @@ impl World2 {
     }
     pub fn set_script_generator(&mut self, a: &Anchor, v: &Value) -> Result<()> {
         let source = self.dimensions.get(a).ok_or("missing dimension")?.source;
-        let h = build(&mut self.stream, v)?;
+        let h = if v.is_null() {
+            Handle::default()
+        } else {
+            build(&mut self.stream, v)?
+        };
         self.stream.set_field(source, "generator", Ref(h))?;
         self.stream.set_field(source, "scriptGenerator", Number(1))
     }

@@ -231,8 +231,8 @@ globalThis.__generatorBindings = function(call,enumType,ArrayList,HashMap,{Gener
             }
         }
         api.setGenerator=value=>{
-            if (!(value instanceof MapGenerator)) throw new TypeError("Expected a MapGenerator");
-            current=value;
+            if (value!=null && !(value instanceof MapGenerator)) throw new TypeError("Expected a MapGenerator");
+            current=value ?? null;
             flush();
         };
         sync.set(api,flush);

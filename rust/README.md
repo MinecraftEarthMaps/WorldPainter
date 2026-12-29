@@ -80,8 +80,12 @@ Nested tile inhibition delays notifications until the outermost release.
 Mapping operations with active tile listeners run in WorldPainter's X-major
 order so a callback can affect later cells. Deferred notifications are grouped
 by tile. Without live listeners, independent tile mappings can run in parallel.
-Change tracking is incomplete for settings, theme application and other bulk
-operations. Overlay notifications and undo events are not implemented.
+World, dimension and overlay settings support JavaBeans property listeners.
+World change numbers include attached dimensions and border settings. Scripts
+can add and remove overlays, edit their file placement, and observe changes to
+the live overlay list. The image buffer is transient, as in WorldPainter.
+Theme application, undo events and other bulk operations still have gaps in
+change tracking.
 
 Scripts can create and edit `TunnelLayer` objects, including their ordered
 floor and roof decoration lists. The floor update methods operate on an

@@ -287,6 +287,7 @@ fn run(args: Vec<String>, dir: String) -> Result<()> {
             ctx.eval::<(), _>(include_str!("entities.js"))?;
             ctx.eval::<(), _>(include_str!("brushes.js"))?;
             ctx.eval::<(), _>(include_str!("events.js"))?;
+            ctx.eval::<(), _>(include_str!("properties.js"))?;
             ctx.eval::<(), _>(include_str!("bindings.js"))?;
             let name = Path::new(&script)
                 .file_name()
