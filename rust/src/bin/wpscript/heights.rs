@@ -171,6 +171,34 @@ pub fn install_readers(
     host: std::rc::Rc<std::cell::RefCell<super::host::Host>>,
 ) -> rquickjs::Result<()> {
     use rquickjs::function::{Func, Opt};
+    // Scripted imports must sample and apply each column before the next
+    // callback. Keep the level mapping and edge noise outside the host borrow.
+    globals.set(
+        "__importHeightReader",
+        Func::from(
+            |limits: Vec<i32>,
+             image: Vec<f64>,
+             levels: Vec<i32>,
+             water: i32,
+             scaled: bool,
+             seed: String| {
+                let mapping = wp_slope::world_io::import::HeightMapping::new(
+                    limits.try_into().ok()?,
+                    image.try_into().ok()?,
+                    levels.try_into().ok()?,
+                    water,
+                    scaled,
+                    seed.parse().ok()?,
+                );
+                Some(Func::from(
+                    move |x: i32, y: i32, level: Option<f64>| match level {
+                        Some(value) => mapping.height(value),
+                        None => mapping.edge(x, y),
+                    },
+                ))
+            },
+        ),
+    )?;
     globals.set(
         "__scriptBicubic",
         Func::from(

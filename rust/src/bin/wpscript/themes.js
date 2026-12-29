@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Keep Java collections and layer identities live in script space. Rust
 // constructs the actual tile factory theme and evaluates its layer caches.
-globalThis.__themes=function(call,Terrain,HashMap,ArrayList,wrapLayer,dimensionIds,newTile,{HeightTransform,HeightFilter,ThemeFilter,Rectangle,tileCache,AbstractHeightMap,mapRows,restoreMap,ConstantHeightMap,NoiseHeightMap,SumHeightMap,
+globalThis.__themes=function(call,Terrain,HashMap,ArrayList,wrapLayer,dimensionIds,newTile,{nativeTree,HeightTransform,HeightFilter,ThemeFilter,Rectangle,tileCache,AbstractHeightMap,mapRows,restoreMap,ConstantHeightMap,NoiseHeightMap,SumHeightMap,
     ProductHeightMap,MaximisingHeightMap,NinePatchHeightMap,DisplacementHeightMap},
-    {GroundCoverLayer,MixedMaterial,Material,Color,worldObjects,Anchor,applyCompiledTheme}) {
+    {GroundCoverLayer,MixedMaterial,Material,Color,worldObjects,Anchor,applyCompiledTheme,lavaLayer}) {
     function compare(a,b) {
         if (a==null || b==null) throw new TypeError("Null TreeMap key");
         return a.compareTo ? a.compareTo(b) : a<b ? -1 : a>b ? 1 : 0;
@@ -366,12 +366,33 @@ globalThis.__themes=function(call,Terrain,HashMap,ArrayList,wrapLayer,dimensionI
         isTilePresent(x,y) { return this.getExtent()?.contains(x,y) ?? true; }
         createTile(x,y) {
             const world=this.world ?? call("tileRegistry");
-            const theme=this.getTheme();
-            return newTile(world,x,y,this.min,this.max,this.getHeightMap().nativeId(),
-                theme.compiledId(world),theme.getWaterHeight(),this.lava);
+            const theme=this.getTheme(), map=this.getHeightMap();
+            const water=theme.getWaterHeight();
+            if (nativeTree(map) && (theme.apply===SimpleTheme.prototype.apply || theme.apply===FancyTheme.prototype.apply)) {
+                return newTile(world,x,y,this.min,this.max,map.nativeId(),theme.compiledId(world),water,this.lava);
+            }
+            // Script callbacks can change the factory, so read its map and
+            // theme afresh for each column, as HeightMapTileFactory does.
+            const tile=newTile(world,x,y,this.min,this.max), maxZ=this.max-1;
+            tile.inhibitEvents();
+            try {
+                for (let u=0;u<128;u++) for (let v=0;v<128;v++) {
+                    const z=Math.fround(this.getHeightMap()["getHeight(int,int)"]((x<<7)+u,(y<<7)+v));
+                    tile.setHeight(u,v,Math.max(this.min,Math.min(maxZ,z)));
+                    tile.setWaterLevel(u,v,water);
+                    if (this.lava) tile.setBitLayerValue(lavaLayer(),u,v,true);
+                    this.getTheme().apply(tile,u,v);
+                }
+                return tile;
+            } finally {
+                tile.releaseEvents();
+            }
         }
         applyTheme(tile,x,y) { this.getTheme().apply(tile,x,y); }
         flush() {
+            if (this.map && !nativeTree(this.map)) {
+                throw new TypeError("Cannot serialise a tile factory with a scripted HeightMap");
+            }
             if (this.theme instanceof FancyTheme) {
                 const data=this.theme.definition(this.getHeightMap()), snapshot=JSON.stringify(data);
                 if (snapshot!==this.snapshot) {
@@ -440,10 +461,13 @@ globalThis.__themes=function(call,Terrain,HashMap,ArrayList,wrapLayer,dimensionI
     function attach(d,source) {
         views.set(d,d.getTileFactory());
         factories.set(d,source);
-        flush(d);
+        // JavaScript callbacks belong to the live factory, outside the
+        // serialised World2 graph. Keep them usable while editing tiles.
+        if (nativeTree(source.getHeightMap())) flush(d);
     }
-    function flush(d) {
+    function flush(d,tilesOnly=false) {
         const source=factories.get(d), view=views.get(d);
+        if (tilesOnly && source?.map && !nativeTree(source.map)) return;
         if (!view) return source?.flush();
         if (view.min!==source.min || view.max!==source.max) {
             view.invoke("factoryResize",[source.min,source.max]);

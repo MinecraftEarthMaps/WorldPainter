@@ -3,7 +3,9 @@
 // of height maps. The common wp.createWorld() bitmap path stays batched.
 globalThis.__heightImporter = function({call,types,heightMaps,themes,Configuration,World2,
     Dimension,Anchor,Role,HistoryEntry,Terrain,Point,FrostSettings,builtins,dimensionIds,events,undo}) {
-    const {BitmapHeightMap,TransformingHeightMap}=heightMaps;
+    const {BitmapHeightMap,TransformingHeightMap,nativeTree}=heightMaps;
+    const importReader=__importHeightReader;
+    delete globalThis.__importHeightReader;
     const HeightMapTileFactory=types.get("org.pepsoft.worldpainter.HeightMapTileFactory");
     const defaults={
         worldLowLevel:0,worldHighLevel:255,worldWaterLevel:62,minHeight:0,maxHeight:256,
@@ -84,6 +86,10 @@ globalThis.__heightImporter = function({call,types,heightMaps,themes,Configurati
             const scaled=!(map instanceof BitmapHeightMap || (map instanceof TransformingHeightMap &&
                 map.getScaleX()===1 && map.getScaleY()===1 && map.getBaseHeightMap() instanceof BitmapHeightMap));
             const seed=String(d.getSeed());
+            const scripted=!nativeTree(map);
+            const reader=scripted && importReader([this.minHeight,this.maxHeight],
+                [this.imageLowLevel,this.imageHighLevel],[this.worldLowLevel,this.worldHighLevel],
+                this.worldWaterLevel,scaled,seed);
             let done=0;
             for (let tx=x0;tx<=x1;tx++) for (let ty=y0;ty<=y1;ty++) {
                 let tile=d.getTileForEditing(tx,ty);
@@ -94,20 +100,22 @@ globalThis.__heightImporter = function({call,types,heightMaps,themes,Configurati
                     try {
                         const [wi,id]=dimensionIds.get(tile.d);
                         let target=null;
-                        if (fresh && id.detached!=null && !events.observed(tile) && !undo.tracked(tile.d) &&
+                        if (!scripted && fresh && id.detached!=null && !events.observed(tile) && !undo.tracked(tile.d) &&
                             (!this.theme || this.theme.apply===themes.SimpleTheme.prototype.apply)) {
                             target=[wi,id.detached,this.theme?.compiledId(wi) ?? null];
                         }
-                        const columns=call("importHeightTile",{map:map.nativeId(),position:[tx,ty],seed,target,
+                        const columns=!scripted && call("importHeightTile",{map:map.nativeId(),position:[tx,ty],seed,target,
                             limits:[this.minHeight,this.maxHeight],image:[this.imageLowLevel,this.imageHighLevel],
                             levels:[this.worldLowLevel,this.worldHighLevel],water:this.worldWaterLevel,scaled,
                             void:this.voidBelow?this.voidBelowLevel:null});
-                        if (columns) {
-                            const [heights,voids]=columns, mask=new Set(voids);
+                        if (scripted || columns) {
+                            const heights=columns && columns[0], mask=columns && new Set(columns[1]);
                             for (let u=0;u<128;u++) for (let v=0;v<128;v++) {
-                                const i=u*128+v, inside=r.contains(tx*128+u,ty*128+v);
+                                const i=u*128+v, x=(tx<<7)+u, y=(ty<<7)+v, inside=r.contains(x,y);
                                 if (!fresh && !inside) continue;
-                                const z=Math.fround(heights[i]);
+                                // The next callback can inspect the edits made by this one.
+                                const level=scripted && inside ? Number(this.heightMap["getHeight(int,int)"](x,y)) : null;
+                                const z=scripted ? reader(x,y,level) : Math.fround(heights[i]);
                                 if (!fresh && this.onlyRaise) {
                                     if (!(z>tile.getHeight(u,v))) continue;
                                     tile.setHeight(u,v,z);
@@ -115,7 +123,8 @@ globalThis.__heightImporter = function({call,types,heightMaps,themes,Configurati
                                     tile.setHeight(u,v,z);
                                     if (!inside) tile.setTerrain(u,v,Terrain.BEACHES);
                                     tile.setWaterLevel(u,v,this.worldWaterLevel);
-                                    if (mask.has(i)) tile.setBitLayerValue(builtins.get("Void"),u,v,true);
+                                    const makeVoid=scripted ? this.voidBelow && (!inside || level<=this.voidBelowLevel) : mask.has(i);
+                                    if (makeVoid) tile.setBitLayerValue(builtins.get("Void"),u,v,true);
                                 }
                                 if (inside) this.theme?.apply(tile,u,v);
                             }

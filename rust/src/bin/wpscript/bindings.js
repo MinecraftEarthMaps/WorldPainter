@@ -1412,13 +1412,13 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             }
         }
     }
-    function syncWorld(world) {
+    function syncWorld(world,exporting=false) {
         garden.flush(worlds.get(world));
         volumes.flush();
         for (const model of trackedModels) flushModel(model);
         entities.sync();
         worldBiomeSync.get(world)?.();
-        worldGeneratorSync.get(world)?.();
+        worldGeneratorSync.get(world)?.(exporting);
         syncCombined(worlds.get(world));
         flushPaints();
         syncIcons();
@@ -1825,12 +1825,14 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         worldBiomeSync.set(world,()=>{
             for (const d of dimensions.values()) biomeSync.get(d)?.();
         });
-        worldGeneratorSync.set(world,()=>{
+        worldGeneratorSync.set(world,exporting=>{
             attributes.flush(world);
             for (const d of dimensions.values()) {
                 attributes.flush(d);
                 generators.flush(d);
-                themes.flush(d);
+                // Detail exports read the painted tiles directly. Master and
+                // floor dimensions may still have to generate missing tiles.
+                themes.flush(d,exporting && d.getAnchor().role===Role.DETAIL);
                 beans.overlays.get(d).flush();
             }
         });
@@ -4794,7 +4796,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     const heightMaps = __heightMaps(call,NoiseSettings,File,BufferedImage);
     delete globalThis.__heightMaps;
     const themes=__themes(call,Terrain,HashMap,ArrayList,wrapLayer,dimensionIds,newTile,heightMaps,
-        {GroundCoverLayer,MixedMaterial,Material,Color,worldObjects,Anchor,applyCompiledTheme});
+        {GroundCoverLayer,MixedMaterial,Material,Color,worldObjects,Anchor,applyCompiledTheme,lavaLayer:()=>builtins.get("FloodWithLava")});
     delete globalThis.__themes;
     const platformBindings=__platformBindings(call,enumType,GameType,Role,AttributeKey,readOnlyList,fixedSet,fixedMap,File);
     delete globalThis.__platformBindings;

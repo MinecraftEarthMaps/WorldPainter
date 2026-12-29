@@ -90,7 +90,7 @@ globalThis.__exporterBindings=function({call,types,enumType,HashMap,fixedSet,wra
         const selection=exporter.settings;
         if (selection.getTilesToExport()!=null && Array.from(selection.getDimensionsToExport() ?? []).length!==1)
             throw new RangeError("If a tile selection is active then exactly one dimension must be selected");
-        syncWorld(world);
+        syncWorld(world,true);
         const property=key=>System.getProperty("org.pepsoft.worldpainter."+key);
         const disabled=key=>String(property(key)).toLowerCase()==="false";
         const args=["exportWorld",worlds.get(world),String(baseDir),{
