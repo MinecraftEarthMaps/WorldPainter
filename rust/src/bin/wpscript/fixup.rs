@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Run the region exporter's bounded post-processing and dirty light passes
-//! over script-provided worlds. Only changed cells are written back.
+//! over script-provided worlds.
 use fastnbt::Value;
 use rquickjs::{function::Func, Exception, Function, Object, Result};
 use wp_slope::{
-    chunk_factory::Chunk, export::Region, lighting::BlockPropertiesCalculator,
-    materials::NamedPalette, post_process::PostProcessor,
+    anvil::Result as WorldResult,
+    chunk_factory::{Chunk, MaterialId},
+    export::Region,
+    lighting::BlockPropertiesCalculator,
+    materials::NamedPalette,
+    post_process::{ColumnContext, PostProcessor},
 };
 
 fn processor(api: &Object<'_>) -> Result<PostProcessor> {
@@ -22,8 +26,74 @@ fn processor(api: &Object<'_>) -> Result<PostProcessor> {
     ))
 }
 
-// Hold one column at a time. Commit edits before reading the next one so
-// neighbouring fire checks and progress receivers see the live world.
+struct ScriptColumn<'js> {
+    x: i32,
+    y: i32,
+    min: i32,
+    ids: Vec<MaterialId>,
+    read: Function<'js>,
+    lookup: Function<'js>,
+    write: Function<'js>,
+    highest: Function<'js>,
+    isolated: Function<'js>,
+    data: Function<'js>,
+}
+impl ScriptColumn<'_> {
+    fn fetch(&mut self, p: &mut NamedPalette, i: usize, method: &str) -> WorldResult<MaterialId> {
+        let key: usize = self
+            .read
+            .call((self.x, self.y, self.min + i as i32, method))?;
+        if key == self.ids.len() {
+            let row: Object = self.lookup.call((key,))?;
+            let state: String = row.get("state")?;
+            self.ids.push(p.script_material(&state, row.get("index")?)?);
+        }
+        self.ids
+            .get(key)
+            .copied()
+            .ok_or_else(|| "Unknown column material".into())
+    }
+    fn put(&self, p: &NamedPalette, i: usize, id: MaterialId, data_only: bool) -> WorldResult<()> {
+        self.write.call::<_, ()>((
+            self.x,
+            self.y,
+            self.min + i as i32,
+            p.state(id),
+            p.script_index(id),
+            data_only,
+        ))?;
+        Ok(())
+    }
+}
+impl ColumnContext for ScriptColumn<'_> {
+    fn read(&mut self, p: &mut NamedPalette, i: usize) -> WorldResult<MaterialId> {
+        self.fetch(p, i, "scan")
+    }
+    fn material(&mut self, p: &mut NamedPalette, i: usize) -> WorldResult<MaterialId> {
+        self.fetch(p, i, "material")
+    }
+    fn supported_sand(&mut self, p: &mut NamedPalette, i: usize) -> WorldResult<MaterialId> {
+        self.fetch(p, i, "type")
+    }
+    fn upper_data(&mut self, i: usize, cached: u16) -> WorldResult<u16> {
+        let data: u16 = self.data.call((self.x, self.y, self.min + i as i32))?;
+        Ok((cached & !15) | (data & 15))
+    }
+    fn write(&mut self, p: &NamedPalette, i: usize, id: MaterialId) -> WorldResult<()> {
+        self.put(p, i, id, false)
+    }
+    fn persistent_leaf(&mut self, p: &NamedPalette, i: usize, id: MaterialId) -> WorldResult<()> {
+        self.put(p, i, id, true)
+    }
+    fn height(&mut self, _: &NamedPalette) -> WorldResult<usize> {
+        let top: i32 = self.highest.call((self.x, self.y))?;
+        Ok((i64::from(top) - i64::from(self.min) + 1).max(0) as usize)
+    }
+    fn isolated(&mut self, _: &NamedPalette, i: usize) -> WorldResult<bool> {
+        Ok(self.isolated.call((self.x, self.y, self.min + i as i32))?)
+    }
+}
+
 fn process_columns(api: Object<'_>) -> Result<()> {
     let fail = |msg: &str| Exception::throw_message(api.ctx(), msg);
     let post = processor(&api)?;
@@ -38,59 +108,34 @@ fn process_columns(api: Object<'_>) -> Result<()> {
         .get::<_, Vec<i32>>("hi")?
         .try_into()
         .map_err(|_| fail("Invalid upper bounds"))?;
-    let read: Function = api.get("read")?;
-    let lookup: Function = api.get("lookup")?;
-    let write: Function = api.get("write")?;
     let progress: Function = api.get("progress")?;
-    let mut ids = Vec::new();
-    let mut column = Vec::new();
-    let mut edits = Vec::new();
+    let len = max
+        .checked_sub(min)
+        .filter(|&n| n >= 0)
+        .ok_or_else(|| fail("Invalid column height"))? as usize;
+    let range = low.saturating_sub(min).max(0) as usize
+        ..high.saturating_sub(min).saturating_add(1).max(0) as usize;
+    let mut column = ScriptColumn {
+        x: x0,
+        y: y0,
+        min,
+        ids: Vec::new(),
+        read: api.get("read")?,
+        lookup: api.get("lookup")?,
+        write: api.get("write")?,
+        highest: api.get("highest")?,
+        isolated: api.get("isolated")?,
+        data: api.get("data")?,
+    };
     for x in x0..=x1 {
+        column.x = x;
         for y in y0..=y1 {
-            let Some(data): Option<Object> = read.call((x, y))? else {
-                continue;
-            };
-            let samples: Vec<usize> = data.get("samples")?;
-            let isolated: Vec<i32> = data.get("isolated")?;
-            let top: i32 = data.get("top")?;
-            if samples.len() as i64 > i64::from(max) - i64::from(min) {
-                return Err(fail("Invalid column height"));
-            }
-            column.clear();
-            for key in samples {
-                if key == ids.len() {
-                    let row: Object = lookup.call((key,))?;
-                    let state: String = row.get("state")?;
-                    ids.push(
-                        palette
-                            .script_material(&state, row.get("index")?)
-                            .map_err(|e| fail(&e.to_string()))?,
-                    );
-                }
-                column.push(
-                    *ids.get(key)
-                        .ok_or_else(|| fail("Unknown column material"))?,
-                );
-            }
-            edits.clear();
-            let result = post.script_column(
-                &mut palette,
-                &mut column,
-                min,
-                [low, high.min(top)],
-                &isolated,
-                &mut edits,
-            );
-            for &(i, id) in &edits {
-                write.call::<_, ()>((
-                    x,
-                    y,
-                    min + i as i32,
-                    palette.state(id),
-                    palette.script_index(id),
-                ))?;
-            }
-            result.map_err(|e| fail(&e.to_string()))?;
+            column.y = y;
+            post.process_column(&mut column, &mut palette, len, range.clone())
+                .map_err(|e| match e.downcast::<rquickjs::Error>() {
+                    Ok(js) => *js,
+                    Err(other) => fail(&other.to_string()),
+                })?;
         }
         progress.call::<_, ()>((x,))?;
     }

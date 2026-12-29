@@ -34,18 +34,29 @@ globalThis.__postProcessorBindings=function({types,register,Material,stateMateri
         if (fluid(below)) return true;
         if (!below.solid) return false;
         const closed=m=>fluid(m) || m.solid;
-        return closed(world.getMaterialAt(x,y-1,z)) && closed(world.getMaterialAt(x+1,y,z))
-            && closed(world.getMaterialAt(x,y+1,z)) && closed(world.getMaterialAt(x-1,y,z));
+        const north=world.getMaterialAt(x,y-1,z), east=world.getMaterialAt(x+1,y,z);
+        const south=world.getMaterialAt(x,y+1,z), west=world.getMaterialAt(x-1,y,z);
+        return closed(north) && closed(east) && closed(south) && closed(west);
     }
-    function flow(world,x,y,low,high,legacy,settings) {
+    function flow(world,x,y,low,high,max,legacy,settings) {
+        let below, above;
+        if (!legacy) {
+            below=world.getMaterialAt(x,y,low);
+            above=world.getMaterialAt(x,y,low+1);
+        }
         const top=Math.min(high,world.getHighestNonAirBlock(x,y));
         for (let z=low+1;z<=top;z++) {
-            const m=legacy ? world.getBlockTypeAt(x,y,z) : world.getMaterialAt(x,y,z);
+            const m=legacy ? world.getBlockTypeAt(x,y,z) : above;
+            if (legacy) below=world.getMaterialAt(x,y,z-1);
+            else above=z+1<max ? world.getMaterialAt(x,y,z+1) : Material.AIR;
             const water=settings.flowWater && (legacy ? m===9 : containsWater(m));
-            if (!water && !(settings.flowLava && (legacy ? m===11 : containsLava(m)))) continue;
-            if (contained(world,x,y,z,world.getMaterialAt(x,y,z-1),water ? containsWater : containsLava)) continue;
-            if (legacy) world.setMaterialAt(x,y,z,Material.get(m-1,world.getDataAt(x,y,z)));
-            else world.markForUpdateWorld(x,y,z);
+            const lava=settings.flowLava && (legacy ? m===11 : containsLava(m));
+            if ((water && !contained(world,x,y,z,below,containsWater))
+                || (lava && !contained(world,x,y,z,below,containsLava))) {
+                if (legacy) world.setMaterialAt(x,y,z,Material.get(m-1,world.getDataAt(x,y,z)));
+                else world.markForUpdateWorld(x,y,z);
+            }
+            below=m;
         }
     }
     class PostProcessor {
@@ -71,24 +82,18 @@ globalThis.__postProcessorBindings=function({types,register,Material,stateMateri
             const empty=(x,y,z)=>legacy ? world.getBlockTypeAt(x,y,z)===0 : world.getMaterialAt(x,y,z).empty;
             processColumns({...config,min,max,lo:[x0,y0,low],hi:[x1-1,y1-1,high],version:legacy ? 1343 : 2230,
                 lookup:table.lookup,
-                read(x,y) {
-                    const top=Math.min(high,world.getHighestNonAirBlock(x,y));
-                    if (top<low) return null;
-                    const samples=[], isolated=[];
-                    // Gravity can move a block below the box. The extra level
-                    // above it is needed for double plants and fire support.
-                    for (let z=min;z<=Math.min(max-1,top+1);z++) {
-                        const m=legacy ? Material.get(world.getBlockTypeAt(x,y,z),world.getDataAt(x,y,z))
-                            : world.getMaterialAt(x,y,z) ?? Material.AIR;
-                        samples.push(table.id(m));
-                        if (z>=low && z<=top && (legacy ? m.blockType===51 : m.isNamed("minecraft:fire"))
-                            && empty(x-1,y,z) && empty(x+1,y,z) && empty(x,y-1,z) && empty(x,y+1,z)) isolated.push(z);
+                highest:(x,y)=>world.getHighestNonAirBlock(x,y),
+                isolated:(x,y,z)=>empty(x-1,y,z) && empty(x+1,y,z) && empty(x,y-1,z) && empty(x,y+1,z),
+                data:(x,y,z)=>world.getDataAt(x,y,z),
+                read(x,y,z,method) {
+                    if (legacy && method!=="material") {
+                        const type=world.getBlockTypeAt(x,y,z);
+                        return table.id(Material.get(type,method==="type" ? 0 : world.getDataAt(x,y,z)));
                     }
-                    return {samples,isolated,top};
+                    return table.id(world.getMaterialAt(x,y,z) ?? Material.AIR);
                 },
-                write(x,y,z,state,index) {
-                    // The numbered processor only changes the persistence bit on leaves.
-                    if (legacy && ((index>>4)===18 || (index>>4)===161)) world.setDataAt(x,y,z,index&15);
+                write(x,y,z,state,index,dataOnly) {
+                    if (dataOnly) world.setDataAt(x,y,z,index&15);
                     else world.setMaterialAt(x,y,z,decode(state,index));
                 },
                 progress(x) { receiver?.setProgress(Math.fround(fraction(x)*(legacy ? 1 : 0.75))); }
@@ -96,7 +101,7 @@ globalThis.__postProcessorBindings=function({types,register,Material,stateMateri
             if (config.flowWater || config.flowLava) {
                 receiver?.setMessage("Post processing exported blocks (fluids pass)");
                 for (let x=x0;x<x1;x++) {
-                    for (let y=y0;y<y1;y++) flow(world,x,y,low,high,legacy,config);
+                    for (let y=y0;y<y1;y++) flow(world,x,y,low,high,max,legacy,config);
                     receiver?.setProgress(Math.fround(0.75+fraction(x)*0.25));
                 }
             } else receiver?.setProgress(1);

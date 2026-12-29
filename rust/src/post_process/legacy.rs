@@ -16,19 +16,10 @@ fn combined(p: &NamedPalette, id: MaterialId) -> Result<u16> {
         .ok_or_else(|| format!("no numeric block ID for {}", p.state(id)).into())
 }
 
-fn valid_legacy_plant(p: &NamedPalette, below: MaterialId, base: u16, n: u16, above: u16) -> bool {
+fn valid_foundation(p: &NamedPalette, below: MaterialId, base: u16, n: u16) -> bool {
     let block = n >> 4;
     let modded = base > 255 || p.name(below).starts_with("legacy:");
-    // A double plant's two halves must be paired even on a modded foundation.
-    if block == 175 {
-        if n & 8 != 0 {
-            return base == 175;
-        }
-        if above >> 4 != 175 || above & 8 == 0 {
-            return false;
-        }
-    }
-    if modded {
+    if modded || (block == 175 && n & 8 != 0) {
         return true;
     }
     match block {
@@ -50,32 +41,22 @@ impl PostProcessor {
         &self,
         r: &mut impl ColumnContext,
         p: &mut NamedPalette,
-        col: &mut [MaterialId],
-        x: i32,
-        y: i32,
-        min: i32,
-        bounds: Bounds,
+        len: usize,
+        range: std::ops::Range<usize>,
+        mut below: MaterialId,
+        mut next: MaterialId,
     ) -> Result<()> {
         let air = p.materials().air;
-        let Some(top) = p.highest_non_air(col) else {
-            return Ok(());
-        };
-        let range = bounds.vertical(min, top + 1);
-        let mut below = if range.start == 0 {
-            air
-        } else {
-            col[range.start - 1]
-        };
         for i in range {
-            let mut id = col[i];
+            let mut id = next;
+            next = if i + 1 < len { r.read(p, i + 1)? } else { air };
             let n = combined(p, id)?;
             let block = n >> 4;
             let mut base = combined(p, below)? >> 4;
-            let above = combined(p, col.get(i + 1).copied().unwrap_or(air))?;
+            let above = combined(p, next)?;
             if matches!(base, 2 | 110 | 60) && (matches!(block, 8 | 9 | 79) || opaque(block)) {
                 below = p.intern("dirt")?;
-                col[i - 1] = below;
-                r.record(i - 1, below);
+                r.write(p, i - 1, below)?;
                 base = 3;
             }
             match block {
@@ -87,7 +68,7 @@ impl PostProcessor {
                     };
                     match mode {
                         FloatMode::Drop => {
-                            drop_block(col, i, p, |j, id| r.record(j, id));
+                            drop_block(r, i, p)?;
                             below = air;
                             continue;
                         }
@@ -97,30 +78,49 @@ impl PostProcessor {
                                 12 => "sandstone",
                                 _ => "stone",
                             })?;
+                            r.write(p, i, id)?;
+                            if block == 12 {
+                                id = r.supported_sand(p, i)?;
+                            }
                         }
                         FloatMode::Leave => (),
                     }
                 }
                 8 | 9 if !matches!(base, 8 | 9) && very_insubstantial(base) => {
-                    drop_fluid(col, i, p, self.water, r)?
+                    drop_fluid(i, p, self.water, "water", r)?
                 }
                 10 | 11 if !matches!(base, 10 | 11) && very_insubstantial(base) => {
-                    drop_fluid(col, i, p, self.lava, r)?
+                    drop_fluid(i, p, self.lava, "lava", r)?
                 }
-                78 if matches!(base, 0 | 79 | 78 | 174) => id = air,
-                51 if base == 0 && above >> 4 == 0 && r.isolated(p, x, y, min + i as i32) => {
-                    id = air
+                78 if matches!(base, 0 | 79 | 78 | 174) => {
+                    id = air;
+                    r.write(p, i, id)?;
                 }
-                18 | 161 if self.persistent && n & 4 == 0 => id = p.exact_number(n | 4)?,
+                51 if base == 0 && above >> 4 == 0 && r.isolated(p, i)? => {
+                    id = air;
+                    r.write(p, i, id)?;
+                }
+                18 | 161 if self.persistent && n & 4 == 0 => {
+                    let leaf = p.exact_number(n | 4)?;
+                    r.persistent_leaf(p, i, leaf)?;
+                }
                 _ => (),
             }
-            if !self.leave_plants && !valid_legacy_plant(p, below, base, n, above) {
-                id = air;
+            if !self.leave_plants {
+                // Check the foundation before re-reading the upper half's data.
+                // Modded foundations still require a matching pair.
+                let current = combined(p, id)?;
+                let valid = valid_foundation(p, below, base, current)
+                    && match current >> 4 {
+                        175 if current & 8 != 0 => base == 175,
+                        175 => above >> 4 == 175 && r.upper_data(i + 1, above)? & 8 != 0,
+                        _ => true,
+                    };
+                if !valid {
+                    id = air;
+                    r.write(p, i, id)?;
+                }
             }
-            if col[i] != id {
-                r.record(i, id);
-            }
-            col[i] = id;
             below = id;
         }
         Ok(())

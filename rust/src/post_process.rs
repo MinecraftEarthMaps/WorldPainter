@@ -169,53 +169,48 @@ fn valid_plant(p: &NamedPalette, below: MaterialId, id: MaterialId, above: Mater
     }
     true
 }
-fn drop_block(
-    col: &mut [MaterialId],
-    i: usize,
-    p: &NamedPalette,
-    mut write: impl FnMut(usize, MaterialId),
-) {
+fn drop_block(r: &mut impl ColumnContext, i: usize, p: &mut NamedPalette) -> Result<()> {
     let air = p.materials().air;
     if i == 0 {
-        write(i, air);
-        col[i] = air;
-        return;
+        return r.write(p, i, air);
     }
     let mut floor = i - 1;
     while floor > 0 {
-        let id = col[floor];
+        let id = r.material(p, floor)?;
         if p.properties(id).insubstantial {
-            if id != air {
-                write(floor, air);
-            }
-            col[floor] = air;
+            r.write(p, floor, air)?;
         } else if !matches!(p.name(id), "air" | "water" | "lava") {
             break;
         }
         floor -= 1;
     }
     if floor + 1 < i {
-        let falling = col[i];
-        write(i, air);
-        col[i] = air;
-        write(floor + 1, falling);
-        col[floor + 1] = falling;
+        let falling = r.material(p, i)?;
+        r.write(p, i, air)?;
+        r.write(p, floor + 1, falling)?;
     }
+    Ok(())
 }
 fn drop_fluid(
-    col: &mut [MaterialId],
     i: usize,
     p: &mut NamedPalette,
     mode: FloatMode,
+    kind: &'static str,
     r: &mut impl ColumnContext,
 ) -> Result<()> {
     if mode == FloatMode::Support {
-        return Err("WorldPainter does not support the SUPPORT mode for fluids".into());
+        return Err(
+            format!("UnsupportedOperationException: Don't know how to support {kind} yet").into(),
+        );
     }
-    if mode != FloatMode::Drop || i < 2 {
+    if mode != FloatMode::Drop {
         return Ok(());
     }
-    let lava = p.properties(col[i]).lava;
+    let source = r.material(p, i)?;
+    if i < 2 {
+        return Ok(());
+    }
+    let lava = p.properties(source).lava;
     let fluid = if lava { "lava" } else { "water" };
     let falling = if p.numbered() {
         p.exact_number(if lava { (11 << 4) | 10 } else { (9 << 4) | 9 })?
@@ -228,18 +223,20 @@ fn drop_fluid(
     };
     let mut floor = i - 1;
     while floor > 0 {
-        let old = col[floor];
+        let old = r.material(p, floor)?;
         let info = p.properties(old);
         if !(info.empty || info.insubstantial && p.name(old) != fluid) {
             break;
         }
-        col[floor] = falling;
-        r.record(floor, falling);
+        r.write(p, floor, falling)?;
         floor -= 1;
     }
-    if floor + 1 < i && matches!(p.name(col[floor]), "grass_block" | "mycelium" | "farmland") {
-        col[floor] = p.intern("dirt")?;
-        r.record(floor, col[floor]);
+    if floor + 1 < i {
+        let base = r.material(p, floor)?;
+        if matches!(p.name(base), "grass_block" | "mycelium" | "farmland") {
+            let dirt = p.intern("dirt")?;
+            r.write(p, floor, dirt)?;
+        }
     }
     Ok(())
 }
@@ -251,19 +248,45 @@ fn sides(x: i32, y: i32) -> [(i32, i32); 4] {
         (x, y.wrapping_add(1)),
     ]
 }
-// Only unsupported fire needs adjacent columns in the first pass.
-// Script worlds supply the isolated levels, while exported regions also
-// track removed blocks for section bookkeeping.
-trait ColumnContext {
-    fn isolated(&self, p: &NamedPalette, x: i32, y: i32, z: i32) -> bool;
-    fn record(&mut self, _i: usize, _id: MaterialId) {}
-    fn removed(&mut self, _x: i32, _y: i32, _min: i32, _z: i32) {}
+/// Synchronous world access. Indices are relative to the world's minimum height.
+/// Numbered worlds use block type/data for scanning and material access for gravity.
+pub trait ColumnContext {
+    fn read(&mut self, p: &mut NamedPalette, i: usize) -> Result<MaterialId>;
+    fn material(&mut self, p: &mut NamedPalette, i: usize) -> Result<MaterialId> {
+        self.read(p, i)
+    }
+    fn write(&mut self, p: &NamedPalette, i: usize, id: MaterialId) -> Result<()>;
+    fn isolated(&mut self, p: &NamedPalette, i: usize) -> Result<bool>;
+    fn height(&mut self, p: &NamedPalette) -> Result<usize>;
+    fn supported_sand(&mut self, p: &mut NamedPalette, i: usize) -> Result<MaterialId> {
+        self.read(p, i)
+    }
+    fn upper_data(&mut self, _i: usize, cached: u16) -> Result<u16> {
+        Ok(cached)
+    }
+    fn persistent_leaf(&mut self, p: &NamedPalette, i: usize, id: MaterialId) -> Result<()> {
+        self.write(p, i, id)
+    }
 }
 
-impl ColumnContext for Region {
-    fn isolated(&self, p: &NamedPalette, x: i32, y: i32, z: i32) -> bool {
-        sides(x, y).into_iter().all(|(a, b)| {
-            self.block(a, b, z).is_none_or(|v| {
+struct RegionColumn<'a> {
+    region: &'a mut Region,
+    col: &'a mut [MaterialId],
+    x: i32,
+    y: i32,
+    min: i32,
+}
+impl ColumnContext for RegionColumn<'_> {
+    fn read(&mut self, _: &mut NamedPalette, i: usize) -> Result<MaterialId> {
+        Ok(self.col[i])
+    }
+    fn height(&mut self, p: &NamedPalette) -> Result<usize> {
+        Ok(p.highest_non_air(self.col).map_or(0, |i| i + 1))
+    }
+    fn isolated(&mut self, p: &NamedPalette, i: usize) -> Result<bool> {
+        let z = self.min + i as i32;
+        Ok(sides(self.x, self.y).into_iter().all(|(a, b)| {
+            self.region.block(a, b, z).is_none_or(|v| {
                 if p.numbered() {
                     // Nonzero metadata on air does not support fire.
                     p.numbers()[v as usize].is_some_and(|n| n >> 4 == 0)
@@ -271,28 +294,32 @@ impl ColumnContext for Region {
                     p.properties(v).empty
                 }
             })
-        })
+        }))
     }
-    fn removed(&mut self, x: i32, y: i32, min: i32, z: i32) {
-        self.chunks
-            .get_mut(&(x >> 4, y >> 4))
-            .unwrap()
-            .nbt
-            .mark_removed_block(min, z);
+    fn write(&mut self, p: &NamedPalette, i: usize, id: MaterialId) -> Result<()> {
+        if !p.numbered() && id == p.materials().air && self.col[i] != id {
+            self.region
+                .chunks
+                .get_mut(&(self.x >> 4, self.y >> 4))
+                .unwrap()
+                .nbt
+                .mark_removed_block(self.min, self.min + i as i32);
+        }
+        self.col[i] = id;
+        Ok(())
     }
 }
 
-struct ScriptColumn<'a> {
-    isolated: &'a [i32],
-    edits: &'a mut Vec<(usize, MaterialId)>,
-}
-impl ColumnContext for ScriptColumn<'_> {
-    fn record(&mut self, i: usize, id: MaterialId) {
-        self.edits.push((i, id));
-    }
-    fn isolated(&self, _: &NamedPalette, _: i32, _: i32, z: i32) -> bool {
-        self.isolated.contains(&z)
-    }
+fn clear_block(r: &mut impl ColumnContext, p: &mut NamedPalette, i: usize) -> Result<MaterialId> {
+    let current = r.material(p, i)?;
+    let ids = p.materials();
+    let id = if p.properties(current).contains_water {
+        ids.water
+    } else {
+        ids.air
+    };
+    r.write(p, i, id)?;
+    Ok(id)
 }
 
 impl PostProcessor {
@@ -440,11 +467,19 @@ impl PostProcessor {
                     continue;
                 }
                 let mut col = std::mem::take(&mut r.chunks.get_mut(&key).unwrap().columns[i]);
-                let result = if p.numbered() {
-                    self.legacy_column(r, p, &mut col, x, y, min, bounds)
-                } else {
-                    self.column(r, p, &mut col, x, y, min, bounds)
-                };
+                let len = col.len();
+                let result = self.process_column(
+                    &mut RegionColumn {
+                        region: r,
+                        col: &mut col,
+                        x,
+                        y,
+                        min,
+                    },
+                    p,
+                    len,
+                    bounds.vertical(min, len),
+                );
                 r.chunks.get_mut(&key).unwrap().columns[i] = col;
                 result?;
             }
@@ -563,52 +598,37 @@ impl PostProcessor {
             ticks.retain(|_| keep.next().unwrap());
         }
     }
-    /// Apply the same first pass to one script column, including its
-    /// foundation below the requested inclusive height range.
-    pub fn script_column(
-        &self,
-        p: &mut NamedPalette,
-        col: &mut [MaterialId],
-        min: i32,
-        [low, high]: [i32; 2],
-        isolated: &[i32],
-        edits: &mut Vec<(usize, MaterialId)>,
-    ) -> Result<()> {
-        let bounds = Bounds {
-            lo: [0, 0, low],
-            hi: [0, 0, high],
-        };
-        let mut context = ScriptColumn { isolated, edits };
-        if p.numbered() {
-            self.legacy_column(&mut context, p, col, 0, 0, min, bounds)
-        } else {
-            self.column(&mut context, p, col, 0, 0, min, bounds)
-        }
-    }
-
-    fn column(
+    /// Prime the one-block lookahead before asking for the column height.
+    /// A write may change any subsequent read on a script-provided world.
+    pub fn process_column(
         &self,
         r: &mut impl ColumnContext,
         p: &mut NamedPalette,
-        col: &mut [MaterialId],
-        x: i32,
-        y: i32,
-        min: i32,
-        bounds: Bounds,
+        len: usize,
+        mut range: std::ops::Range<usize>,
     ) -> Result<()> {
-        let ids = p.materials();
-        let Some(top) = p.highest_non_air(col) else {
+        if range.start >= len {
             return Ok(());
-        };
-        let range = bounds.vertical(min, top + 1);
+        }
+        let ids = p.materials();
         let mut below = if range.start == 0 {
             ids.air
         } else {
-            col[range.start - 1]
+            r.read(p, range.start - 1)?
         };
+        let mut next = r.read(p, range.start)?;
+        range.end = range.end.min(r.height(p)?).min(len);
+        if p.numbered() {
+            return self.legacy_column(r, p, len, range, below, next);
+        }
         for i in range {
-            let mut id = col[i];
-            let above = col.get(i + 1).copied().unwrap_or(ids.air);
+            let mut id = next;
+            let above = if i + 1 < len {
+                r.read(p, i + 1)?
+            } else {
+                ids.air
+            };
+            next = above;
             let info = p.properties(id);
             let base = p.name(below);
             if matches!(
@@ -617,29 +637,28 @@ impl PostProcessor {
             ) && (info.contains_water || p.state(id) == "ice" || info.opacity == 15)
             {
                 below = p.intern("dirt")?;
-                col[i - 1] = below;
-                r.record(i - 1, below);
+                r.write(p, i - 1, below)?;
             } else if matches!(base, "warped_nylium" | "crimson_nylium") && info.opacity == 15 {
                 below = p.intern("netherrack")?;
-                col[i - 1] = below;
-                r.record(i - 1, below);
+                r.write(p, i - 1, below)?;
             } else if self.persistent
                 && info.leaf
                 && property(p.state(id), "persistent") != Some("true")
             {
                 id = p.with_property(id, "persistent", "true")?;
+                r.write(p, i, id)?;
             }
             if let Some(snowy) = p.properties(below).snowy {
                 let covered = matches!(p.name(id), "snow" | "snow_block" | "powder_snow");
                 if covered != snowy {
                     below =
                         p.with_property(below, "snowy", if covered { "true" } else { "false" })?;
-                    col[i - 1] = below;
-                    r.record(i - 1, below);
+                    r.write(p, i - 1, below)?;
                 }
             }
             if legacy_upper(p, id, below) {
                 id = p.with_property(below, "half", "upper")?;
+                r.write(p, i, id)?;
             }
             let ground = p.properties(below);
             let name = p.name(id);
@@ -651,22 +670,22 @@ impl PostProcessor {
             };
             if ground.very_insubstantial && float != FloatMode::Leave {
                 if float == FloatMode::Drop {
-                    drop_block(col, i, p, |j, value| {
-                        if value == ids.air {
-                            r.removed(x, y, min, min + j as i32);
-                        }
-                        r.record(j, value);
-                    });
+                    drop_block(r, i, p)?;
                     below = ids.air;
                     continue;
                 }
+                let sand = matches!(name, "sand" | "red_sand");
                 id = p.intern(match name {
                     "red_sand" if p.state(id) == "red_sand" => "red_sandstone",
                     "sand" | "red_sand" => "sandstone",
                     _ => "stone",
                 })?;
+                r.write(p, i, id)?;
+                if sand {
+                    id = r.supported_sand(p, i)?;
+                }
             } else if name == "lava" && ground.very_insubstantial && !ground.lava {
-                drop_fluid(col, i, p, self.lava, r)?;
+                drop_fluid(i, p, self.lava, "lava", r)?;
             } else if (name == "snow"
                 && (ground.empty
                     || p.name(below) == "snow"
@@ -674,34 +693,18 @@ impl PostProcessor {
                 || (name == "fire"
                     && ground.empty
                     && p.properties(above).empty
-                    && r.isolated(p, x, y, min + i as i32))
+                    && r.isolated(p, i)?)
             {
-                id = if p.properties(id).contains_water {
-                    ids.water
-                } else {
-                    ids.air
-                };
+                id = clear_block(r, p, i)?;
             }
-            // Java checks support by block name even for non-vegetation such as dead coral.
             if !self.leave_plants && !valid_plant(p, below, id, above) {
-                id = if p.properties(id).contains_water {
-                    ids.water
-                } else {
-                    ids.air
-                };
+                id = clear_block(r, p, i)?;
             }
-            if id == ids.air && col[i] != ids.air {
-                r.removed(x, y, min, min + i as i32);
-            }
-            if col[i] != id {
-                r.record(i, id);
-            }
-            col[i] = id;
             if p.properties(id).contains_water
                 && ground.very_insubstantial
                 && !ground.contains_water
             {
-                drop_fluid(col, i, p, self.water, r)?;
+                drop_fluid(i, p, self.water, "water", r)?;
             }
             below = id;
         }
