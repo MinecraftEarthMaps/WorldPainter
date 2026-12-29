@@ -227,6 +227,52 @@ impl Master {
 }
 
 impl HeightMapTileFactory {
+    /// TunnelLayer.updateFloorDimensionTiles calls createTile once for
+    /// each absent tile under a painted mask. Existing floor edits win.
+    pub(crate) fn complete_floor(
+        w: &World2,
+        project: &ProjectDimension,
+        floor: &mut Dimension,
+        parent: &Dimension,
+        owners: &BTreeSet<Layer>,
+        pending: &mut BTreeSet<String>,
+    ) -> Result<()> {
+        let mut missing = parent
+            .tiles()
+            .filter(|t| t.layers().any(|l| owners.contains(&l)) && floor.tile(t.x, t.y).is_none())
+            .map(|t| (t.x, t.y))
+            .peekable();
+        if missing.peek().is_none() {
+            return Ok(());
+        }
+        let factory = Self::load(w, project, floor, false, pending)?;
+        let map = factory.height.as_ref().ok_or_else(|| {
+            let s = &w.stream;
+            let factory = s.reference(project.source, "tileFactory");
+            format!(
+                "cannot create missing floor tiles with factory {:?} and height map {:?}",
+                s.class_name(factory),
+                s.class_name(s.reference(factory, "heightMap"))
+            )
+        })?;
+        let (min, max) = floor.build_limits();
+        let mut rng = crate::random::Random::unseeded();
+        // Collect the coordinates before mutating the floor. No complete
+        // dimension clone is needed to preserve the original project.
+        for (tx, ty) in missing.collect::<Vec<_>>() {
+            let tile = floor.ensure_tile(tx, ty);
+            for u in 0..crate::tile::SIZE {
+                for v in 0..crate::tile::SIZE {
+                    let x = tx.wrapping_mul(128).wrapping_add(u as i32);
+                    let y = ty.wrapping_mul(128).wrapping_add(v as i32);
+                    let height = (map.sample(x, y) as f32).clamp(min as f32, (max - 1) as f32);
+                    factory.apply(tile, u, v, height, &mut rng);
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn load(
         w: &World2,
         project: &ProjectDimension,

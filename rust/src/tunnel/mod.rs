@@ -144,19 +144,26 @@ impl Loader<'_> {
             };
             resolved.push((layer, h, floating, custom));
         }
-        for key in owners.keys() {
+        for (key, masks) in &owners {
             if self.active.contains(key) {
                 return Err(format!("recursive tunnel floor dimension {key:?}").into());
             }
-            if let std::collections::btree_map::Entry::Vacant(entry) =
-                self.floors.entry(key.clone())
-            {
-                let project = &w.dimensions[key];
-                let floor = w
-                    .expand_selected(&project.dimension, self.selection)?
-                    .into_owned();
-                entry.insert(Arc::new(floor));
-            }
+            let project = &w.dimensions[key];
+            let floor = match self.floors.entry(key.clone()) {
+                std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::btree_map::Entry::Vacant(entry) => entry.insert(Arc::new(
+                    w.expand_selected(&project.dimension, self.selection)?
+                        .into_owned(),
+                )),
+            };
+            crate::master::HeightMapTileFactory::complete_floor(
+                w,
+                project,
+                Arc::make_mut(floor),
+                d,
+                masks,
+                self.pending,
+            )?;
         }
         let mut first: First = vec![];
         let mut second: Second = vec![];
