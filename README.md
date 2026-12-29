@@ -10,6 +10,6 @@ WorldPainter is open source software, licensed under the GPL version 3. This mea
 
 WorldPainter is a Maven project and easy to build from the command line with Maven, or using your favourite IDE. However there are some missing dependencies which are not in Maven Central which you will have to install locally first. See the [BUILDING](BUILDING.md) file for details.
 
-## Rust headless exporter
+## Rust headless generation
 
-See the [experimental Rust engine and verified Java benchmark](rust/README.md) for the supported Minecraft 1.18 terrain profile and reproduction steps.
+See the [MC Earth Maps compositor, trees and object benchmarks](rust/mcem/README.md) for the Rust/Java backend and the [standalone Rust exporter](rust/README.md) for the limited Minecraft 1.18 profile.

@@ -1,0 +1,52 @@
+{
+  "bundled": {
+    "runs": [
+      {
+        "java": 15.613958660000208,
+        "java_export": 10.701,
+        "hybrid": 15.009398033000252,
+        "hybrid_export": 9.945,
+        "different_fluid_delays": 620
+      },
+      {
+        "java": 15.908508805001475,
+        "java_export": 10.668,
+        "hybrid": 15.260378635000961,
+        "hybrid_export": 10.3,
+        "different_fluid_delays": 633
+      }
+    ],
+    "median_seconds": {
+      "java": 15.761233732500841,
+      "hybrid": 15.134888334000607,
+      "java_export": 10.6845,
+      "hybrid_export": 10.1225,
+      "speedup": 1.0413842100898192
+    }
+  },
+  "custom": {
+    "runs": [
+      {
+        "java": 14.040303401001438,
+        "java_export": 9.124,
+        "hybrid": 13.214957813999717,
+        "hybrid_export": 8.207,
+        "different_fluid_delays": 443
+      },
+      {
+        "java": 14.088814922999518,
+        "java_export": 9.166,
+        "hybrid": 13.719051127998682,
+        "hybrid_export": 8.443,
+        "different_fluid_delays": 435
+      }
+    ],
+    "median_seconds": {
+      "java": 14.064559162000478,
+      "hybrid": 13.4670044709992,
+      "java_export": 9.145,
+      "hybrid_export": 8.325,
+      "speedup": 1.0443717600516207
+    }
+  }
+}
