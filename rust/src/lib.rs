@@ -42,4 +42,7 @@ fn diagonal() {
 pub mod anvil;
 pub mod random;
 
+pub mod dimension;
+pub mod perlin;
+pub mod terrain;
 pub mod tile;

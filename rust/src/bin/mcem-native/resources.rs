@@ -70,7 +70,7 @@ impl Map {
                 max: (high + 64) as usize,
             });
         }
-        let depth = noise::Noise::new(180728193);
+        let depth = TopLayer::new(noise::SEED);
         for (i, col) in self.columns.iter_mut().enumerate() {
             let x = self.grid.x + (i % self.grid.w) as i32;
             let z = self.grid.z + (i / self.grid.w) as i32;

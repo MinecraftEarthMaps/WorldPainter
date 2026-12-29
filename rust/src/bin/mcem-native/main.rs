@@ -18,6 +18,7 @@ use std::{
 };
 use tiff::decoder::{Decoder, DecodingResult};
 use wp_slope::anvil::{self, Result};
+use wp_slope::dimension::{prevalent, TopLayer};
 #[derive(Clone, Copy)]
 struct Grid {
     w: usize,
@@ -50,28 +51,20 @@ impl Grid {
             z,
         })
     }
-    fn subsurface(
-        self,
-        heights: &[usize],
-        i: usize,
-        x: i32,
-        z: i32,
-        noise: &noise::Noise,
-    ) -> usize {
-        let h = heights[i];
-        let depth = 3 + ((noise.sample(x, z, h as i32 - 64) + 0.5) * 4.).round() as usize;
-        let mut bottom = h.saturating_sub(depth);
-        self.neighbors(i, h, |p, _| bottom = bottom.min(heights[p]));
-        bottom
+    fn subsurface(self, heights: &[usize], i: usize, x: i32, z: i32, top: &TopLayer) -> usize {
+        let floor = top.subsurface(x, z, heights[i] as i32 - 64, |a, b| {
+            self.location(a - self.x, b - self.z)
+                .map(|p| heights[p] as i32 - 64)
+        });
+        (floor + 64).max(0) as usize
     }
     fn slope(self, heights: &[usize], i: usize) -> f32 {
-        let x = i % self.w;
-        if x == 0 || x == self.w - 1 || i < self.w || i >= self.len() - self.w {
-            return f32::INFINITY;
-        }
-        let delta = |step: usize| heights[i + step].abs_diff(heights[i - step]) as f32;
-        (delta(1).max(delta(self.w)) / 2.)
-            .max(delta(self.w - 1).max(delta(self.w + 1)) / 8f32.sqrt())
+        let x = (i % self.w) as i32;
+        let z = (i / self.w) as i32;
+        wp_slope::dimension::slope(|dx, dz| {
+            self.location(x + dx, z + dz)
+                .map_or(f32::MIN, |p| heights[p] as f32 - 64.)
+        })
     }
     fn len(self) -> usize {
         self.w * self.d
@@ -246,22 +239,6 @@ fn biome(id: u16) -> Result<Value> {
     };
     Ok(Value::String(format!("minecraft:{name}")))
 }
-fn prevalent(ids: impl Iterator<Item = u16>) -> u16 {
-    let mut counts = [0u8; 256];
-    let mut best = 0;
-    for id in ids {
-        let i = id as usize;
-        counts[i] += 1;
-        if counts[i] == 8 {
-            return id;
-        }
-        if counts[i] > counts[best] || (counts[i] == counts[best] && i < best) {
-            best = i
-        }
-    }
-    best as u16
-}
-
 impl Map {
     fn load(
         dir: &Path,
@@ -348,7 +325,7 @@ impl Map {
         let buildings = optional("buildings_mask_osm_mask")?;
         let finish = read("surface_finish")?;
 
-        let depth_noise = noise::Noise::new(180728193);
+        let depth_noise = TopLayer::new(noise::SEED);
         let mut columns = vec![[AIR; H]; grid.len()];
         let mut layered = vec![false; grid.len()];
         let mut biomes = Vec::with_capacity(grid.len());
