@@ -161,6 +161,18 @@ impl Stream {
 // noise generator and height-filter tables alive across those calls.
 pub struct DimensionTheme(pub(super) crate::master::theme::Theme);
 
+// Observed columns must be written by the JS Tile setters, since a listener
+// can inspect or modify the next layer before its turn. The ordinary path
+// applies the same sequence directly and reports just a change count.
+pub enum ThemeWrites {
+    Count(usize),
+    Live {
+        terrain: u8,
+        simple: bool,
+        layers: Vec<(Layer, u8)>,
+    },
+}
+
 impl DimensionTheme {
     pub fn apply_at(
         &self,
@@ -170,6 +182,25 @@ impl DimensionTheme {
         x: i32,
         y: i32,
     ) -> Result<()> {
+        self.script_apply_at(world, anchor, detached, x, y, false)
+            .map(|_| ())
+    }
+
+    // A callback can itself apply a theme. Consume the shared random stream
+    // only when the corresponding bit layer is reached.
+    pub fn sample_bit(level: u8) -> bool {
+        crate::master::theme::sample_bit(level)
+    }
+
+    pub fn script_apply_at(
+        &self,
+        world: &mut World2,
+        anchor: &Anchor,
+        detached: Option<&mut Dimension>,
+        x: i32,
+        y: i32,
+        live: bool,
+    ) -> Result<ThemeWrites> {
         let paint = if let crate::master::theme::Theme::Fancy(fancy) = &self.0 {
             let d = match detached.as_deref() {
                 Some(grid) => grid,
@@ -195,14 +226,47 @@ impl DimensionTheme {
                     .dimension
             }
         };
-        if let Some((tile, u, v)) = d.at_mut(x, y) {
-            if let Some(p) = paint {
-                p.apply(tile, u, v);
-            } else {
-                self.apply(tile, u, v);
+        let Some((tile, u, v)) = d.at_mut(x, y) else {
+            return Ok(ThemeWrites::Count(0));
+        };
+        let simple = paint.is_none();
+        let (terrain, levels) = match (&self.0, paint.as_ref()) {
+            (crate::master::theme::Theme::Simple(theme), _) => {
+                let (z, t) = theme.column(tile, u, v);
+                (t.0, Some((theme, z)))
             }
+            (_, Some(p)) => (p.terrain.0, None),
+            _ => unreachable!(),
+        };
+        let mut layers = Vec::new();
+        let mut changes = 0;
+        if !live && (!simple || tile.terrain(u, v) != terrain) {
+            tile.set_terrain(u, v, terrain);
+            changes += 1;
         }
-        Ok(())
+        let mut write = |layer, value| {
+            if live {
+                layers.push((layer, value));
+            } else if (!simple || tile.value(layer, u, v) != value)
+                && tile.write_layer_value(layer, u, v, value)
+            {
+                changes += 1;
+            }
+        };
+        if let Some((theme, z)) = levels {
+            theme.visit_layers(z, live, &mut write);
+        } else if let Some(p) = paint {
+            p.visit_layers(&mut write);
+        }
+        Ok(if live {
+            ThemeWrites::Live {
+                terrain,
+                simple,
+                layers,
+            }
+        } else {
+            ThemeWrites::Count(changes)
+        })
     }
 
     pub fn apply(&self, tile: &mut Tile, x: usize, y: usize) {

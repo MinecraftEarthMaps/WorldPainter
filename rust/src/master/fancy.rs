@@ -12,7 +12,7 @@ enum Elevation {
 }
 
 pub(crate) struct Paint {
-    terrain: Terrain,
+    pub(crate) terrain: Terrain,
     shore_jungle: bool,
     trees: Option<Layer>,
     frost: bool,
@@ -21,17 +21,21 @@ pub(crate) struct Paint {
 impl Paint {
     pub(crate) fn apply(self, t: &mut Tile, u: usize, v: usize) {
         t.set_terrain(u, v, self.terrain.0);
+        self.visit_layers(|l, value| t.set_value(l, u, v, value));
+    }
+
+    pub(crate) fn visit_layers(self, mut write: impl FnMut(Layer, u8)) {
         if self.shore_jungle {
-            t.set_value(JUNGLE, u, v, 8);
+            write(JUNGLE, 8);
         }
         if let Some(layer) = self.trees {
-            t.set_value(layer, u, v, 8);
+            write(layer, 8);
         }
         if self.frost {
-            t.set_value(FROST, u, v, 1);
+            write(FROST, 1);
         }
         if let Some(layer) = self.snow {
-            t.set_value(layer, u, v, 1);
+            write(layer, 1);
         }
     }
 }

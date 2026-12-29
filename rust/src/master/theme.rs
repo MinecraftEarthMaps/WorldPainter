@@ -212,6 +212,9 @@ impl Theme {
             };
             levels.push((layer, values));
         }
+        // SimpleTheme applies layerCache first, followed by bitLayerCache.
+        // Retain filter order within each cache, including repeated layers.
+        levels.sort_by_key(|(l, _)| matches!(l.size, DataSize::Bit | DataSize::BitPerChunk));
         Ok(Self::Simple(Simple {
             min,
             terrain,
@@ -297,8 +300,28 @@ impl Theme {
 static BIT_RANDOM: std::sync::LazyLock<Mutex<Random>> =
     std::sync::LazyLock::new(|| Mutex::new(Random::unseeded()));
 
+pub(crate) fn sample_bit(level: u8) -> bool {
+    match level {
+        0 => false,
+        15 => true,
+        _ => {
+            BIT_RANDOM
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .bounded(15)
+                < i32::from(level)
+        }
+    }
+}
+
 impl Simple {
     fn apply(&self, t: &mut Tile, u: usize, v: usize) {
+        let (z, terrain) = self.column(t, u, v);
+        t.set_terrain(u, v, terrain.0);
+        self.apply_layers(t, u, v, z);
+    }
+
+    pub(crate) fn column(&self, t: &Tile, u: usize, v: usize) -> (i32, Terrain) {
         let max = self.min + self.terrain.len() as i32 - 1;
         let z = t.int_height(u, v).clamp(self.min, max);
         let terrain = if self.beaches && (self.water - 2..=self.water + 1).contains(&z) {
@@ -312,26 +335,32 @@ impl Simple {
             }
             self.terrain[(a.clamp(self.min, max) - self.min) as usize]
         };
-        t.set_terrain(u, v, terrain.0);
-        self.apply_layers(t, u, v, z);
+        (z, terrain)
     }
 
     fn apply_layers(&self, t: &mut Tile, u: usize, v: usize, z: i32) {
+        self.visit_layers(z, false, |l, value| {
+            if t.value(l, u, v) != value {
+                t.set_value(l, u, v, value);
+            }
+        });
+    }
+
+    pub(crate) fn visit_layers(&self, z: i32, defer_bits: bool, mut write: impl FnMut(Layer, u8)) {
         for (l, values) in &self.levels {
             let level = values[(z - self.min) as usize];
             let value = match l.size {
-                DataSize::Bit | DataSize::BitPerChunk => match level {
-                    0 => 0,
-                    15 => 1,
-                    _ => {
-                        let mut random = BIT_RANDOM.lock().unwrap_or_else(|e| e.into_inner());
-                        u8::from(random.bounded(15) < i32::from(level))
+                DataSize::Bit | DataSize::BitPerChunk => {
+                    if defer_bits {
+                        level
+                    } else {
+                        u8::from(sample_bit(level))
                     }
-                },
+                }
                 DataSize::Nibble => level.min(15),
                 DataSize::Byte => level,
             };
-            t.set_value(*l, u, v, value);
+            write(*l, value);
         }
     }
 }

@@ -400,6 +400,32 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     }
     const dimensionIds = new WeakMap();
     const dimensionMappings = new WeakMap();
+    function themeWrites(tile,x,y,result) {
+        if (!result) return;
+        if (typeof result==="number") {
+            if (!tile.lease) for (let i=0;i<result;i++) tile.d.changed();
+            return;
+        }
+        const terrain=terrainValues[result.terrain];
+        if (!result.simple || tile.getTerrain(x,y)!==terrain) tile.setTerrain(x,y,terrain);
+        for (const [info,value] of result.layers) {
+            const layer=wrapLayer(info);
+            if (layer.size==="BIT" || layer.size==="BIT_PER_CHUNK") {
+                const set=result.simple ? value>0 && (value===15 || call("themeBit",value)) : !!value;
+                if (!result.simple || tile.getBitLayerValue(layer,x,y)!==set)
+                    tile.setBitLayerValue(layer,x,y,set);
+            } else if (!result.simple || tile.getLayerValue(layer,x,y)!==value) {
+                tile.setLayerValue(layer,x,y,value);
+            }
+        }
+    }
+    function applyCompiledTheme(tile,x,y,theme) {
+        const [world,anchor]=dimensionIds.get(tile.d);
+        x=local(x); y=local(y);
+        const result=call("applyCompiledTheme",world,anchor,theme.compiledId(world),
+            tile.x*128+x,tile.y*128+y,!!events.observed(tile));
+        themeWrites(tile,x,y,result);
+    }
     function dimension(world, id, loose=null, resources=null) {
         let uuid;
         const route=[world,loose==null ? id : {...id,loose}];
@@ -540,7 +566,14 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             applyTheme(x,y) {
                 const factory=themes.factories.get(api);
                 const [u,v]=coordinates(x,y);
-                if (!factory?.theme) return invoke("applyTheme",u,v);
+                if (!factory?.theme) {
+                    const tile=dirtyTiles ? api.getTileForEditing(u>>7,v>>7) : tiles.get((u>>7)+","+(v>>7));
+                    const live=!!tile && !!events.observed(tile);
+                    const result=invoke("applyTheme",u,v,live);
+                    if (live) themeWrites(tile,u&127,v&127,result);
+                    else if (result) callbacks.count(result);
+                    return;
+                }
                 const target=api.getTileForEditing(u>>7,v>>7);
                 if (target) factory.applyTheme(target,u&127,v&127);
             },
@@ -3762,8 +3795,8 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     TileRenderer.LightOrigin = Object.fromEntries(["NORTHWEST","NORTHEAST","SOUTHEAST","SOUTHWEST","ABOVE"].map(k => [k,k]));
     const heightMaps = __heightMaps(call,NoiseSettings,File,BufferedImage);
     delete globalThis.__heightMaps;
-    const themes=__themes(call,Terrain,HashMap,ArrayList,wrapLayer,dimensionIds,local,newTile,heightMaps,
-        {GroundCoverLayer,MixedMaterial,Material,Color,worldObjects,Anchor});
+    const themes=__themes(call,Terrain,HashMap,ArrayList,wrapLayer,dimensionIds,newTile,heightMaps,
+        {GroundCoverLayer,MixedMaterial,Material,Color,worldObjects,Anchor,applyCompiledTheme});
     delete globalThis.__themes;
     const platformBindings=__platformBindings(call,enumType,GameType,Role,AttributeKey,readOnlyList,fixedSet,fixedMap,File);
     delete globalThis.__platformBindings;

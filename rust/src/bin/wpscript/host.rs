@@ -124,6 +124,29 @@ pub(super) fn custom_layer_info(info: &mut Value, s: &Stream, h: Handle, materia
         info["cover"] = cover_info(s, h, material);
     }
 }
+fn theme_writes(
+    writes: wp_slope::world_io::import_theme::ThemeWrites,
+    world: &World2,
+    wi: usize,
+    assets: &mut Vec<super::assets::LayerAsset>,
+    refs: &mut Vec<(usize, Handle)>,
+) -> Value {
+    use wp_slope::world_io::import_theme::ThemeWrites;
+    match writes {
+        ThemeWrites::Count(n) => json!(n),
+        ThemeWrites::Live {
+            terrain,
+            simple,
+            layers,
+        } => {
+            let layers: Vec<_> = layers
+                .into_iter()
+                .map(|(l, n)| (layer_info(world, wi, l, assets, refs), n))
+                .collect();
+            json!({"terrain":terrain,"simple":simple,"layers":layers})
+        }
+    }
+}
 fn layer_info(
     world: &World2,
     wi: usize,
@@ -1293,6 +1316,11 @@ impl Host {
                 self.compiled_themes.push(Some((wi, theme)));
                 Ok(json!(self.compiled_themes.len() - 1))
             }
+            "themeBit" => Ok(json!(
+                wp_slope::world_io::import_theme::DimensionTheme::sample_bit(
+                    serde_json::from_value(a[1].clone())?
+                )
+            )),
             "applyCompiledTheme" => {
                 let wi = index(&a[1])?;
                 let anchor: Anchor = serde_json::from_value(a[2].clone())?;
@@ -1308,8 +1336,21 @@ impl Host {
                     .get("detached")
                     .map(|id| self.detached.get(index(id)?, wi))
                     .transpose()?;
-                theme.apply_at(&mut self.worlds[wi], &anchor, detached, x, y)?;
-                Ok(Value::Null)
+                let writes = theme.script_apply_at(
+                    &mut self.worlds[wi],
+                    &anchor,
+                    detached,
+                    x,
+                    y,
+                    a[6] == true,
+                )?;
+                Ok(theme_writes(
+                    writes,
+                    &self.worlds[wi],
+                    wi,
+                    &mut self.layers,
+                    &mut self.material_refs,
+                ))
             }
             "configTheme" => self.config_theme(index(&a[1])?),
             "createWorld" => {
@@ -1660,8 +1701,15 @@ impl Host {
                                 e.insert(world.dimension_theme(&anchor)?)
                             }
                         };
-                        theme.apply_at(world, &anchor, None, x, y)?;
-                        return Ok(Value::Null);
+                        let writes =
+                            theme.script_apply_at(world, &anchor, None, x, y, a[6] == true)?;
+                        return Ok(theme_writes(
+                            writes,
+                            world,
+                            wi,
+                            &mut self.layers,
+                            &mut self.material_refs,
+                        ));
                     }
                     "getDistancesToEdge" | "getEdgeHeights" => {
                         let map = world.script_edge_map(

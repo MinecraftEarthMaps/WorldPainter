@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Keep Java collections and layer identities live in script space. Rust
 // constructs the actual tile factory theme and evaluates its layer caches.
-globalThis.__themes=function(call,Terrain,HashMap,ArrayList,wrapLayer,dimensionIds,local,newTile,{HeightTransform,HeightFilter,ThemeFilter,Rectangle,tileCache,AbstractHeightMap,mapRows,restoreMap,ConstantHeightMap,NoiseHeightMap,SumHeightMap,
+globalThis.__themes=function(call,Terrain,HashMap,ArrayList,wrapLayer,dimensionIds,newTile,{HeightTransform,HeightFilter,ThemeFilter,Rectangle,tileCache,AbstractHeightMap,mapRows,restoreMap,ConstantHeightMap,NoiseHeightMap,SumHeightMap,
     ProductHeightMap,MaximisingHeightMap,NinePatchHeightMap,DisplacementHeightMap},
-    {GroundCoverLayer,MixedMaterial,Material,Color,worldObjects,Anchor}) {
+    {GroundCoverLayer,MixedMaterial,Material,Color,worldObjects,Anchor,applyCompiledTheme}) {
     function compare(a,b) {
         if (a==null || b==null) throw new TypeError("Null TreeMap key");
         return a.compareTo ? a.compareTo(b) : a<b ? -1 : a>b ? 1 : 0;
@@ -131,8 +131,7 @@ globalThis.__themes=function(call,Terrain,HashMap,ArrayList,wrapLayer,dimensionI
             return this.compiled.get(world)();
         }
         apply(tile,x,y) {
-            const [world,anchor]=dimensionIds.get(tile.d);
-            call("applyCompiledTheme",world,anchor,this.compiledId(world),tile.x*128+local(x),tile.y*128+local(y));
+            applyCompiledTheme(tile,x,y,this);
         }
         static restore(data) {
             if (!data) return null;
@@ -220,8 +219,7 @@ globalThis.__themes=function(call,Terrain,HashMap,ArrayList,wrapLayer,dimensionI
             return lease();
         }
         apply(tile,x,y) {
-            const [world,anchor]=dimensionIds.get(tile.d);
-            call("applyCompiledTheme",world,anchor,this.compiledId(world),tile.x*128+local(x),tile.y*128+local(y));
+            applyCompiledTheme(tile,x,y,this);
         }
         static restore(data,factory) {
             const theme=Object.create(data.dimension ? FancyPostGenerationTheme.prototype : FancyTheme.prototype);
