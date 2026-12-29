@@ -1,0 +1,332 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Block-based WorldPainterChunkFactory. Dimension coordinates are (x,y,z);
+//! output chunks use Minecraft (x,y,z), with Y as the vertical axis.
+use crate::{
+    anvil::Result,
+    dimension::{Dimension, Realm},
+    perlin::PerlinNoise,
+    random::Random,
+    terrain::Terrain,
+    tile::{self, Layer, Tile},
+};
+
+pub type MaterialId = u16;
+
+#[derive(Clone, Copy)]
+pub struct Sample {
+    pub terrain: Terrain,
+    pub x: i32,
+    pub y: i32,
+    pub z: f32,
+    pub surface: i32,
+}
+
+#[derive(Clone, Copy)]
+pub struct Materials {
+    pub air: MaterialId,
+    pub bedrock: MaterialId,
+    pub water: MaterialId,
+    pub lava: MaterialId,
+    pub sugar_cane: MaterialId,
+}
+
+/// A terrain palette owns the platform-specific states and procedural materials.
+pub trait TerrainPalette {
+    fn materials(&self) -> Materials;
+    fn material(&mut self, point: Sample) -> Result<MaterialId>;
+    fn solid(&self, id: MaterialId) -> bool;
+    fn supports_cane(&self, id: MaterialId) -> bool;
+    fn surface_object(
+        &mut self,
+        point: Sample,
+        water_depth: i32,
+    ) -> Result<Vec<Option<MaterialId>>>;
+    fn submerged(&mut self, id: MaterialId) -> Option<MaterialId>;
+    fn pattern_height(&self, _terrain: Terrain) -> Option<i32> {
+        None
+    }
+    fn double_slab(&self, id: MaterialId) -> MaterialId {
+        id
+    }
+}
+
+pub struct Chunk {
+    pub x: i32,
+    pub z: i32,
+    pub min: i32,
+    pub max: i32,
+    pub columns: Vec<Vec<MaterialId>>,
+    pub heights: [i32; 256],
+    pub biomes: Vec<[u8; 16]>,
+    pub terrain_populated: bool,
+    pub land_area: u16,
+    pub water_area: u16,
+}
+impl Chunk {
+    pub fn column_mut(&mut self, x: usize, z: usize) -> &mut [MaterialId] {
+        assert!(x < 16 && z < 16);
+        &mut self.columns[x + z * 16]
+    }
+    pub fn material(&self, x: usize, y: i32, z: usize) -> MaterialId {
+        assert!(x < 16 && z < 16 && (self.min..self.max).contains(&y));
+        self.columns[x + z * 16][(y - self.min) as usize]
+    }
+    pub fn render_object(
+        &mut self,
+        idx: usize,
+        y: i32,
+        object: &[Option<MaterialId>],
+        palette: &mut dyn TerrainPalette,
+    ) {
+        if y < self.min || i64::from(y) + object.len() as i64 >= i64::from(self.max) {
+            return;
+        }
+        let water = palette.materials().water;
+        let col = &mut self.columns[idx];
+        for (dy, block) in object.iter().enumerate() {
+            if let Some(id) = *block {
+                let existing = &mut col[(y - self.min) as usize + dy];
+                if *existing == water {
+                    if let Some(submerged) = palette.submerged(id) {
+                        *existing = submerged;
+                    }
+                } else {
+                    *existing = id;
+                }
+            }
+        }
+    }
+}
+
+pub trait FirstPassLayerExporter {
+    fn layer(&self) -> Layer;
+    fn priority(&self) -> i32;
+    fn apply_everywhere(&self) -> bool;
+    fn render(&mut self, d: &Dimension, tile: &Tile, chunk: &mut Chunk) -> Result<()>;
+}
+
+pub struct WorldPainterChunkFactory<'a> {
+    pub dimension: &'a Dimension,
+    pub roof: Option<MaterialId>,
+    pub top_relative: bool,
+    pub subsurface_relative: bool,
+    pub supports_population: bool,
+    pub max_height: i32,
+    cane: PerlinNoise,
+    exporters: Vec<Box<dyn FirstPassLayerExporter + 'a>>,
+}
+
+pub fn sugar_cane_field(noise: &PerlinNoise, x: i32, y: i32) -> bool {
+    let z = y & 15;
+    noise.scaled(x, y, z, 4.099, 4.099) * noise.sample(x, y, z) > 0.06643391
+}
+
+impl<'a> WorldPainterChunkFactory<'a> {
+    pub fn new(dimension: &'a Dimension) -> Self {
+        Self {
+            dimension,
+            roof: None,
+            top_relative: false,
+            subsurface_relative: false,
+            supports_population: false,
+            max_height: dimension.build_limits().1,
+            cane: PerlinNoise::new(dimension.seed().wrapping_add(127411424)),
+            exporters: vec![],
+        }
+    }
+    pub fn add_exporter(&mut self, exporter: Box<dyn FirstPassLayerExporter + 'a>) {
+        self.exporters.push(exporter);
+        self.exporters.sort_by_key(|e| (e.priority(), e.layer().id));
+    }
+    fn copy_biomes(&self, c: &mut Chunk) {
+        let d = self.dimension;
+        let default = match d.realm {
+            Realm::Normal => 1,
+            Realm::Nether => 8,
+            Realm::End => 9,
+        };
+        let x0 = c.x * 16;
+        let y0 = c.z * 16;
+        // WorldPainterChunkFactory samples the first 4x4 square for the
+        // underground transition and rounds towards zero in units of four.
+        let split = d.underground_biome.map(|_| {
+            (0..16)
+                .map(|j| {
+                    let (x, y) = (x0 + j / 4, y0 + j % 4);
+                    let h = d.int_height_at(x, y).unwrap();
+                    h - d.top_layer.depth(x, y, h)
+                })
+                .min()
+                .unwrap()
+                / 4
+        });
+        for x in 0..4 {
+            for y in 0..4 {
+                let id = d.most_prevalent_biome(c.x * 4 + x, c.z * 4 + y, default);
+                for (j, cells) in c.biomes.iter_mut().enumerate() {
+                    let z = c.min.div_euclid(4) + j as i32;
+                    cells[(x + 4 * y) as usize] = match (split, d.underground_biome) {
+                        (Some(level), Some(below)) if z < level => below,
+                        _ => id,
+                    };
+                }
+            }
+        }
+    }
+    pub fn create_chunk(
+        &mut self,
+        cx: i32,
+        cz: i32,
+        palette: &mut dyn TerrainPalette,
+    ) -> Result<Option<Chunk>> {
+        let d = self.dimension;
+        let Some(tile) = d.tile(cx >> 3, cz >> 3) else {
+            return Ok(None);
+        };
+        let (ox, oy) = (((cx & 7) * 16) as usize, ((cz & 7) * 16) as usize);
+        if !tile.chunk_present(ox, oy) {
+            return Ok(None);
+        }
+        let (min, limit) = d.build_limits();
+        let max = self.max_height.min(limit);
+        if max <= min {
+            return Err("Empty build range".into());
+        }
+        let ids = palette.materials();
+        let mut chunk = Chunk {
+            x: cx,
+            z: cz,
+            min,
+            max,
+            columns: vec![vec![ids.air; (max - min) as usize]; 256],
+            heights: [min; 256],
+            biomes: vec![[0; 16]; ((max - 1).div_euclid(4) - min.div_euclid(4) + 1) as usize],
+            terrain_populated: !(self.supports_population
+                && (d.populate || tile.bit(tile::POPULATE, ox, oy))),
+            land_area: 0,
+            water_area: 0,
+        };
+        self.copy_biomes(&mut chunk);
+        let mut random = Random::new(d.seed().wrapping_add((ox * 3 + oy * 5) as i64));
+        for dx in 0..16 {
+            for dy in 0..16 {
+                let (u, v) = (ox + dx, oy + dy);
+                let (x, y) = (cx * 16 + dx as i32, cz * 16 + dy as i32);
+                let idx = dx + dy * 16;
+                if !tile.bit(tile::VOID, u, v) {
+                    let h = tile.int_height(u, v);
+                    let water = tile.water_level(u, v);
+                    let flooded = water > h;
+                    let lava = flooded && tile.bit(tile::FLOOD_WITH_LAVA, u, v);
+                    if flooded {
+                        chunk.water_area += 1;
+                    } else {
+                        chunk.land_area += 1;
+                    }
+                    let terrain = Terrain(tile.terrain(u, v));
+                    let point = Sample {
+                        terrain,
+                        x,
+                        y,
+                        z: tile.height(u, v),
+                        surface: h,
+                    };
+                    let col = &mut chunk.columns[idx];
+                    if !d.bottomless {
+                        col[0] = ids.bedrock;
+                    }
+                    let base = min + i32::from(!d.bottomless);
+                    let boundary = d
+                        .top_layer
+                        .subsurface(x, y, h, |a, b| d.int_height_at(a, b));
+                    let offset = |terrain, relative: bool| {
+                        if relative {
+                            palette
+                                .pattern_height(terrain)
+                                .map_or(0, |size| size - 1 - h)
+                        } else {
+                            0
+                        }
+                    };
+                    let sub = offset(d.subsurface, self.subsurface_relative);
+                    let top = offset(terrain, self.top_relative);
+                    for z in base..=boundary.min(max - 1) {
+                        col[(z - min) as usize] = palette.material(Sample {
+                            terrain: d.subsurface,
+                            z: (z + sub) as f32,
+                            surface: h + sub,
+                            ..point
+                        })?;
+                    }
+                    for z in base.max(boundary + 1)..=h.max(water).min(max - 1) {
+                        col[(z - min) as usize] = if z > h {
+                            if lava {
+                                ids.lava
+                            } else {
+                                ids.water
+                            }
+                        } else {
+                            let precise = z == h && top == 0;
+                            let id = palette.material(Sample {
+                                z: if precise { point.z } else { (z + top) as f32 },
+                                surface: h + top,
+                                ..point
+                            })?;
+                            if z == h && !flooded && point.z > h as f32 {
+                                palette.double_slab(id)
+                            } else {
+                                id
+                            }
+                        };
+                    }
+                    if !lava && (min..max).contains(&h) {
+                        let eligible = matches!(
+                            terrain,
+                            Terrain::GRASS
+                                | Terrain::DESERT
+                                | Terrain::RED_DESERT
+                                | Terrain::BEACHES
+                        );
+                        let object = if !flooded
+                            && eligible
+                            && sugar_cane_field(&self.cane, x, y)
+                            && adjacent_water(tile, u, v, h)
+                            && random.bounded(5) > 0
+                            && palette.supports_cane(col[(h - min) as usize])
+                        {
+                            vec![Some(ids.sugar_cane); random.bounded(3) as usize + 1]
+                        } else {
+                            palette.surface_object(point, (water - h).max(0))?
+                        };
+                        chunk.render_object(idx, h + 1, &object, palette);
+                    }
+                    chunk.heights[idx] = (h.max(water) + 1).min(max - 1);
+                }
+                if let Some(roof) = self.roof {
+                    chunk.columns[idx][(max - min - 1) as usize] = roof;
+                    chunk.heights[idx] = max - 1;
+                }
+            }
+        }
+        for exporter in &mut self.exporters {
+            if exporter.apply_everywhere() || tile.layers().any(|layer| layer == exporter.layer()) {
+                exporter.render(d, tile, &mut chunk)?;
+            }
+        }
+        Ok(Some(chunk))
+    }
+}
+
+fn adjacent_water(tile: &Tile, x: usize, y: usize, height: i32) -> bool {
+    [(-1, 0), (1, 0), (0, -1), (0, 1)]
+        .into_iter()
+        .any(|(dx, dy)| {
+            let (a, b) = ((x as i32 + dx) as usize, (y as i32 + dy) as usize);
+            a < tile::SIZE
+                && b < tile::SIZE
+                && tile.water_level(a, b) == height
+                && !tile.bit(tile::FLOOD_WITH_LAVA, a, b)
+                && !tile.bit(tile::FROST, a, b)
+                && tile.int_height(a, b) < height
+        })
+}

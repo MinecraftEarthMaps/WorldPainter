@@ -76,6 +76,6 @@ impl Noise {
     }
     pub fn cane(&self, x: i32, z: i32) -> bool {
         // WorldPainter samples the chunk-local Z index as its third noise coordinate.
-        self.scaled(x, z, z & 15, 4.099, 4.099) * self.sample(x, z, z & 15) > 0.06643391
+        wp_slope::chunk_factory::sugar_cane_field(self, x, z)
     }
 }
