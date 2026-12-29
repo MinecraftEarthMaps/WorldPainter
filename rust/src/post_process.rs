@@ -241,21 +241,23 @@ impl PostProcessor {
                     && (bounds.lo[1] >> 4..=bounds.hi[1] >> 4).contains(&cy)
             })
             .collect();
-        for &key in &keys {
+        // Neighbour checks (notably unsupported fire) see the results of
+        // earlier columns even across chunk boundaries.
+        for (key, dx) in crate::export::column_strips(&keys) {
             let min = r.chunks[&key].min;
-            for i in 0..256 {
-                let (x, y) = (key.0 * 16 + i % 16, key.1 * 16 + i / 16);
+            for dy in 0..16 {
+                let i = dx + 16 * dy;
+                let (x, y) = (key.0 * 16 + dx as i32, key.1 * 16 + dy as i32);
                 if !bounds.contains(x, y) {
                     continue;
                 }
-                let mut col =
-                    std::mem::take(&mut r.chunks.get_mut(&key).unwrap().columns[i as usize]);
+                let mut col = std::mem::take(&mut r.chunks.get_mut(&key).unwrap().columns[i]);
                 let result = if p.numbered() {
                     self.legacy_column(r, p, &mut col, x, y, bounds)
                 } else {
                     self.column(r, p, &mut col, x, y, min, bounds)
                 };
-                r.chunks.get_mut(&key).unwrap().columns[i as usize] = col;
+                r.chunks.get_mut(&key).unwrap().columns[i] = col;
                 result?;
             }
         }

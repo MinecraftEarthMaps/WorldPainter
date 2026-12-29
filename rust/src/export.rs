@@ -14,6 +14,16 @@ use std::{
 };
 
 pub type Coordinates = (i32, i32);
+
+/// Iterate a sorted, sparse set of chunks in world X then world Y order.
+/// Each item covers one local X and all sixteen local Y positions.
+pub(crate) fn column_strips(
+    keys: &[Coordinates],
+) -> impl Iterator<Item = (Coordinates, usize)> + '_ {
+    keys.chunk_by(|a, b| a.0 == b.0)
+        .flat_map(|row| (0..16).flat_map(move |dx| row.iter().map(move |&key| (key, dx))))
+}
+
 // InvertedWorld reads through the original region. Store only writes in
 // roof coordinates so later decorations can see newly interned states too.
 struct InvertedWorld {
