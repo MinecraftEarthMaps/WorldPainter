@@ -142,6 +142,12 @@ impl Object {
             object.replace = None;
             object.read_attributes(s, wrapper, p)?;
         }
+        // WPObjectExporter only queries the mask inside the final dimensions.
+        // Sparse maps can contain other entries. Entities are exported separately.
+        let size = object.size;
+        object
+            .blocks
+            .retain(|b| (0..3).all(|i| (0..size[i]).contains(&b.pos[i])));
         object.blocks.sort_unstable_by_key(|b| b.pos);
         Ok(object)
     }
