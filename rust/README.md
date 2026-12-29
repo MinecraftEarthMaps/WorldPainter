@@ -28,9 +28,19 @@ Use trusted scripts only. Scripts can read files and replace saved worlds.
 ### Pointing an unchanged MC Earth Maps checkout at Rust
 
 The Python WorldPainter backend invokes the Java ScriptingTool main class
-directly. For a checkout without a bundled Java executable, set `JAVA_HOME`
-for just the MC Earth Maps process. From this directory, launch the installed
-desktop app with the following POSIX command.
+directly. For a checkout without a bundled Java executable, start the installed
+desktop app from this directory with the [POSIX launcher](tools/launch-mcem).
+
+```sh
+./tools/launch-mcem
+```
+
+The launcher sets a private `JAVA_HOME` and defaults `GDAL_NUM_THREADS` to 4,
+`OPENBLAS_NUM_THREADS` to 1 and `OMP_NUM_THREADS` to 1 before Python starts.
+It honours existing nonempty thread settings, forwards arguments unchanged
+and leaves the calling shell untouched. Set `MCEM_EXECUTABLE` to a different
+executable path to launch an existing headless entry point. To keep the
+original library defaults, use the adapter alone.
 
 ```sh
 JAVA_HOME="$PWD/tools/wpscript-home" mc-earth-maps

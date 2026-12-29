@@ -1,0 +1,15 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Set library defaults before Python imports GDAL and NumPy. The private
+# bin/java adapter runs only after MC Earth Maps has prepared the inputs.
+set -eu
+tools=$(CDPATH='' cd -P "$(dirname "$0")" && pwd)
+if [ ! -x "$tools/../target/release/wpscript" ]; then
+    echo "Build the Rust executable first with cargo build --release --locked --bin wpscript" >&2
+    exit 1
+fi
+export JAVA_HOME="$tools/wpscript-home"
+export GDAL_NUM_THREADS="${GDAL_NUM_THREADS:-4}"
+export OPENBLAS_NUM_THREADS="${OPENBLAS_NUM_THREADS:-1}"
+export OMP_NUM_THREADS="${OMP_NUM_THREADS:-1}"
+exec "${MCEM_EXECUTABLE:-mc-earth-maps}" "$@"
