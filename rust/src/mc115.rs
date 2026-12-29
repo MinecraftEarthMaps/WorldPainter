@@ -222,17 +222,16 @@ pub(crate) fn level_settings(
     platform_version: i32,
 ) -> Result<()> {
     let s = &w.stream;
-    let generator = s.reference(surface.source, "generator");
-    let settings = s.reference(generator, "settings");
     let border = surface
         .dimension
         .border
         .endless_preset(&surface.dimension, s.roof_type(surface.source));
-    let (kind, seed) = if border.is_some() {
-        ("FLAT", surface.minecraft_seed)
+    let (kind, seed, generator) = if border.is_some() {
+        ("FLAT", surface.minecraft_seed, Handle::default())
     } else {
         w.generator_settings(0, surface)
     };
+    let settings = s.reference(generator, "settings");
     data.remove("WorldGenSettings");
     data.insert("RandomSeed".into(), Value::Long(seed));
     data.insert(

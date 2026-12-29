@@ -7,7 +7,7 @@ use crate::{
     export_settings::{Step, WorldExportSettings},
     materials::NamedPalette,
     mc118::AnvilWriter,
-    object_stream::Field,
+    object_stream::{Field, Handle},
     world_io::{ProjectDimension, World2},
 };
 use fastnbt::{nbt, Value};
@@ -74,17 +74,28 @@ impl World2 {
     }
     // World2.readObject moved the world-wide generator to each detail
     // dimension in version 9. The Nether and End used terrain seeds.
-    pub(crate) fn generator_settings(&self, id: i32, project: &ProjectDimension) -> (&str, i64) {
+    pub(crate) fn generator_settings(
+        &self,
+        id: i32,
+        project: &ProjectDimension,
+    ) -> (&str, i64, Handle) {
         let s = &self.stream;
-        let generator = s.reference(project.source, "generator");
+        let version = s.int(self.source, "wpVersion", 0);
+        // World2.readObject replaces all dimension generators during the
+        // migration. Never mix a replaced generator's settings with its successor.
+        let generator = if version >= 9 {
+            s.reference(project.source, "generator")
+        } else {
+            Handle::default()
+        };
         if let Some(kind) = s.string_field(generator, "type") {
             return (
                 kind,
                 s.number(generator, "seed")
                     .unwrap_or(project.minecraft_seed),
+                generator,
             );
         }
-        let version = s.int(self.source, "wpVersion", 0);
         let seed = if version < 9 && id != 0 {
             project.dimension.seed()
         } else {
@@ -111,7 +122,7 @@ impl World2 {
                 }
             }),
         };
-        (kind, seed)
+        (kind, seed, generator)
     }
     fn level_tags(&self, options: &WorldExportSettings, ms: i64) -> Result<(Value, Option<Value>)> {
         let s = &self.stream;
@@ -231,14 +242,10 @@ impl World2 {
                     continue;
                 }
             }
-            let generator = self
-                .detail(id)
-                .map(|d| s.reference(d.source, "generator"))
-                .unwrap_or_default();
-            let (kind, generator_seed) = self
+            let (kind, generator_seed, generator) = self
                 .detail(id)
                 .map(|d| self.generator_settings(id, d))
-                .unwrap_or((default_generator, seed));
+                .unwrap_or((default_generator, seed, Handle::default()));
             // The dimension type identifies the destination. JavaLevel selects
             // both noise settings and biome source from the generator itself.
             let (preset, settings) = match kind {
