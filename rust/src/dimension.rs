@@ -171,13 +171,8 @@ impl Dimension {
             return;
         }
         let detail = self.tiles.get(&(x, y));
-        if master.source.tile(x >> 4, y >> 4).is_some()
-            && detail.is_none_or(|t| t.layers().any(|l| l == NOT_PRESENT))
-        {
-            view.tiles.insert(
-                (x, y),
-                Arc::new(master.flatten(x, y, detail.map(Arc::as_ref))),
-            );
+        if master.source.tile(x >> 4, y >> 4).is_some() {
+            view.tiles.insert((x, y), master.flatten(x, y, detail));
         } else if let Some(t) = detail {
             view.tiles.insert((x, y), t.clone());
         }

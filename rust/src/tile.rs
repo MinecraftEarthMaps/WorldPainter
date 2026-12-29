@@ -222,11 +222,14 @@ impl Tile {
     pub fn clear_layer_at(&mut self, layer: Layer, x: usize, y: usize) {
         self.set_value(layer, x, y, layer.default)
     }
+    pub(crate) fn include_layer(&mut self, key: Layer) {
+        self.layers.entry(key).or_insert_with(|| key.storage());
+    }
     /// FlatteningTile exposes the union of layer keys, even where a
     /// higher-priority tile supplies all values for a particular chunk.
     pub(crate) fn overlay_detail(&mut self, detail: &Tile) {
         for key in detail.layers() {
-            self.layers.entry(key).or_insert_with(|| key.storage());
+            self.include_layer(key);
         }
         for cx in 0..8 {
             for cy in 0..8 {

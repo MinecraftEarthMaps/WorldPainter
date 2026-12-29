@@ -165,7 +165,7 @@ impl Master {
             || self.factory.theme.contains(l)
             || l == FLOOD_WITH_LAVA && self.factory.lava
     }
-    pub fn flatten(&self, tx: i32, ty: i32, detail: Option<&Tile>) -> Tile {
+    pub fn flatten(&self, tx: i32, ty: i32, detail: Option<&Arc<Tile>>) -> Arc<Tile> {
         let d = &self.source;
         let (min, max) = d.build_limits();
         let mut t = Tile::new(tx, ty, min, max);
@@ -243,9 +243,20 @@ impl Master {
             }
         }
         if let Some(original) = detail {
+            if !original.layers().any(|l| l == NOT_PRESENT) {
+                // All values come from detail, but FlatteningTile.getLayers()
+                // still reports the scaled tile's layers to the exporters.
+                let mut result = Arc::clone(original);
+                for key in t.layers() {
+                    if !original.layers().any(|l| l == key) {
+                        Arc::make_mut(&mut result).include_layer(key);
+                    }
+                }
+                return result;
+            }
             t.overlay_detail(original);
         }
-        t
+        Arc::new(t)
     }
 }
 
