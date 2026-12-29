@@ -81,3 +81,28 @@ impl PerlinNoise {
         mix(fade(x), column(0), column(1)) * 0.5
     }
 }
+
+/// PerlinNoise.getLevelForPromillage, with the original noiselevels.txt
+/// calibration from org.pepsoft.utils:Utils:2.2.0.
+pub fn level_for_promillage(promillage: f32) -> f32 {
+    use std::sync::OnceLock;
+    static LEVELS: OnceLock<Vec<f32>> = OnceLock::new();
+    let levels = LEVELS.get_or_init(|| {
+        include_str!("noiselevels.txt")
+            .split(',')
+            .map(|s| {
+                s.trim()
+                    .trim_end_matches('f')
+                    .parse()
+                    .expect("Perlin noise calibration")
+            })
+            .collect()
+    });
+    let pos = promillage.clamp(0., 1000.) * 10.;
+    let i = pos as usize;
+    if pos == i as f32 {
+        levels[i]
+    } else {
+        levels[i] + (levels[i + 1] - levels[i]) * (pos - i as f32)
+    }
+}

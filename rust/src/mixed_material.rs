@@ -1,0 +1,237 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! MixedMaterial.init/getMaterial and NoiseHeightMap variation.
+use crate::{
+    anvil::Result,
+    chunk_factory::MaterialId,
+    materials::NamedPalette,
+    object_stream::{Field, Handle, Stream},
+    perlin::{level_for_promillage, PerlinNoise},
+    random::Random,
+    terrain::Terrain,
+};
+
+pub struct NoiseHeightMap {
+    noise: PerlinNoise,
+    scale: f64,
+    octaves: u32,
+    range: f64,
+}
+impl Stream {
+    pub fn real(&self, h: Handle, name: &str, default: f64) -> f64 {
+        match self.field(h, name) {
+            Some(Field::Float(v)) => *v,
+            Some(Field::Number(v)) => *v as f64,
+            _ => default,
+        }
+    }
+    pub fn custom_terrains(&self, world: Handle) -> impl Iterator<Item = (Terrain, Handle)> + '_ {
+        self.elements(self.reference(world, "mixedMaterials"))
+            .enumerate()
+            .filter_map(|(i, h)| {
+                if h == Handle::default() {
+                    return None;
+                }
+                Terrain::from_enum_name(&format!("CUSTOM_{}", i + 1)).map(|t| (t, h))
+            })
+    }
+}
+impl NoiseHeightMap {
+    pub fn load(s: &Stream, h: Handle, seed: i64) -> Result<Self> {
+        let roughness = s.int(h, "roughness", 0);
+        let scale = s.real(h, "scale", 1.) as f32 / 5.;
+        if !(0..10).contains(&roughness) || !scale.is_finite() || scale <= 0. {
+            return Err("invalid noise settings".into());
+        }
+        Ok(Self {
+            noise: PerlinNoise::new(seed),
+            scale: scale as f64,
+            octaves: roughness as u32 + 1,
+            range: s.int(h, "range", 0) as f64,
+        })
+    }
+    pub fn variation(&self, x: i32, y: i32, z: f32) -> f64 {
+        let mut sum = 0.;
+        for i in 0..self.octaves {
+            let scale = |v: f64| (v / 65.537_f32 as f64 / self.scale * (1 << i) as f64) as f32;
+            sum += self
+                .noise
+                .at(scale(x as f64), scale(y as f64), scale(z as f64)) as f64;
+        }
+        (sum / self.octaves as f64 + 0.5) * 2. * self.range - self.range
+    }
+}
+
+struct Row {
+    material: MaterialId,
+    count: i32,
+    scale: f32,
+}
+struct Blob {
+    material: MaterialId,
+    noise: PerlinNoise,
+    chance: f32,
+    scale: f32,
+}
+struct Pattern {
+    ends: Vec<(i32, MaterialId)>,
+    height: i32,
+}
+impl Pattern {
+    fn at(&self, i: i32) -> MaterialId {
+        self.ends[self.ends.partition_point(|&(end, _)| end <= i)].1
+    }
+}
+enum Mode {
+    Simple(MaterialId),
+    Noise(Pattern, Random),
+    Blobs(Vec<Blob>, MaterialId),
+    Layered {
+        pattern: Pattern,
+        repeat: bool,
+        slopes: [f64; 2],
+        variation: Option<Box<NoiseHeightMap>>,
+    },
+}
+pub struct MixedMaterial(Mode);
+impl MixedMaterial {
+    pub fn load(s: &Stream, h: Handle, seed: i64, palette: &mut NamedPalette) -> Result<Self> {
+        let mut rows = Vec::new();
+        let mut total = 0i32;
+        for row in s.elements(s.reference(h, "rows")) {
+            let count = s.int(row, "occurrence", 0);
+            if count < 0 {
+                return Err("negative material occurrence".into());
+            }
+            total = total.checked_add(count).ok_or("material count overflow")?;
+            let state = s.material_state(s.reference(row, "material"))?;
+            rows.push(Row {
+                material: palette.intern(&state)?,
+                count,
+                scale: s.real(row, "scale", 1.) as f32,
+            });
+        }
+        let mode = s.string_field(h, "mode").unwrap_or(if rows.len() == 1 {
+            "SIMPLE"
+        } else if s.int(h, "noise", 0) != 0 {
+            "NOISE"
+        } else {
+            "BLOBS"
+        });
+        if mode == "SIMPLE" && rows.len() == 1 {
+            return Ok(Self(Mode::Simple(rows[0].material)));
+        }
+        if rows.len() < 2 || total == 0 {
+            return Err("invalid mixed material rows".into());
+        }
+        if mode == "BLOBS" {
+            rows.sort_by_key(|row| row.count);
+            let background = rows.pop().unwrap().material;
+            let mut blobs = Vec::new();
+            let mut cumulative = 0.;
+            for (i, row) in rows.into_iter().enumerate() {
+                let permillage = row.count as f32 * 1000. / total as f32;
+                cumulative += permillage * (1000. - cumulative) / 1000.;
+                let scale = row.scale * s.real(h, "scale", 1.) as f32;
+                if !scale.is_finite() || scale <= 0. {
+                    return Err("invalid blob scale".into());
+                }
+                blobs.push(Blob {
+                    material: row.material,
+                    noise: PerlinNoise::new(seed.wrapping_add(i as i64 + 1)),
+                    chance: level_for_promillage(cumulative),
+                    scale,
+                });
+            }
+            return Ok(Self(Mode::Blobs(blobs, background)));
+        }
+        if mode == "LAYERED" {
+            rows.reverse();
+        }
+        let mut end = 0;
+        let ends = rows
+            .into_iter()
+            .map(|row| {
+                end += row.count;
+                (end, row.material)
+            })
+            .collect();
+        let pattern = Pattern {
+            ends,
+            height: total,
+        };
+        match mode {
+            "NOISE" => {
+                // Java creates an independent Random for each mixed material.
+                let entropy = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)?
+                    .as_nanos() as i64;
+                Ok(Self(Mode::Noise(pattern, Random::new(entropy))))
+            }
+            "LAYERED" => {
+                let repeat = s.int(h, "repeat", 0) != 0;
+                let slopes = [s.real(h, "layerXSlope", 0.), s.real(h, "layerYSlope", 0.)];
+                if !repeat && slopes != [0., 0.] {
+                    return Err("non-repeating layers cannot have a slope".into());
+                }
+                let v = s.reference(h, "variation");
+                let variation = if v != Handle::default() {
+                    Some(Box::new(NoiseHeightMap::load(
+                        s,
+                        v,
+                        seed.wrapping_add(55904327),
+                    )?))
+                } else {
+                    None
+                };
+                Ok(Self(Mode::Layered {
+                    pattern,
+                    repeat,
+                    slopes,
+                    variation,
+                }))
+            }
+            _ => Err(format!("unknown mixed material mode {mode}").into()),
+        }
+    }
+    pub fn pattern_height(&self) -> Option<i32> {
+        match &self.0 {
+            Mode::Layered { pattern, .. } => Some(pattern.height),
+            _ => None,
+        }
+    }
+    pub fn sample(&mut self, x: i32, y: i32, mut z: f32) -> MaterialId {
+        match &mut self.0 {
+            Mode::Simple(id) => *id,
+            Mode::Noise(pattern, rng) => pattern.at(rng.bounded(pattern.height)),
+            Mode::Blobs(blobs, base) => {
+                for blob in blobs {
+                    let scale = |v: f32| v / 4.099 / blob.scale;
+                    if blob.noise.at(scale(x as f32), scale(y as f32), scale(z)) >= blob.chance {
+                        return blob.material;
+                    }
+                }
+                *base
+            }
+            Mode::Layered {
+                pattern,
+                repeat,
+                slopes,
+                variation,
+            } => {
+                if let Some(v) = variation {
+                    z = (z as f64 + v.variation(x, y, z)) as f32;
+                }
+                if *repeat {
+                    z = (z as f64 + slopes[0] * x as f64) as f32;
+                    z = (z as f64 + slopes[1] * y as f64) as f32;
+                }
+                let i = (z as f64 + 0.5).floor() as i32;
+                pattern.at(if *repeat {
+                    i.rem_euclid(pattern.height)
+                } else {
+                    i.clamp(0, pattern.height - 1)
+                })
+            }
+        }
+    }
+}

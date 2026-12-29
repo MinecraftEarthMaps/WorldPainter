@@ -267,7 +267,11 @@ impl World2 {
             map = s.reference(source, "dimensions");
         }
         for (_, h) in s.entries(map)? {
-            let (anchor, d) = read_dimension(&s, h, &mut layers)?;
+            let (anchor, mut d) = read_dimension(&s, h, &mut layers)?;
+            for (terrain, material) in s.custom_terrains(source) {
+                d.dimension
+                    .set_terrain_biome(terrain, u8::try_from(s.int(material, "biome", -1)).ok());
+            }
             if dimensions.insert(anchor, d).is_some() {
                 return Err("duplicate dimension anchor".into());
             }

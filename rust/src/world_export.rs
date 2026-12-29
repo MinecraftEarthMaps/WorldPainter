@@ -180,6 +180,7 @@ impl World2 {
             factory.subsurface_relative =
                 s.string_field(h, "subsurfaceLayerAnchor") == Some("TERRAIN");
             let mut palette = NamedPalette::new(d.seed());
+            palette.load_custom(self)?;
             factory.roof = match s.string_field(h, "roofType") {
                 Some("BEDROCK") => Some(palette.intern("bedrock")?),
                 Some("BARIER") => Some(palette.intern("barrier")?),

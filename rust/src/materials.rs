@@ -17,7 +17,7 @@ pub struct NamedPalette {
     noise: HashMap<i64, PerlinNoise>,
     stone_rng: Random,
     mesa: [&'static str; 64],
-    custom: HashMap<Terrain, Vec<MaterialId>>,
+    custom: HashMap<Terrain, crate::mixed_material::MixedMaterial>,
 }
 
 const MESA: [&str; 8] = [
@@ -104,11 +104,12 @@ impl NamedPalette {
     pub fn name(&self, id: MaterialId) -> &str {
         self.state(id).split('[').next().unwrap()
     }
-    pub fn register_pattern(&mut self, terrain: Terrain, pattern: Vec<MaterialId>) -> Result<()> {
-        if pattern.is_empty() || pattern.iter().any(|&id| id as usize >= self.states.len()) {
-            return Err("Invalid custom terrain pattern".into());
+    pub fn load_custom(&mut self, world: &crate::world_io::World2) -> Result<()> {
+        for (terrain, h) in world.stream.custom_terrains(world.source) {
+            let material =
+                crate::mixed_material::MixedMaterial::load(&world.stream, h, self.seed, self)?;
+            self.custom.insert(terrain, material);
         }
-        self.custom.insert(terrain, pattern);
         Ok(())
     }
     fn field(&mut self, offset: i64) -> &PerlinNoise {
@@ -213,12 +214,16 @@ impl TerrainPalette for NamedPalette {
         self.basic
     }
     fn pattern_height(&self, t: Terrain) -> Option<i32> {
-        self.custom.get(&t).map(|p| p.len() as i32)
+        self.custom.get(&t).and_then(|p| p.pattern_height())
     }
     fn material(&mut self, p: Sample) -> Result<MaterialId> {
         let (x, y, z) = (p.x, p.y, (p.z + 0.5).floor() as i32);
-        if let Some(pattern) = self.custom.get(&p.terrain) {
-            return Ok(pattern[z.rem_euclid(pattern.len() as i32) as usize]);
+        if let Some(mix) = self.custom.get_mut(&p.terrain) {
+            return Ok(if p.z - p.surface as f32 >= 0.5 {
+                self.basic.air
+            } else {
+                mix.sample(x, y, p.z)
+            });
         }
         if z > p.surface {
             return Ok(self.basic.air);
@@ -467,7 +472,7 @@ pub fn legacy_state(block: i64, data: i64) -> String {
     static TABLE: OnceLock<HashMap<(i64, i64), String>> = OnceLock::new();
     let table=TABLE.get_or_init(||{
         let rows:Vec<serde_json::Value>=serde_json::from_str(include_str!("../../WorldPainter/WPCore/src/main/resources/org/pepsoft/minecraft/legacy-mc-blocks.json")).expect("WPCore legacy block table");
-        rows.into_iter().map(|r|{
+        rows.into_iter().filter(|r|r.is_object()).map(|r|{
             let key=(r["blockId"].as_i64().unwrap(),r["dataValue"].as_i64().unwrap());
             let properties=r["properties"].as_object().into_iter().flatten().map(|(k,v)|format!("{k}={}",v.as_str().unwrap())).collect();
             (key,named_state(r["name"].as_str().unwrap(),properties))
