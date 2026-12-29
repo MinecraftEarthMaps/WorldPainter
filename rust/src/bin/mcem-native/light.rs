@@ -5,39 +5,12 @@ use fastnbt::ByteArray;
 type Sky = [u8; H];
 pub(super) type LightColumn = Option<Box<Sky>>;
 
-fn attenuation(name: &str) -> u8 {
-    if plants::flower(name) {
-        return 0;
-    }
-    match name {
-        "minecraft:air"
-        | "minecraft:grass"
-        | "minecraft:fern"
-        | "minecraft:tall_grass"
-        | "minecraft:large_fern"
-        | "minecraft:sugar_cane"
-        | "minecraft:brown_mushroom"
-        | "minecraft:vine" => 0,
-        "minecraft:water" => 1,
-        n if n.ends_with("_leaves") => 1,
-        _ => 15,
-    }
-}
-
 impl Map {
     pub fn block_light(&self) -> Vec<LightColumn> {
         let materials: Vec<_> = self
-            .palette
-            .iter()
-            .map(|v| {
-                let name = trees::name(v);
-                let emission = match name {
-                    "minecraft:lava" => 15,
-                    "minecraft:brown_mushroom" => 1,
-                    _ => 0,
-                };
-                (emission, attenuation(name).max(1))
-            })
+            .properties()
+            .into_iter()
+            .map(|p| (p.block_light, p.opacity.max(1)))
             .collect();
         let mut light: Vec<LightColumn> = vec![None; self.columns.len()];
         let mut queue = std::collections::VecDeque::new();
@@ -73,6 +46,7 @@ impl Map {
         let grid = self.grid;
         let low = (y0 - 5).max(0) as usize;
         let high = (y1 + 1).clamp(0, H as i32 - 1) as usize;
+        let props = self.properties();
         let mut columns = Vec::new();
         for x in ((x0 - 1) & !15).max(0)..((x1 | 15) + 1).min(grid.w as i32) {
             for z in ((z0 - 1) & !15).max(0)..((z1 | 15) + 1).min(grid.d as i32) {
@@ -81,7 +55,7 @@ impl Map {
                 columns.push(i);
                 let mut beam = sky[i].get(high + 1).copied().unwrap_or(15);
                 for h in (low..=high).rev() {
-                    let loss = attenuation(trees::name(&self.palette[col[h] as usize]));
+                    let loss = props[col[h] as usize].opacity;
                     beam = beam.saturating_sub(if beam == 15 { loss } else { loss.max(1) });
                     sky[i][h] = beam;
                 }
@@ -93,8 +67,7 @@ impl Map {
             for &i in &columns {
                 for h in (bottom..top).rev() {
                     let id = self.columns[i][h];
-                    if sky[i][h] == 15 || attenuation(trees::name(&self.palette[id as usize])) == 15
-                    {
+                    if sky[i][h] == 15 || props[id as usize].opacity == 15 {
                         continue;
                     }
                     let mut value = 0;
@@ -122,11 +95,7 @@ impl Map {
         }
     }
     pub fn skylight(&self) -> Vec<Sky> {
-        let opacity: Vec<_> = self
-            .palette
-            .iter()
-            .map(|v| attenuation(trees::name(v)))
-            .collect();
+        let opacity: Vec<_> = self.properties().into_iter().map(|p| p.opacity).collect();
         let mut sky = vec![[0; H]; self.columns.len()];
         // Seed direct sky and put partially shaded cells in descending light buckets.
         // Full sunlight only needs to spread at the sides of shade or water.
@@ -182,7 +151,7 @@ impl Map {
         for (i, col) in self.columns.iter().enumerate() {
             let h = self.heights[i];
             if trees::name(&self.palette[col[h] as usize]) == "minecraft:dirt_path" {
-                let above = sky[i][h + 1];
+                let above = sky[i].get(h + 1).copied().unwrap_or(15);
                 sky[i][h] = if above == 15 {
                     15
                 } else {

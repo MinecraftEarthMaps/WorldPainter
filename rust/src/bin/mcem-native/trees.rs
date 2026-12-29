@@ -60,6 +60,12 @@ pub(super) fn soft(v: &Value) -> bool {
                 | "minecraft:brown_mushroom"
                 | "minecraft:air"
                 | "minecraft:grass"
+                | "minecraft:short_grass"
+                | "minecraft:dead_bush"
+                | "minecraft:kelp"
+                | "minecraft:kelp_plant"
+                | "minecraft:seagrass"
+                | "minecraft:tall_seagrass"
                 | "minecraft:fern"
                 | "minecraft:tall_grass"
                 | "minecraft:large_fern"
@@ -188,7 +194,13 @@ impl Map {
     }
     // WP post-processes before the region fixups, then again inside each changed box.
     fn clean_ground(&mut self, [[x0, y0, z0], [x1, y1, z1]]: [[i32; 3]; 2]) {
-        let opaque: Vec<_> = self.palette.iter().map(|v| !soft(v)).collect();
+        let props = self.properties();
+        let covers_soil: Vec<_> = self
+            .palette
+            .iter()
+            .zip(&props)
+            .map(|(v, p)| p.contains_water || p.opacity == 15 || name(v) == "minecraft:ice")
+            .collect();
         let mushroom = self
             .palette
             .iter()
@@ -203,6 +215,7 @@ impl Map {
                 let plant = matches!(
                     n,
                     "minecraft:grass"
+                        | "minecraft:short_grass"
                         | "minecraft:fern"
                         | "minecraft:tall_grass"
                         | "minecraft:large_fern"
@@ -227,7 +240,7 @@ impl Map {
             for x in x0.max(0)..x1.min(self.grid.w as i32) {
                 let col = &mut self.columns[z as usize * self.grid.w + x as usize];
                 for h in (y0 - 1).max(1) as usize..(y1 + 1).clamp(0, H as i32) as usize {
-                    if col[h - 1] == GRASS && (col[h] == WATER || opaque[col[h] as usize]) {
+                    if matches!(col[h - 1], GRASS | DIRT_PATH) && covers_soil[col[h] as usize] {
                         col[h - 1] = DIRT
                     }
                     if Some(col[h]) == mushroom && !matches!(col[h - 1], GRASS | DIRT | STONE | 13)
@@ -354,7 +367,9 @@ impl Map {
                             {
                                 continue;
                             }
-                            if (owns(x, z) && soft(&self.palette[self.columns[idx][y] as usize]))
+                            if y + 1 >= H
+                                || (owns(x, z)
+                                    && soft(&self.palette[self.columns[idx][y] as usize]))
                                 || self.columns[idx][y] == WATER
                                 || self.columns[idx][y + 1] == WATER
                             {
@@ -381,6 +396,18 @@ impl Map {
                                 Some((grid.location(px, pz)?, h as usize))
                             };
                             let [(x1, z1), (x2, z2)] = tree.bounds.map(rotate);
+                            // The upper bound is exclusive. Only occupied,
+                            // substantial blocks participate in the floor check.
+                            let top = y as i64 + i64::from(tree.vertical[1]);
+                            if !(1..=H as i64).contains(&top)
+                                || (y as i64 + i64::from(tree.vertical[0]) < 1
+                                    && tree.blocks.iter().any(|b| {
+                                        y as i64 + i64::from(b.pos[1]) < 1
+                                            && !soft(&self.palette[b.ids[0] as usize])
+                                    }))
+                            {
+                                continue;
+                            }
                             let stamp = Stamp {
                                 bounds: [
                                     [x1.min(x2), y as i32 + tree.vertical[0], z1.min(z2)],

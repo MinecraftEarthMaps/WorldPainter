@@ -360,6 +360,21 @@ impl NamedPalette {
     pub fn name(&self, id: MaterialId) -> &str {
         self.state(id).split('[').next().unwrap()
     }
+    /// GetTerrainOp reads a standalone, gzip-compressed MixedMaterial.
+    /// Java scripts install it into a custom slot before painting the tiles.
+    pub fn install_terrain(&mut self, slot: u8, input: impl std::io::Read) -> Result<Terrain> {
+        let terrain = Terrain::from_enum_name(&format!("CUSTOM_{slot}"))
+            .ok_or("invalid custom terrain slot")?;
+        let stream = crate::object_stream::Stream::read(flate2::read::GzDecoder::new(input))?;
+        let &root = stream.roots.first().ok_or("empty terrain file")?;
+        if stream.class_name(root) != Some("org.pepsoft.worldpainter.MixedMaterial") {
+            return Err("terrain file does not contain a MixedMaterial".into());
+        }
+        let material = crate::mixed_material::MixedMaterial::load(&stream, root, self.seed, self)?;
+        self.custom.insert(terrain, material);
+        Ok(terrain)
+    }
+
     pub fn load_custom(&mut self, world: &crate::world_io::World2) -> Result<()> {
         for (terrain, h) in world.stream.custom_terrains(world.source) {
             let material = if world.stream.class_name(h) == Some("org.pepsoft.minecraft.Material") {

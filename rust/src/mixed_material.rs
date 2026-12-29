@@ -201,6 +201,29 @@ impl MixedMaterial {
     pub fn simple(id: MaterialId) -> Self {
         Self(Mode::Simple(id))
     }
+    /// Create a non-repeating pattern from editor rows (top to bottom).
+    pub fn layered(rows: &[(MaterialId, i32)]) -> Result<Self> {
+        let mut height = 0i32;
+        let mut ends = Vec::with_capacity(rows.len());
+        for &(id, count) in rows.iter().rev() {
+            if count <= 0 {
+                return Err("invalid layer thickness".into());
+            }
+            height = height
+                .checked_add(count)
+                .ok_or("layer thickness overflow")?;
+            ends.push((height, id));
+        }
+        if height == 0 {
+            return Err("empty material pattern".into());
+        }
+        Ok(Self(Mode::Layered {
+            pattern: Pattern { height, ends },
+            repeat: false,
+            slopes: [0.; 2],
+            variation: None,
+        }))
+    }
     pub fn single(&self) -> Option<MaterialId> {
         match self.0 {
             Mode::Simple(id) => Some(id),

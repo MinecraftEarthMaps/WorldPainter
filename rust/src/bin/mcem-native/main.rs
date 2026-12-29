@@ -18,8 +18,13 @@ use std::{
 };
 use tiff::decoder::{Decoder, DecodingResult};
 use wp_slope::anvil::{self, Result};
-use wp_slope::dimension::{prevalent, TopLayer};
+#[cfg(test)]
+use wp_slope::dimension::prevalent;
+use wp_slope::dimension::{Dimension, Realm, TopLayer};
 use wp_slope::mc118::packed;
+use wp_slope::{
+    chunk_factory::WorldPainterChunkFactory, materials::NamedPalette, terrain::Terrain, tile::BIOME,
+};
 #[derive(Clone, Copy)]
 struct Grid {
     w: usize,
@@ -56,16 +61,13 @@ impl Grid {
         let floor = top.subsurface(x, z, heights[i] as i32 - 64, |a, b| {
             self.location(a - self.x, b - self.z)
                 .map(|p| heights[p] as i32 - 64)
+                .or_else(|| {
+                    ((self.x >> 7..=(self.x + self.w as i32 - 1) >> 7).contains(&(a >> 7))
+                        && (self.z >> 7..=(self.z + self.d as i32 - 1) >> 7).contains(&(b >> 7)))
+                    .then_some(-64)
+                })
         });
         (floor + 64).max(0) as usize
-    }
-    fn slope(self, heights: &[usize], i: usize) -> f32 {
-        let x = (i % self.w) as i32;
-        let z = (i / self.w) as i32;
-        wp_slope::dimension::slope(|dx, dz| {
-            self.location(x + dx, z + dz)
-                .map_or(f32::MIN, |p| heights[p] as f32 - 64.)
-        })
     }
     fn len(self) -> usize {
         self.w * self.d
@@ -89,10 +91,6 @@ const SAND: u16 = 6;
 const GRAVEL: u16 = 7;
 const CLAY: u16 = 8;
 const SANDSTONE: u16 = 9;
-const COBBLE: u16 = 12;
-const TUFF: u16 = 14;
-const CYAN_TERRACOTTA: u16 = 15;
-const DEEPSLATE: u16 = 16;
 const DIRT_PATH: u16 = 17;
 const LAVA: u16 = 18;
 type Column = [u16; H];
@@ -147,7 +145,7 @@ struct Map {
     columns: Vec<Column>,
     heights: Vec<usize>,
     habitat: Vec<u16>,
-    layered: Vec<bool>,
+    layered: Vec<bool>, // Road ground cover over the generated surface
     biomes: Vec<u16>,
     palette: Vec<Value>,
 }
@@ -182,67 +180,14 @@ fn snowy(b: u16) -> u16 {
     }
 }
 fn biome(id: u16) -> Result<Value> {
-    let name = match id {
-        0 => "ocean",
-        1 => "plains",
-        2 => "desert",
-        3 => "windswept_hills",
-        4 => "forest",
-        5 => "taiga",
-        6 => "swamp",
-        7 => "river",
-        10 => "frozen_ocean",
-        11 => "frozen_river",
-        12 => "snowy_plains",
-        14 => "mushroom_fields",
-        16 => "beach",
-        21 => "jungle",
-        23 => "sparse_jungle",
-        24 => "deep_ocean",
-        25 => "stony_shore",
-        26 => "snowy_beach",
-        27 => "birch_forest",
-        29 => "dark_forest",
-        30 => "snowy_taiga",
-        32 => "old_growth_pine_taiga",
-        34 => "windswept_forest",
-        35 => "savanna",
-        36 => "savanna_plateau",
-        37 => "badlands",
-        38 => "wooded_badlands",
-        44 => "warm_ocean",
-        45 => "lukewarm_ocean",
-        46 => "cold_ocean",
-        48 => "deep_lukewarm_ocean",
-        49 => "deep_cold_ocean",
-        50 => "deep_frozen_ocean",
-        129 => "sunflower_plains",
-        131 => "windswept_gravelly_hills",
-        132 => "flower_forest",
-        155 => "old_growth_birch_forest",
-        160 => "old_growth_spruce_taiga",
-        163 => "windswept_savanna",
-        165 => "eroded_badlands",
-        168 => "bamboo_jungle",
-        174 => "dripstone_caves",
-        175 => "lush_caves",
-        245 => "pale_garden",
-        246 => "cherry_grove",
-        247 => "mangrove_swamp",
-        248 => "deep_dark",
-        249 => "frozen_peaks",
-        250 => "grove",
-        251 => "jagged_peaks",
-        252 => "meadow",
-        253 => "snowy_slopes",
-        254 => "stony_peaks",
-        _ => return Err(format!("unsupported biome {id}").into()),
-    };
-    Ok(Value::String(format!("minecraft:{name}")))
+    let name = wp_slope::mc118::modern_id(id.try_into()?)
+        .ok_or_else(|| format!("unregistered biome {id}"))?;
+    Ok(Value::String(name.into()))
 }
 impl Map {
     fn load(
         dir: &Path,
+        objects: &Path,
         x: i32,
         z: i32,
         sea: usize,
@@ -287,7 +232,6 @@ impl Map {
             ("wetland_osm_mask", 6),
             ("wood_nonpolygons_osm_mask", 132),
             ("wood_polygons_osm_mask", 132),
-            ("biomes/wooded_badlands", 38),
         ] {
             for (b, m) in habitat.iter_mut().zip(read(mask)?) {
                 if m == 1 {
@@ -311,11 +255,14 @@ impl Map {
         let ice = read("seaice_extent")?;
         let deep = read("deep_ocean_mask")?;
         let river = read("landmask_waterpland_water1")?;
-        let beaches = noise::Beaches::new();
+        let arid = read("aridity_mask")?;
+        let red = read("reddesert_mask")?;
+        let wooded = read("biomes/wooded_badlands")?;
+        let excluded = read("cactus_excluded")?;
+        let snow_terrain = read("biomes/snow_terrain")?;
         let basin = read("waterbasins_osm_mask")?;
         let scrub = read("scrub_soil")?;
-        let strata = noise::Noise::new(55904327);
-        let rock_noise = noise::Noise::new(188434540);
+
         let bare_rock = read("biomes/bare_biome")?;
         let rock = read("barerock_osm_mask")?;
         let beach = read("beaches_osm_mask")?;
@@ -326,28 +273,107 @@ impl Map {
         let buildings = optional("buildings_mask_osm_mask")?;
         let finish = read("surface_finish")?;
 
-        let depth_noise = TopLayer::new(noise::SEED);
-        let mut columns = vec![[AIR; H]; grid.len()];
-        let mut layered = vec![false; grid.len()];
-        let mut biomes = Vec::with_capacity(grid.len());
-        for (i, c) in columns.iter_mut().enumerate() {
-            let h = heights[i];
-            if !(5..H - 2).contains(&h) {
+        let mut dimension = Dimension::new(Realm::Normal, noise::SEED, -64, 320);
+        dimension.subsurface = Terrain::DIRT;
+        // HeightMapImporter sets the complete DEM before DefaultFilter
+        // samples slopes. With water level at the lower build limit, new
+        // partial tiles retain their initial -64 height outside the image.
+        for (i, &height) in heights.iter().enumerate() {
+            if height >= H {
                 return Err("terrain outside build range".into());
             }
+            let x = grid.x + (i % grid.w) as i32;
+            let z = grid.z + (i / grid.w) as i32;
+            let tile = dimension.ensure_tile(x >> 7, z >> 7);
+            tile.set_height((x & 127) as usize, (z & 127) as usize, height as f32 - 64.);
+        }
+        let mut materials = NamedPalette::new(noise::SEED);
+        let mut install = |slot, name: &str| {
+            materials.install_terrain(slot, File::open(objects.join(format!("{name}.terrain")))?)
+        };
+        let mixed = install(1, "mixed_desert_dirt_grass")?;
+        let dirt = install(2, "dirt")?;
+        let red_mixed = install(3, "mixed_reddesert_dirt_grass")?;
+        if city_details {
+            install(4, "quartz_bricks")?;
+            install(5, "gray_concrete")?;
+        }
+        let mut road_cover = vec![false; grid.len()];
+
+        for i in 0..grid.len() {
+            let h = heights[i];
+            let x = grid.x + (i % grid.w) as i32;
+            let z = grid.z + (i / grid.w) as i32;
             let b = &mut habitat[i];
-            let slope = grid.slope(&heights, i);
-            let desert_cliff = *b == 2 && slope >= 15_f32.to_radians().tan();
+            let slope = dimension.slope(x, z);
+            // P2, P5 and P6 paint terrain in sequence. The aridity
+            // filters read the current custom slot after each operation.
+            let mut top = if red[i] == 1 {
+                red_mixed
+            } else if bare[i] == 1 {
+                dirt
+            } else if bare_rock[i] == 1 {
+                mixed
+            } else if snow_terrain[i] == 1 {
+                Terrain::DEEP_SNOW
+            } else {
+                Terrain::GRASS
+            };
+            let above = |deg: f64| slope >= (deg / (180. / std::f64::consts::PI)).tan() as f32;
+            if rock[i] == 1 {
+                top = Terrain::ROCK;
+            }
+            if bare_rock[i] == 1 {
+                for (deg, terrain) in [
+                    (45., Terrain::ROCK),
+                    (55., Terrain::TUFF),
+                    (65., Terrain::CYAN_STAINED_CLAY),
+                    (75., Terrain::DEEPSLATE),
+                    (89., Terrain::GRASS_PATH),
+                ] {
+                    if above(deg) {
+                        top = terrain;
+                    }
+                }
+            }
+            if bare[i] == 1 && top == Terrain::DEEPSLATE && above(89.) {
+                top = dirt;
+            }
+            if arid[i] == 1 && top != red_mixed {
+                top = Terrain::DESERT;
+                *b = 2;
+            }
+            if wooded[i] == 1 && top != red_mixed {
+                top = mixed;
+            }
+            if arid[i] == 1 && top == red_mixed {
+                *b = 37;
+            }
+            if wooded[i] == 1 {
+                if top == red_mixed {
+                    top = dirt;
+                }
+                *b = 38;
+            }
+            if arid[i] == 1 && top == red_mixed {
+                top = Terrain::RED_DESERT;
+            }
+            if red[i] == 1 && above(60.) {
+                top = Terrain::MESA;
+                *b = 165;
+            }
+            if *b == 2 && above(15.) {
+                top = Terrain::SANDSTONE;
+            }
+            if beach[i] == 1 {
+                top = Terrain::SAND;
+            }
+            if matches!(river[i], 1 | 2) && h <= sea {
+                top = Terrain::BEACHES;
+            }
             for (mask, id) in [
-                (
-                    beach[i],
-                    if beach[i] != 0 && slope >= 18_f32.to_radians().tan() {
-                        25
-                    } else {
-                        16
-                    },
-                ),
-                (river[i], if h <= sea { 0 } else { 7 }),
+                (beach[i], if above(18.) { 25 } else { 16 }),
+                (river[i], if h <= sea && river[i] == 1 { 0 } else { 7 }),
                 (ocean[i], 0),
                 (expanded[i], expanded[i]),
             ] {
@@ -358,7 +384,7 @@ impl Map {
             if *b >= 255 {
                 return Err("invalid biome".into());
             }
-            biomes.push(if !climate {
+            let biome = if !climate {
                 *b
             } else if *b == 0 {
                 match (coral[i], ice[i], temperature[i], deep[i] == 1) {
@@ -376,107 +402,173 @@ impl Map {
                 snowy(*b)
             } else {
                 *b
-            });
-            c[0] = 1;
-            c[1..=h].fill(DIRT);
-            let mut top = match finish[i] {
-                0 if beach[i] != 0 => SAND,
-                0 if desert_cliff => SANDSTONE,
-                0 if bare_rock[i] != 0 && slope >= 89_f32.to_radians().tan() => DIRT_PATH,
-                0 if bare_rock[i] != 0 && slope >= 75_f32.to_radians().tan() => DEEPSLATE,
-                0 if bare_rock[i] != 0 && slope >= 65_f32.to_radians().tan() => CYAN_TERRACOTTA,
-                0 if bare_rock[i] != 0 && slope >= 55_f32.to_radians().tan() => TUFF,
-                0 if rock[i] != 0 || (bare_rock[i] != 0 && slope >= 1.) => COBBLE,
-                0 if bare[i] != 0 || (wet[i] != 0 && h < sea) => DIRT,
-                0 => GRASS,
-                1..=3 | 10 => STONE,
-                7 => SAND,
-                8 => GRAVEL,
-                9 => CLAY,
+            };
+            // WorldPainterSupport.finish, then the scrub and city stages.
+            top = match finish[i] {
+                0 => top,
+                1..=3 | 10 => Terrain::STONE,
+                4 => Terrain::SANDSTONE,
+                5 => Terrain::DESERT,
+                6 => Terrain::MESA,
+                7 => Terrain::SAND,
+                8 => Terrain::GRAVEL,
+                9 => Terrain::CLAY,
                 _ => return Err("unsupported finish".into()),
             };
-            if scrub[i] == 1 {
-                top = GRASS
+            match scrub[i] {
+                1 => top = Terrain::GRASS,
+                2 => top = Terrain::PERMADIRT,
+                _ => {}
             }
-            if scrub[i] == 2 {
-                top = 13
+            if city_details {
+                top = match buildings[i] {
+                    _ if basin[i] == 1 => Terrain::CUSTOM_4,
+                    2 => Terrain::CUSTOM_5,
+                    1 => Terrain::CUSTOM_4,
+                    _ => top,
+                };
             }
-            let city = city_details && (buildings[i] != 0 || basin[i] != 0);
-            if city {
-                top = 11
+            if excluded[i] == 1 {
+                top = match top {
+                    Terrain::DESERT => Terrain::SAND,
+                    Terrain::RED_DESERT => Terrain::RED_SAND,
+                    _ => top,
+                };
             }
-            {
-                let x = grid.x + (i % grid.w) as i32;
-                let z = grid.z + (i / grid.w) as i32;
-                let bottom = grid.subsurface(&heights, i, x, z, &depth_noise);
-                if top == DIRT_PATH {
-                    c[h] = top;
-                } else if top == COBBLE {
-                    for (k, id) in c.iter_mut().enumerate().take(h + 1).skip(bottom + 1) {
-                        *id = if rock_noise.tiny(x, z, k as i32 - 64) > 0. {
-                            STONE
-                        } else {
-                            COBBLE
-                        };
-                    }
-                } else if bare_rock[i] != 0
-                    && bare[i] == 0
-                    && !city
-                    && finish[i] == 0
-                    && scrub[i] == 0
-                    && beach[i] == 0
-                    && !desert_cliff
-                    && matches!(top, DIRT | GRASS)
-                {
-                    layered[i] = true;
-                    for (k, id) in c.iter_mut().enumerate().take(h + 1).skip(bottom + 1) {
-                        *id = strata.bare(x, z, k as i32 - 64)
-                    }
-                } else if !city && river[i] != 0 && h <= sea && finish[i] == 0 && scrub[i] == 0 {
-                    for (k, id) in c.iter_mut().enumerate().take(h + 1).skip(bottom + 1) {
-                        *id = beaches.material(x, z, k as i32 - 64)
-                    }
-                } else {
-                    c[bottom + 1..=h].fill(top)
-                }
-            }
-            if city_details && roads[i] != 0 && buildings[i] == 0 {
-                c[h] = 10
-            }
-            if wet[i] != 0 && h < sea {
-                c[h + 1..=sea].fill(WATER)
-            }
+            let (tile, u, v) = dimension.at_mut(x, z).unwrap();
+            tile.set_water_level(u, v, if wet[i] != 0 { sea as i32 - 64 } else { -64 });
+            tile.set_terrain(u, v, top.0);
+            tile.set_value(BIOME, u, v, biome as u8);
+            road_cover[i] = city_details && roads[i] != 0 && buildings[i] == 0;
         }
-        let palette = base_palette();
-        Ok(Self {
+        let mut map = Self {
             deferred: Default::default(),
             grid,
-            columns,
+            columns: vec![[AIR; H]; grid.len()],
             heights,
             habitat,
-            layered,
-            biomes,
-            palette,
-        })
+            layered: road_cover,
+            biomes: Vec::with_capacity(grid.len() / 16),
+            palette: base_palette(),
+        };
+        map.compose(&dimension, &mut materials)?;
+        Ok(map)
     }
-    fn water_profiles(&mut self, dir: &Path) -> Result<()> {
-        let profiles = raster(self.grid, &dir.join("water_profiles.tif"))?;
-        for (i, c) in self.columns.iter_mut().enumerate() {
-            let h = self.heights[i];
-            let code = profiles[i] as usize;
-            if code != 0 {
-                let depth = code % 64;
-                if depth == 0 || code >= 192 || h < depth + 3 {
-                    return Err("invalid water profile".into());
+
+    // The MCEM object and lighting passes still index a flat NBT palette.
+    // Translate each engine state once, preserving the factory's block order.
+    fn compose(&mut self, dimension: &Dimension, materials: &mut NamedPalette) -> Result<()> {
+        let mut factory = WorldPainterChunkFactory::new(dimension);
+        let mut ids = Vec::new();
+        let grid = self.grid;
+        for z in (0..grid.d).step_by(16) {
+            for x in (0..grid.w).step_by(16) {
+                let chunk = factory
+                    .create_chunk(
+                        (grid.x + x as i32) >> 4,
+                        (grid.z + z as i32) >> 4,
+                        materials,
+                    )?
+                    .ok_or("missing MCEM chunk")?;
+                // No underground biome overrides in the MCEM surface dimension.
+                self.biomes.extend(chunk.biomes[0].map(u16::from));
+                for (j, column) in chunk.columns.iter().enumerate() {
+                    let i = (z + j / 16) * grid.w + x + j % 16;
+                    for (y, &id) in column.iter().enumerate() {
+                        while ids.len() <= id as usize {
+                            ids.push(self.register(state(materials.state(ids.len() as u16)))?);
+                        }
+                        self.columns[i][y] = ids[id as usize];
+                    }
+                    if self.layered[i] {
+                        self.columns[i][self.heights[i]] = 10;
+                    }
                 }
-                let bed = h - depth;
-                c[bed + 1..=h].fill(WATER);
-                c[bed - 2..=bed].copy_from_slice(
-                    &[[CLAY; 3], [SANDSTONE, SAND, SAND], [STONE, GRAVEL, GRAVEL]][code / 64],
-                );
             }
         }
         Ok(())
+    }
+
+    fn water_profiles(&mut self, dir: &Path) -> Result<()> {
+        use wp_slope::mixed_material::MixedMaterial;
+        let settings: serde_json::Value =
+            serde_json::from_reader(File::open(dir.join("surface_finish.json"))?)?;
+        let sediment = settings["sediment"]
+            .as_u64()
+            .filter(|&n| n <= 3)
+            .ok_or("invalid MCEM sediment depth")? as i32;
+        let profiles = raster(self.grid, &dir.join("water_profiles.tif"))?;
+        let mut layers: [Option<MixedMaterial>; 192] = std::array::from_fn(|_| None);
+        let props = self.properties();
+        for (i, code) in profiles.into_iter().enumerate() {
+            if code == 0 {
+                continue;
+            }
+            let water = i32::from(code % 64);
+            let style = code / 64;
+            if water == 0 || style > 2 {
+                return Err("invalid water profile".into());
+            }
+            // WorldPainterSupport.profile constructs one sheer, terrain-anchored
+            // negative ground cover per distinct depth and bed style.
+            let slot = &mut layers[usize::from(code)];
+            if slot.is_none() {
+                let mut rows = vec![(WATER, water)];
+                if sediment > 0 {
+                    if style == 0 || sediment == 1 {
+                        rows.push((CLAY, sediment));
+                    } else {
+                        let (cap, base) = if style == 1 {
+                            (SAND, SANDSTONE)
+                        } else {
+                            (GRAVEL, STONE)
+                        };
+                        rows.extend([(cap, sediment - 1), (base, 1)]);
+                    }
+                }
+                *slot = Some(MixedMaterial::layered(&rows)?);
+            }
+            let material = slot.as_mut().unwrap();
+            let h = self.heights[i];
+            let col = &mut self.columns[i];
+            let base = props[col[h] as usize];
+            if base.empty || base.insubstantial {
+                continue;
+            }
+            let x = self.grid.x + (i % self.grid.w) as i32;
+            let z = self.grid.z + (i / self.grid.w) as i32;
+            let thickness = (water + sediment) as usize;
+            for dy in 0..thickness.min(h) {
+                if !props[col[h - dy] as usize].empty {
+                    col[h - dy] = material.sample(x, z, (thickness - dy - 1) as f32);
+                }
+            }
+        }
+        Ok(())
+    }
+    fn properties(&self) -> Vec<wp_slope::block_properties::Properties> {
+        self.palette
+            .iter()
+            .map(|value| {
+                let mut key = trees::name(value)
+                    .trim_start_matches("minecraft:")
+                    .to_owned();
+                if let Value::Compound(tag) = value {
+                    if let Some(Value::Compound(properties)) = tag.get("Properties") {
+                        let mut pairs = properties
+                            .iter()
+                            .filter_map(|(k, v)| match v {
+                                Value::String(s) => Some(format!("{k}={s}")),
+                                _ => None,
+                            })
+                            .collect::<Vec<_>>();
+                        pairs.sort();
+                        key.push_str(&format!("[{}]", pairs.join(",")));
+                    }
+                }
+                wp_slope::block_properties::Properties::resolve(&key)
+            })
+            .collect()
     }
     fn flows(&self, i: usize, h: usize) -> bool {
         let grid = self.grid;
@@ -512,14 +604,8 @@ impl Map {
         let start = z * 16 * grid.w + x * 16;
         let cols: [&Column; 256] =
             std::array::from_fn(|i| &self.columns[start + i / 16 * grid.w + i % 16]);
-        let mut cells = Vec::new();
-        for dz in (0..16).step_by(4) {
-            for dx in (0..16).step_by(4) {
-                cells.push(prevalent(
-                    (0..16).map(|j| self.biomes[start + (dz + j % 4) * grid.w + dx + j / 4]),
-                ));
-            }
-        }
+        let offset = (z * (grid.w / 16) + x) * 16;
+        let cells = &self.biomes[offset..offset + 16];
         // MC118AnvilChunk leaves all-air sections above uniform plains implicit.
         let count = if cells.iter().all(|&id| id == 1) {
             cols.iter()
@@ -626,6 +712,7 @@ fn main() -> Result<()> {
     let mut underground = "solid_stone".to_string();
     let mut replay = None;
     let mut resource_seed = None;
+    let mut objects = None;
     let mut lava = false;
     let mut climate = true;
     let mut city = false;
@@ -634,6 +721,11 @@ fn main() -> Result<()> {
         let mut flags = args.split_off(4).into_iter();
         while let Some(arg) = flags.next() {
             match arg.as_str() {
+                "--objects" => {
+                    objects = Some(std::path::PathBuf::from(
+                        flags.next().ok_or("missing objects path")?,
+                    ))
+                }
                 "--city" => city = true,
                 "--underground" => underground = flags.next().ok_or("missing underground mode")?,
                 "--resource-seed" => {
@@ -661,7 +753,7 @@ fn main() -> Result<()> {
     let sea = (level + 64) as usize;
     if !matches!(args.len(), 4 | 6) {
         return Err(
-            "usage: mcem-native INPUTS WORLD TREE_ROOT SPECS [ORIGIN_X ORIGIN_Z] [--city] [--water-level Y] [--no-climate] [--underground MODE] [--resource-seed N | --resource-offsets FILE] [--lava]".into(),
+            "usage: mcem-native INPUTS WORLD TREE_ROOT SPECS [ORIGIN_X ORIGIN_Z] [--objects PATH] [--city] [--water-level Y] [--no-climate] [--underground MODE] [--resource-seed N | --resource-offsets FILE] [--lava]".into(),
         );
     }
     let (x, z) = if args.len() == 6 {
@@ -669,7 +761,8 @@ fn main() -> Result<()> {
     } else {
         (0, 0)
     };
-    let mut map = Map::load(Path::new(&args[0]), x, z, sea, city, climate)?;
+    let objects = objects.unwrap_or_else(|| Path::new(&args[2]).join("../../worldpainter/objects"));
+    let mut map = Map::load(Path::new(&args[0]), &objects, x, z, sea, city, climate)?;
     match underground.as_str() {
         "solid_stone" | "underilla" => {}
         "ores_stone" | "ores_dirt" => {
@@ -680,7 +773,7 @@ fn main() -> Result<()> {
         _ => return Err(format!("unsupported underground mode {underground}").into()),
     }
     map.water_profiles(Path::new(&args[0]))?;
-    map.decorate(Path::new(&args[0]), sea)?;
+    map.decorate(Path::new(&args[0]))?;
     let sky = map.trees(Path::new(&args[0]), Path::new(&args[2]), &args[3])?;
     map.save(Path::new(&args[1]), &sky)
 }

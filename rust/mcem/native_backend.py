@@ -120,6 +120,8 @@ class NativeBackend(WorldPainterBackend):
             ";".join(specs),
             str(shift_x),
             str(shift_z),
+            "--objects",
+            self.root / "objects",
             "--water-level",
             str(water_level),
             "--underground",
