@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Material.findSpec and derived flags. Resolve once per palette entry.
+mod custom;
+pub use custom::CustomMaterials;
 use std::{collections::HashMap, sync::OnceLock};
 #[derive(Clone, Copy, Default)]
 pub struct Properties {
@@ -81,52 +83,59 @@ fn database() -> &'static Database {
         db
     })
 }
+fn matches_selector(selector: &str, props: &str) -> bool {
+    !selector.is_empty()
+        && selector.split(',').all(|condition| {
+            props
+                .split(',')
+                .any(|pair| pair == condition || pair.split('=').next() == Some(condition))
+        })
+}
 impl Properties {
+    fn guess(name: &str) -> Self {
+        let simple = name.rsplit(':').next().unwrap();
+        let receives_light = simple.ends_with("_slab") || simple.ends_with("_stairs");
+        // Material.guessOpacity and guessResource inspect the full
+        // namespaced id, but log, wood and stem checks are suffixes.
+        let opaque = receives_light
+            || name.contains("block")
+            || name.contains("bricks")
+            || ["_log", "_wood", "_stem", "_hyphea"]
+                .iter()
+                .any(|s| name.ends_with(s));
+        Self {
+            opacity: if opaque {
+                15
+            } else if name.contains("leaves") {
+                1
+            } else {
+                0
+            },
+            receives_light,
+            resource: name.contains("ore"),
+            tree_related: ["_log", "_wood", "_stem", "_hyphea", "_leaves", "_sapling"]
+                .iter()
+                .any(|s| simple.ends_with(s)),
+            ..Default::default()
+        }
+    }
     pub fn resolve(state: &str) -> Self {
+        Self::resolve_with(state, None)
+    }
+    fn resolve_with(state: &str, custom: Option<&CustomMaterials>) -> Self {
         let (name, props) = state.split_once('[').unwrap_or((state, ""));
         let props = props.trim_end_matches(']');
         let simple = name.rsplit(':').next().unwrap();
-        let mut p = database()
-            .specs
-            .get(name)
-            .and_then(|rows| {
+        let builtin = database().specs.get(name);
+        let mut p = custom
+            .and_then(|db| db.lookup(name, props, builtin.is_some()))
+            .or_else(|| {
+                let rows = builtin?;
                 rows.iter()
-                    .find(|(selector, _)| {
-                        rows.len() == 1
-                            || selector.split(',').all(|condition| {
-                                props.split(',').any(|pair| {
-                                    pair == condition || pair.split('=').next() == Some(condition)
-                                })
-                            })
-                    })
+                    .find(|(selector, _)| rows.len() == 1 || matches_selector(selector, props))
                     .map(|r| r.1)
             })
-            .unwrap_or_else(|| {
-                let receives_light = simple.ends_with("_slab") || simple.ends_with("_stairs");
-                // Material.guessOpacity and guessResource inspect the full
-                // namespaced id, but log, wood and stem checks are suffixes.
-                let opaque = receives_light
-                    || name.contains("block")
-                    || name.contains("bricks")
-                    || ["_log", "_wood", "_stem", "_hyphea"]
-                        .iter()
-                        .any(|s| name.ends_with(s));
-                Self {
-                    opacity: if opaque {
-                        15
-                    } else if name.contains("leaves") {
-                        1
-                    } else {
-                        0
-                    },
-                    receives_light,
-                    resource: name.contains("ore"),
-                    tree_related: ["_log", "_wood", "_stem", "_hyphea", "_leaves", "_sapling"]
-                        .iter()
-                        .any(|s| simple.ends_with(s)),
-                    ..Default::default()
-                }
-            });
+            .unwrap_or_else(|| Self::guess(name));
         let has = |value: &str| props.split(',').any(|v| v == value);
         let zero_or_absent = |key: &str| {
             props
