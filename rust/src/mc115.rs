@@ -212,7 +212,13 @@ use crate::{
     world_io::{ProjectDimension, World2},
 };
 
-fn flat_options(s: &Stream, preset: Handle, flat: Value, endless: bool) -> Result<Value> {
+fn flat_options(
+    s: &Stream,
+    preset: Handle,
+    flat: Value,
+    endless: bool,
+    version: i32,
+) -> Result<Value> {
     // Reuse the border layer calculation and the common Superflat default.
     let Value::Compound(mut dim) = flat else {
         return Err("invalid flat dimension".into());
@@ -225,6 +231,11 @@ fn flat_options(s: &Stream, preset: Handle, flat: Value, endless: bool) -> Resul
     };
     let mut structures = HashMap::new();
     if endless {
+        if version == 0
+            && matches!(options.get("biome"),Some(Value::String(name)) if name=="minecraft:the_void")
+        {
+            options.insert("biome".into(), Value::String("minecraft:plains".into()));
+        }
         if options.get("features") == Some(&Value::Byte(1)) {
             for name in [
                 "mineshaft",
@@ -241,7 +252,18 @@ fn flat_options(s: &Stream, preset: Handle, flat: Value, endless: bool) -> Resul
             .string_field(preset, "biomeName")
             .unwrap_or_else(|| biome_name(s.int(preset, "biome", 1)));
         options.insert("biome".into(), Value::String(biome.to_owned()));
-        for (key, map) in s.entries(s.reference(preset, "structuresMap"))? {
+        // SuperflatPreset.readObject converts the old Set<Structure>
+        // into a map with an empty parameter compound for every entry.
+        let legacy = s.reference(preset, "structures");
+        let entries = if legacy != Handle::default() {
+            s.set_elements(legacy)?
+                .into_iter()
+                .map(|key| (key, Handle::default()))
+                .collect()
+        } else {
+            s.entries(s.reference(preset, "structuresMap"))?
+        };
+        for (key, map) in entries {
             let name = s
                 .text(key)
                 .ok_or("invalid structure name")?
@@ -259,6 +281,10 @@ fn flat_options(s: &Stream, preset: Handle, flat: Value, endless: bool) -> Resul
     options.remove("features");
     options.remove("lakes");
     options.insert("structures".into(), Value::Compound(structures));
+    // Only the 1.15 compound serializer narrows thickness to a short.
+    if version <= 1343 {
+        return Ok(Value::Compound(options));
+    }
     if let Some(Value::List(layers)) = options.get_mut("layers") {
         for layer in layers {
             if let Value::Compound(fields) = layer {
@@ -312,7 +338,7 @@ pub(crate) fn level_settings(
                 Some(value) => value,
                 None => crate::border::preset(s, generator, key)?,
             };
-            let options = flat_options(s, settings, flat, endless)?;
+            let options = flat_options(s, settings, flat, endless, platform_version)?;
             let options = if platform_version <= 1343 {
                 let biome = if endless {
                     None
@@ -370,7 +396,7 @@ fn flat_string(options: Value, biome: Option<i32>, default_preset: bool) -> Resu
             let Value::Compound(fields) = layer else {
                 return Err("invalid flat layer".into());
             };
-            let (Some(Value::Short(n)), Some(Value::String(block))) =
+            let (Some(Value::Int(n)), Some(Value::String(block))) =
                 (fields.get("height"), fields.get("block"))
             else {
                 return Err("missing flat layer data".into());

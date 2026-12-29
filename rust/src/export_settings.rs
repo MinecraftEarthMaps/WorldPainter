@@ -38,7 +38,7 @@ pub struct WorldExportSettings {
 }
 
 impl Stream {
-    fn selection_set(&self, mut h: Handle) -> Result<Vec<Handle>> {
+    pub(crate) fn set_elements(&self, mut h: Handle) -> Result<Vec<Handle>> {
         for _ in 0..32 {
             match self.class_name(h) {
                 Some("java.util.Collections$SingletonSet") => {
@@ -63,10 +63,10 @@ impl Stream {
                 {
                     return Ok(self.elements(h).collect())
                 }
-                other => return Err(format!("unsupported saved export selection {other:?}").into()),
+                other => return Err(format!("unsupported serialized set {other:?}").into()),
             }
         }
-        Err("cyclic export selection wrapper".into())
+        Err("cyclic set wrapper".into())
     }
 }
 impl World2 {
@@ -76,14 +76,14 @@ impl World2 {
         let legacy = settings == Handle::default();
         let src = if legacy { self.source } else { settings };
         let mut out = WorldExportSettings::default();
-        for item in s.selection_set(s.reference(src, "dimensionsToExport"))? {
+        for item in s.set_elements(s.reference(src, "dimensionsToExport"))? {
             out.dimensions.insert(
                 s.number(item, "value")
                     .ok_or("invalid saved dimension")?
                     .try_into()?,
             );
         }
-        for item in s.selection_set(s.reference(src, "tilesToExport"))? {
+        for item in s.set_elements(s.reference(src, "tilesToExport"))? {
             let coord = |field| {
                 s.number(item, field)
                     .and_then(|n| i32::try_from(n).ok())
@@ -94,7 +94,7 @@ impl World2 {
         if legacy && !out.tiles.is_empty() && out.dimensions.is_empty() {
             out.dimensions.insert(s.int(src, "dimensionToExport", 0));
         }
-        for item in s.selection_set(s.reference(settings, "stepsToSkip"))? {
+        for item in s.set_elements(s.reference(settings, "stepsToSkip"))? {
             out.skip
                 .insert(s.text(item).ok_or("invalid saved export step")?.parse()?);
         }
