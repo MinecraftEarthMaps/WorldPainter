@@ -5,7 +5,7 @@ use crate::{
     chunk_factory::Chunk,
     export::Region,
     materials::NamedPalette,
-    mc118::{block_state, compressed},
+    mc118::{block_state, compressed_legacy},
 };
 use fastnbt::{nbt, IntArray, LongArray, Value};
 use std::{collections::HashMap, path::Path};
@@ -83,7 +83,6 @@ fn chunk(c: &Chunk, p: &NamedPalette) -> Result<Value> {
     let extra = &c.nbt;
     let mut tag = nbt!({"DataVersion":2230,"Level":{
         "xPos":c.x,"zPos":c.z,"Status":"full","Sections":sections,
-        "Entities":(&extra.entities),"TileEntities":(&extra.block_entities),
         "LiquidTicks":(&extra.fluid_ticks),"LastUpdate":extra.last_update,
         "isLightOn":(extra.light_on as i8),"InhabitedTime":extra.inhabited_time
     }});
@@ -98,7 +97,9 @@ pub(crate) fn write_region(
 ) -> Result<()> {
     let terrain = dir.join("region");
     std::fs::create_dir_all(&terrain)?;
-    region.write(&terrain, seconds, |c| compressed(chunk(c, p)?))
+    region.write(&terrain, seconds, |c| {
+        compressed_legacy(chunk(c, p)?, &c.nbt)
+    })
 }
 
 // Java116Level uses the layered biome source in the overworld.
@@ -220,6 +221,7 @@ pub(crate) fn level_settings(
     w: &World2,
     surface: &ProjectDimension,
     platform_version: i32,
+    empty_lists: &mut Vec<crate::jnbt::EmptyList>,
 ) -> Result<()> {
     let s = &w.stream;
     let border = surface
@@ -269,7 +271,10 @@ pub(crate) fn level_settings(
         }
         "CUSTOM" => {
             if settings != Handle::default() {
-                data.insert("generatorOptions".into(), s.nbt(settings)?);
+                data.insert(
+                    "generatorOptions".into(),
+                    s.nbt_at(settings, &["Data", "generatorOptions"], empty_lists)?,
+                );
             }
             (
                 s.string_field(generator, "name")

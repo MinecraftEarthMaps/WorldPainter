@@ -138,8 +138,8 @@ pub struct ChunkData {
     // Transient view used by InvertedChunk during ceiling feature passes.
     pub(crate) ceiling: Option<Box<crate::ceiling::View>>,
     pub(crate) column_ids: Option<Box<[u8; 256]>>,
-    pub entities: Vec<Value>,
-    pub block_entities: Vec<Value>,
+    pub entities: Vec<crate::jnbt::TypedTag>,
+    pub block_entities: Vec<crate::jnbt::TypedTag>,
     pub fluid_ticks: Vec<Value>,
     pub height_maps: HashMap<String, LongArray>,
     pub sky_light: HashMap<i32, ByteArray>,
@@ -192,7 +192,17 @@ pub(crate) fn block_state(state: &str) -> Result<Value> {
     Ok(Value::Compound(fields))
 }
 
-pub(crate) fn compressed(tag: Value) -> Result<Vec<u8>> {
+pub(crate) fn compressed_legacy(tag: Value, data: &ChunkData) -> Result<Vec<u8>> {
+    compressed(
+        tag,
+        &[
+            ("Entities", &data.entities),
+            ("TileEntities", &data.block_entities),
+        ],
+    )
+}
+
+fn compressed(tag: Value, entities: &[(&str, &[crate::jnbt::TypedTag])]) -> Result<Vec<u8>> {
     use fastnbt::{SerOpts, Tag};
     let Value::Compound(mut root) = tag else {
         return Err("expected chunk compound".into());
@@ -211,33 +221,26 @@ pub(crate) fn compressed(tag: Value) -> Result<Vec<u8>> {
     } else {
         root
     };
-    // JNBT retains CompoundTag.class even for empty lists. fastnbt infers
-    // TAG_End instead. Only handle the known chunk fields here, leaving
-    // arbitrary nested object data to the normal serializer.
-    let mut lists = Vec::new();
-    for name in [
-        "sections",
-        "block_entities",
-        "fluid_ticks",
-        "Sections",
-        "Entities",
-        "TileEntities",
-        "LiquidTicks",
-    ] {
+    // JNBT retains CompoundTag.class even for empty lists.
+    let mut lists = entities.to_vec();
+    for name in ["sections", "fluid_ticks", "Sections", "LiquidTicks"] {
         if matches!(fields.get(name), Some(Value::List(v)) if v.is_empty()) {
             fields.remove(name);
-            lists.push(name);
+            lists.push((name, &[]));
         }
     }
     let opts = SerOpts::new().root_name(if legacy { "Level" } else { "" });
     fastnbt::to_writer_with_opts(&mut bytes, &fields, opts)?;
     bytes.pop();
-    for name in lists {
+    for (name, records) in lists {
         bytes.push(Tag::List as u8);
         bytes.extend_from_slice(&(name.len() as u16).to_be_bytes());
         bytes.extend_from_slice(name.as_bytes());
         bytes.push(Tag::Compound as u8);
-        bytes.extend_from_slice(&0i32.to_be_bytes());
+        bytes.extend_from_slice(&i32::try_from(records.len())?.to_be_bytes());
+        for tag in records {
+            tag.write_payload(&mut bytes)?;
+        }
     }
     bytes.push(Tag::End as u8);
     if legacy {
@@ -255,6 +258,23 @@ pub struct AnvilWriter {
 
 impl AnvilWriter {
     pub fn chunk_tag(&self, c: &Chunk, palette: &NamedPalette) -> Result<Value> {
+        let mut tag = self.chunk_fields(c, palette)?;
+        if let Value::Compound(fields) = &mut tag {
+            fields.insert(
+                "block_entities".into(),
+                Value::List(
+                    c.nbt
+                        .block_entities
+                        .iter()
+                        .map(|t| t.value.clone())
+                        .collect(),
+                ),
+            );
+        }
+        Ok(tag)
+    }
+
+    fn chunk_fields(&self, c: &Chunk, palette: &NamedPalette) -> Result<Value> {
         if c.min % 16 != 0 || c.max % 16 != 0 {
             return Err("Anvil build limits must align to sections".into());
         }
@@ -330,7 +350,7 @@ impl AnvilWriter {
             nbt!({"DataVersion":DATA_VERSION,"xPos":c.x,"zPos":c.z,"yPos":(c.min/16),
             "Status":status,"sections":sections,"Heightmaps":(&extra.height_maps),
             "isLightOn":(extra.light_on as i8),"LastUpdate":extra.last_update,"InhabitedTime":extra.inhabited_time,
-            "block_entities":(&extra.block_entities),"fluid_ticks":(&extra.fluid_ticks)}),
+            "fluid_ticks":(&extra.fluid_ticks)}),
         )
     }
     pub fn write_region(
@@ -343,7 +363,10 @@ impl AnvilWriter {
         let terrain = dimension_dir.join("region");
         std::fs::create_dir_all(&terrain)?;
         region.write(&terrain, seconds, |chunk| {
-            compressed(self.chunk_tag(chunk, palette)?)
+            compressed(
+                self.chunk_fields(chunk, palette)?,
+                &[("block_entities", &chunk.nbt.block_entities)],
+            )
         })?;
         let (rx, rz) = region.coords;
         if region
@@ -362,7 +385,11 @@ impl AnvilWriter {
                     return Ok(None);
                 };
                 let position = IntArray::new(vec![x, z]);
-                compressed(nbt!({"DataVersion":DATA_VERSION,"Position":position,"Entities":(&c.nbt.entities)})).map(Some)
+                compressed(
+                    nbt!({"DataVersion":DATA_VERSION,"Position":position}),
+                    &[("Entities", &c.nbt.entities)],
+                )
+                .map(Some)
             })?;
         }
         Ok(())

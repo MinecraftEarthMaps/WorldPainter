@@ -40,8 +40,8 @@ pub struct Object {
     pub size: Point,
     pub offset: Point,
     pub blocks: Vec<Block>,
-    pub entities: Vec<([f64; 3], Value)>,
-    pub tile_entities: Vec<(Point, Value)>,
+    pub entities: Vec<([f64; 3], crate::jnbt::TypedTag)>,
+    pub tile_entities: Vec<(Point, crate::jnbt::TypedTag)>,
     pub attributes: HashMap<String, i32>,
     pub replace: Option<MaterialId>,
 }
@@ -327,10 +327,10 @@ impl Object {
             object.tile_entity(s, item, [0; 3])?;
         }
         for item in s.list(s.reference(h, "entities"))? {
-            let tag = s.nbt(s.reference(item, "tag"))?;
+            let tag = s.typed_tag(s.reference(item, "tag"))?;
             let xyz = if class == "Schematic" && version < 2 {
                 // Schematic.readObject copies Entity.getPos into relPos.
-                let Value::Compound(fields) = &tag else {
+                let Value::Compound(fields) = &tag.value else {
                     return Err("invalid schematic entity".into());
                 };
                 match fields.get("Pos") {
@@ -433,8 +433,8 @@ impl Object {
         if h == Handle::default() {
             return Ok(());
         }
-        let tag = s.nbt(s.reference(h, "tag"))?;
-        let Value::Compound(fields) = &tag else {
+        let tag = s.typed_tag(s.reference(h, "tag"))?;
+        let Value::Compound(fields) = &tag.value else {
             return Err("invalid tile entity".into());
         };
         let mut pos = origin;

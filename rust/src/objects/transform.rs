@@ -502,7 +502,7 @@ impl Object {
         }
         for (pos, tag) in &mut self.entities {
             *pos = transform.relative_entity(*pos, self.size, [0; 3]).0;
-            transform.entity(tag);
+            transform.entity(&mut tag.value);
         }
         self.size = size;
         Ok(())

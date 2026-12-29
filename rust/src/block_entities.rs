@@ -42,7 +42,7 @@ pub(crate) fn normalise(c: &mut Chunk, p: &NamedPalette) {
     }
     let mut occupied = HashSet::new();
     c.nbt.block_entities.retain(|tag| {
-        let Value::Compound(fields) = tag else {
+        let Value::Compound(fields) = &tag.value else {
             return false;
         };
         let [Some(Value::Int(x)), Some(Value::Int(y)), Some(Value::Int(z))] =

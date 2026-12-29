@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Material's legacy identities and MC12AnvilChunk.
 use crate::{
-    anvil::Result, chunk_factory::Chunk, export::Region, materials::NamedPalette, mc118::compressed,
+    anvil::Result, chunk_factory::Chunk, export::Region, materials::NamedPalette,
+    mc118::compressed_legacy,
 };
 use fastnbt::{nbt, ByteArray, IntArray, Value};
 use std::{collections::HashMap, path::Path, sync::OnceLock};
@@ -153,7 +154,7 @@ fn anvil_chunk(c: &Chunk, ids: &[Option<u16>], p: &NamedPalette) -> Result<Value
     );
     let heights = IntArray::new(c.heights.to_vec());
     let mut tag = nbt!({"Level":{"xPos":c.x,"zPos":c.z,"Sections":sections,
-        "HeightMap":heights,"Entities":(&extra.entities),"TileEntities":(&extra.block_entities),
+        "HeightMap":heights,
         "LastUpdate":extra.last_update,"InhabitedTime":extra.inhabited_time,
         "LightPopulated":(extra.light_on as i8),"TerrainPopulated":(c.terrain_populated as i8)
     }});
@@ -176,11 +177,13 @@ pub(crate) fn write_region(
             region
                 .chunks
                 .get(&(x, z))
-                .map(|c| compressed(region_chunk(c, ids, p)?))
+                .map(|c| compressed_legacy(region_chunk(c, ids, p)?, &c.nbt))
                 .transpose()
         })
     } else {
-        region.write(&terrain, seconds, |c| compressed(anvil_chunk(c, ids, p)?))
+        region.write(&terrain, seconds, |c| {
+            compressed_legacy(anvil_chunk(c, ids, p)?, &c.nbt)
+        })
     }
 }
 
@@ -222,7 +225,6 @@ fn region_chunk(c: &Chunk, ids: &[Option<u16>], p: &NamedPalette) -> Result<Valu
     Ok(
         nbt!({"Level":{"xPos":c.x,"zPos":c.z,"Blocks":ByteArray::new(blocks),"Data":ByteArray::new(data),
         "SkyLight":ByteArray::new(sky),"BlockLight":ByteArray::new(block),"HeightMap":heights,
-        "Entities":(&c.nbt.entities),"TileEntities":(&c.nbt.block_entities),
         "LastUpdate":ms,"TerrainPopulated":(c.terrain_populated as i8)}}),
     )
 }

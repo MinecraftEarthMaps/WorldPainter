@@ -130,7 +130,7 @@ impl SecondPassLayerExporter for GoodiesChest {
         let items = self.inventory();
         c.nbt
             .block_entities
-            .push(nbt!({"id":id,"x":x,"y":y,"z":z,"Items":items}));
+            .push(nbt!({"id":id,"x":x,"y":y,"z":z,"Items":items}).into());
         Ok(())
     }
 }

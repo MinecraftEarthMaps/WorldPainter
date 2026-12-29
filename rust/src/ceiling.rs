@@ -138,7 +138,7 @@ fn translate(
 }
 pub(crate) fn flip_entities(chunk: &mut Chunk, axis: i32, counts: (usize, usize)) {
     for tag in &mut chunk.nbt.entities[counts.0..] {
-        if let Value::Compound(fields) = tag {
+        if let Value::Compound(fields) = &mut tag.value {
             if let Some(Value::List(pos)) = fields.get("Pos") {
                 if let [Value::Double(x), Value::Double(y), Value::Double(z)] = pos.as_slice() {
                     let flipped = [*x, axis as f64 - *y, *z];
@@ -148,7 +148,7 @@ pub(crate) fn flip_entities(chunk: &mut Chunk, axis: i32, counts: (usize, usize)
         }
     }
     for tag in &mut chunk.nbt.block_entities[counts.1..] {
-        if let Value::Compound(fields) = tag {
+        if let Value::Compound(fields) = &mut tag.value {
             if let Some(Value::Int(y)) = fields.get_mut("y") {
                 *y = axis - *y;
             }
@@ -238,10 +238,10 @@ impl Ceiling<'_> {
             };
             dest.nbt
                 .block_entities
-                .retain(|tag| !position(tag).is_some_and(|pos| moved.contains(&pos)));
+                .retain(|tag| !position(&tag.value).is_some_and(|pos| moved.contains(&pos)));
             let mut incoming = std::collections::BTreeMap::new();
             for tag in source.nbt.block_entities {
-                if let Some(pos) = position(&tag).filter(|pos| moved.contains(pos)) {
+                if let Some(pos) = position(&tag.value).filter(|pos| moved.contains(pos)) {
                     incoming.entry(pos).or_insert(tag);
                 }
             }

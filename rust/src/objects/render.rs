@@ -280,13 +280,14 @@ impl Renderer<'_> {
                 continue;
             }
             if let Some(c) = self.region.chunks.get_mut(&target) {
-                let Value::Compound(mut fields) = tag.clone() else {
+                let mut tag = tag.clone();
+                let Value::Compound(fields) = &mut tag.value else {
                     continue;
                 };
                 for (key, n) in [("x", x), ("y", z), ("z", y)] {
                     fields.insert(key.into(), Value::Int(n));
                 }
-                c.nbt.block_entities.push(Value::Compound(fields));
+                c.nbt.block_entities.push(tag);
             }
         }
         for (local, tag) in &o.entities {
@@ -296,8 +297,8 @@ impl Renderer<'_> {
             }
             if let Some(c) = self.region.chunks.get_mut(&target) {
                 let mut tag = tag.clone();
-                t.entity(&mut tag);
-                let Value::Compound(fields) = &mut tag else {
+                t.entity(&mut tag.value);
+                let Value::Compound(fields) = &mut tag.value else {
                     continue;
                 };
                 super::transform::set_position(fields, [x, z, y]);

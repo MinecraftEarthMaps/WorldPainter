@@ -5,6 +5,7 @@ use crate::{
     chunk_factory::{FirstPassLayerExporter, WorldPainterChunkFactory},
     export::{export_pipeline, ExportStats},
     export_settings::{Step, WorldExportSettings},
+    jnbt::TypedTag,
     materials::NamedPalette,
     mc118::AnvilWriter,
     object_stream::{Field, Handle},
@@ -15,6 +16,7 @@ use flate2::{write::GzEncoder, Compression};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
+    io::Write,
     path::Path,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -23,9 +25,15 @@ pub mod backup;
 
 pub(crate) const MC_26_1: i32 = 4786;
 
-fn write_nbt(file: &File, tag: &Value) -> Result<()> {
+fn write_nbt(file: &File, tag: &TypedTag) -> Result<()> {
     let mut gz = GzEncoder::new(file, Compression::default());
-    fastnbt::to_writer(&mut gz, tag)?;
+    if tag.empty_lists.is_empty() {
+        fastnbt::to_writer(&mut gz, &tag.value)?;
+    } else {
+        let mut bytes = vec![fastnbt::Tag::Compound as u8, 0, 0];
+        tag.write_payload(&mut bytes)?;
+        gz.write_all(&bytes)?;
+    }
     gz.finish()?;
     Ok(())
 }
@@ -200,13 +208,14 @@ impl World2 {
         options: &WorldExportSettings,
         ms: i64,
         max_height: i32,
-    ) -> Result<(Value, Option<Value>)> {
+    ) -> Result<(TypedTag, Option<TypedTag>)> {
         let s = &self.stream;
         let w = self.source;
         let version = self.export_version()?;
         let surface = self.detail(0).ok_or("missing overworld detail dimension")?;
         let spawn = options.spawn(self);
         let mut root = anvil::level(name, spawn, ms);
+        let mut empty_lists = Vec::new();
         let Value::Compound(tags) = &mut root else {
             unreachable!()
         };
@@ -307,8 +316,14 @@ impl World2 {
             data.remove("MapHeight");
         }
         if version <= 2230 {
-            crate::mc115::level_settings(data, self, surface, version)?;
-            return Ok((root, None));
+            crate::mc115::level_settings(data, self, surface, version, &mut empty_lists)?;
+            return Ok((
+                TypedTag {
+                    value: root,
+                    empty_lists,
+                },
+                None,
+            ));
         }
         let mut dims = std::collections::HashMap::new();
         for (id, key, default_generator) in [
@@ -337,7 +352,13 @@ impl World2 {
                     if s.class_name(s.reference(generator, "settings"))
                         == Some("org.jnbt.CompoundTag") =>
                 {
-                    let custom = s.nbt(s.reference(generator, "settings"))?;
+                    let path: &[&str] = if version == MC_26_1 {
+                        &["data", "dimensions", key, "generator"]
+                    } else {
+                        &["Data", "WorldGenSettings", "dimensions", key, "generator"]
+                    };
+                    let custom =
+                        s.nbt_at(s.reference(generator, "settings"), path, &mut empty_lists)?;
                     dims.insert(key.to_owned(), nbt!({"type":key,"generator":custom}));
                     continue;
                 }
@@ -374,13 +395,25 @@ impl World2 {
             // Java261Level.save stores the generator in its own compressed NBT file.
             data.remove("WorldGenSettings");
             let generation = nbt!({"DataVersion":version,"data":{"seed":seed,"generate_structures":features,"dimensions":dims}});
-            Ok((root, Some(generation)))
+            Ok((
+                root.into(),
+                Some(TypedTag {
+                    value: generation,
+                    empty_lists,
+                }),
+            ))
         } else {
             data.insert(
                 "WorldGenSettings".into(),
                 nbt!({"seed":seed,"generate_features":features,"dimensions":dims}),
             );
-            Ok((root, None))
+            Ok((
+                TypedTag {
+                    value: root,
+                    empty_lists,
+                },
+                None,
+            ))
         }
     }
 
