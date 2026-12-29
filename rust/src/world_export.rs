@@ -34,7 +34,7 @@ pub struct ExportReport {
 }
 
 impl World2 {
-    fn export_version(&self) -> Result<i32> {
+    pub(crate) fn export_version(&self) -> Result<i32> {
         let s = &self.stream;
         if s.int(self.source, "wpVersion", 0) < 6
             && s.reference(self.source, "platform") == crate::object_stream::Handle::default()

@@ -7,8 +7,14 @@ pub(super) struct Floating {
     below: bool,
 }
 impl Floating {
-    pub fn new(shape: Arc<Shape>, first: First, s: &Stream, h: Handle) -> Self {
-        let above = if s.int(h, "applyBiomesAboveGround", 0) != 0 {
+    pub fn new(
+        shape: Arc<Shape>,
+        first: First,
+        s: &Stream,
+        h: Handle,
+        volume_biomes: bool,
+    ) -> Self {
+        let above = if volume_biomes && s.int(h, "applyBiomesAboveGround", 0) != 0 {
             s.int(h, "biomeHeightAboveGround", 16)
         } else {
             0
@@ -17,7 +23,7 @@ impl Floating {
             shape,
             first,
             above,
-            below: s.int(h, "applyBiomesBelowGround", 0) != 0,
+            below: volume_biomes && s.int(h, "applyBiomesBelowGround", 0) != 0,
         }
     }
 }

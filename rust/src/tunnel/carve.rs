@@ -10,6 +10,7 @@ pub(super) struct Carve {
     lava: bool,
     remove: bool,
     biome: Option<u8>,
+    volume_biomes: bool,
 }
 impl Carve {
     pub fn load(
@@ -17,6 +18,7 @@ impl Carve {
         h: Handle,
         seed: i64,
         custom: bool,
+        version: i32,
         p: &mut NamedPalette,
     ) -> Result<Self> {
         let mut material = |key: &str| {
@@ -34,6 +36,7 @@ impl Carve {
         let roof = material("roofMaterial")?;
         let fill = match s.string_field(h, "fillMode").unwrap_or("AIR") {
             "AIR" => MixedMaterial::simple(p.materials().air),
+            "CAVE_AIR" if version <= 1343 => MixedMaterial::simple(p.materials().air),
             "CAVE_AIR" => MixedMaterial::simple(p.intern("cave_air")?),
             "LIGHT" => MixedMaterial::simple(p.intern("light[level=8,waterlogged=false]")?),
             "MIXED_MATERIAL" => MixedMaterial::load(s, s.reference(h, "fillMaterial"), seed, p)?,
@@ -51,6 +54,7 @@ impl Carve {
             flood,
             lava: s.int(h, "floodWithLava", 0) != 0,
             remove: s.int(h, "removeWater", 0) != 0,
+            volume_biomes: version >= 2724,
             biome: s
                 .number(s.reference(h, "tunnelBiome"), "value")
                 .and_then(|v| v.try_into().ok()),
@@ -132,10 +136,14 @@ impl Carve {
             (
                 f.water_at(x, y).unwrap_or(i32::MIN),
                 f.value(FLOOD_WITH_LAVA, x, y) != 0,
-                Some(biome(f, x, y)),
+                self.volume_biomes.then(|| biome(f, x, y)),
             )
         } else {
-            (self.flood, self.lava, self.biome)
+            (
+                self.flood,
+                self.lava,
+                self.biome.filter(|_| self.volume_biomes),
+            )
         };
         let fluid = if lava {
             p.materials().lava

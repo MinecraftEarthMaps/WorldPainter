@@ -60,6 +60,7 @@ pub(crate) fn load(
     skip_resources: bool,
 ) -> Result<(First, Second)> {
     let s = &w.stream;
+    let version = w.export_version()?;
     let mut layers = w
         .layers
         .values()
@@ -123,10 +124,18 @@ pub(crate) fn load(
                 std::mem::take(&mut floor_first),
                 s,
                 h,
+                version >= 2724,
             )));
             None
         } else {
-            Some(carve::Carve::load(s, h, d.seed(), custom.is_some(), p)?)
+            Some(carve::Carve::load(
+                s,
+                h,
+                d.seed(),
+                custom.is_some(),
+                version,
+                p,
+            )?)
         };
         second.push(Box::new(Tunnel {
             shape,
