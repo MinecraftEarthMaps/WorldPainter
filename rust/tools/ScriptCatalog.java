@@ -18,7 +18,9 @@ class ScriptCatalog {
         }
         try (var out = Files.newBufferedWriter(dir.resolve("terrain.tsv"))) {
             for (var terrain : Terrain.values()) {
-                out.write(terrain.name() + "\t" + terrain.getName() + "\n");
+                int biome = terrain.isCustom() ? -1 : terrain.getDefaultBiome();
+                int pickIndex = java.util.Arrays.asList(Terrain.PICK_LIST).indexOf(terrain);
+                out.write(terrain.name() + "\t" + terrain.getName() + "\t" + biome + "\t" + pickIndex + "\n");
             }
         }
     }

@@ -1,162 +1,162 @@
-GRASS	Grass
-DIRT	Dirt
-SAND	Sand
-SANDSTONE	Sandstone
-STONE	Stone
-ROCK	Rock
-WATER	Water
-LAVA	Lava
-SNOW	Snow on Rock
-DEEP_SNOW	Deep Snow
-GRAVEL	Gravel
-CLAY	Clay
-COBBLESTONE	Cobblestone
-MOSSY_COBBLESTONE	Mossy Cobblestone
-NETHERRACK	Netherrack
-SOUL_SAND	Soul Sand
-OBSIDIAN	Obsidian
-BEDROCK	Bedrock
-DESERT	Desert
-NETHERLIKE	Netherlike
-RESOURCES	Resources
-BEACHES	Beaches
-CUSTOM_1	Custom 1
-CUSTOM_2	Custom 2
-CUSTOM_3	Custom 3
-CUSTOM_4	Custom 4
-CUSTOM_5	Custom 5
-MYCELIUM	Mycelium
-END_STONE	End Stone
-BARE_GRASS	Bare Grass
-CUSTOM_6	Custom 6
-CUSTOM_7	Custom 7
-CUSTOM_8	Custom 8
-CUSTOM_9	Custom 9
-CUSTOM_10	Custom 10
-CUSTOM_11	Custom 11
-CUSTOM_12	Custom 12
-CUSTOM_13	Custom 13
-CUSTOM_14	Custom 14
-CUSTOM_15	Custom 15
-CUSTOM_16	Custom 16
-CUSTOM_17	Custom 17
-CUSTOM_18	Custom 18
-CUSTOM_19	Custom 19
-CUSTOM_20	Custom 20
-CUSTOM_21	Custom 21
-CUSTOM_22	Custom 22
-CUSTOM_23	Custom 23
-CUSTOM_24	Custom 24
-PERMADIRT	Coarse Dirt
-PODZOL	Podzol
-RED_SAND	Red Sand
-HARDENED_CLAY	Terracotta
-WHITE_STAINED_CLAY	White Stained Terracotta
-ORANGE_STAINED_CLAY	Orange Stained Terracotta
-MAGENTA_STAINED_CLAY	Magenta Stained Terracotta
-LIGHT_BLUE_STAINED_CLAY	Light Blue Stained Terracotta
-YELLOW_STAINED_CLAY	Yellow Stained Terracotta
-LIME_STAINED_CLAY	Lime Stained Terracotta
-PINK_STAINED_CLAY	Pink Stained Terracotta
-GREY_STAINED_CLAY	Grey Stained Terracotta
-LIGHT_GREY_STAINED_CLAY	Light Grey Stained Terracotta
-CYAN_STAINED_CLAY	Cyan Stained Terracotta
-PURPLE_STAINED_CLAY	Purple Stained Terracotta
-BLUE_STAINED_CLAY	Blue Stained Terracotta
-BROWN_STAINED_CLAY	Brown Stained Terracotta
-GREEN_STAINED_CLAY	Green Stained Terracotta
-RED_STAINED_CLAY	Red Stained Terracotta
-BLACK_STAINED_CLAY	Black Stained Terracotta
-MESA	Mesa
-RED_DESERT	Red Desert
-RED_SANDSTONE	Red Sandstone
-GRANITE	Granite
-DIORITE	Diorite
-ANDESITE	Andesite
-STONE_MIX	Stone Mix
-CUSTOM_25	Custom 25
-CUSTOM_26	Custom 26
-CUSTOM_27	Custom 27
-CUSTOM_28	Custom 28
-CUSTOM_29	Custom 29
-CUSTOM_30	Custom 30
-CUSTOM_31	Custom 31
-CUSTOM_32	Custom 32
-CUSTOM_33	Custom 33
-CUSTOM_34	Custom 34
-CUSTOM_35	Custom 35
-CUSTOM_36	Custom 36
-CUSTOM_37	Custom 37
-CUSTOM_38	Custom 38
-CUSTOM_39	Custom 39
-CUSTOM_40	Custom 40
-CUSTOM_41	Custom 41
-CUSTOM_42	Custom 42
-CUSTOM_43	Custom 43
-CUSTOM_44	Custom 44
-CUSTOM_45	Custom 45
-CUSTOM_46	Custom 46
-CUSTOM_47	Custom 47
-CUSTOM_48	Custom 48
-GRASS_PATH	Dirt Path
-MAGMA	Magma
-CUSTOM_49	Custom 49
-CUSTOM_50	Custom 50
-CUSTOM_51	Custom 51
-CUSTOM_52	Custom 52
-CUSTOM_53	Custom 53
-CUSTOM_54	Custom 54
-CUSTOM_55	Custom 55
-CUSTOM_56	Custom 56
-CUSTOM_57	Custom 57
-CUSTOM_58	Custom 58
-CUSTOM_59	Custom 59
-CUSTOM_60	Custom 60
-CUSTOM_61	Custom 61
-CUSTOM_62	Custom 62
-CUSTOM_63	Custom 63
-CUSTOM_64	Custom 64
-CUSTOM_65	Custom 65
-CUSTOM_66	Custom 66
-CUSTOM_67	Custom 67
-CUSTOM_68	Custom 68
-CUSTOM_69	Custom 69
-CUSTOM_70	Custom 70
-CUSTOM_71	Custom 71
-CUSTOM_72	Custom 72
-CUSTOM_73	Custom 73
-CUSTOM_74	Custom 74
-CUSTOM_75	Custom 75
-CUSTOM_76	Custom 76
-CUSTOM_77	Custom 77
-CUSTOM_78	Custom 78
-CUSTOM_79	Custom 79
-CUSTOM_80	Custom 80
-CUSTOM_81	Custom 81
-CUSTOM_82	Custom 82
-CUSTOM_83	Custom 83
-CUSTOM_84	Custom 84
-CUSTOM_85	Custom 85
-CUSTOM_86	Custom 86
-CUSTOM_87	Custom 87
-CUSTOM_88	Custom 88
-CUSTOM_89	Custom 89
-CUSTOM_90	Custom 90
-CUSTOM_91	Custom 91
-CUSTOM_92	Custom 92
-CUSTOM_93	Custom 93
-CUSTOM_94	Custom 94
-CUSTOM_95	Custom 95
-CUSTOM_96	Custom 96
-DEEPSLATE	Deepslate
-TUFF	Tuff
-BASALT	Basalt
-BLACKSTONE	Blackstone
-SOUL_SOIL	Soul Soil
-WARPED_NYLIUM	Warped Nylium
-CRIMSON_NYLIUM	Crimson Nylium
-CALCITE	Calcite
-MUD	Mud
-BARE_BEACHES	Bare Beaches
-MOSS	Moss
-PALE_MOSS	Pale Moss
+GRASS	Grass	1	0
+DIRT	Dirt	1	3
+SAND	Sand	1	8
+SANDSTONE	Sandstone	1	14
+STONE	Stone	1	17
+ROCK	Rock	1	22
+WATER	Water	7	32
+LAVA	Lava	1	33
+SNOW	Snow on Rock	12	-1
+DEEP_SNOW	Deep Snow	12	35
+GRAVEL	Gravel	1	29
+CLAY	Clay	1	30
+COBBLESTONE	Cobblestone	1	23
+MOSSY_COBBLESTONE	Mossy Cobblestone	1	24
+NETHERRACK	Netherrack	1	36
+SOUL_SAND	Soul Sand	8	39
+OBSIDIAN	Obsidian	1	25
+BEDROCK	Bedrock	1	28
+DESERT	Desert	2	10
+NETHERLIKE	Netherlike	8	41
+RESOURCES	Resources	1	-1
+BEACHES	Beaches	16	31
+CUSTOM_1	Custom 1	-1	-1
+CUSTOM_2	Custom 2	-1	-1
+CUSTOM_3	Custom 3	-1	-1
+CUSTOM_4	Custom 4	-1	-1
+CUSTOM_5	Custom 5	-1	-1
+MYCELIUM	Mycelium	14	44
+END_STONE	End Stone	9	45
+BARE_GRASS	Bare Grass	1	1
+CUSTOM_6	Custom 6	-1	-1
+CUSTOM_7	Custom 7	-1	-1
+CUSTOM_8	Custom 8	-1	-1
+CUSTOM_9	Custom 9	-1	-1
+CUSTOM_10	Custom 10	-1	-1
+CUSTOM_11	Custom 11	-1	-1
+CUSTOM_12	Custom 12	-1	-1
+CUSTOM_13	Custom 13	-1	-1
+CUSTOM_14	Custom 14	-1	-1
+CUSTOM_15	Custom 15	-1	-1
+CUSTOM_16	Custom 16	-1	-1
+CUSTOM_17	Custom 17	-1	-1
+CUSTOM_18	Custom 18	-1	-1
+CUSTOM_19	Custom 19	-1	-1
+CUSTOM_20	Custom 20	-1	-1
+CUSTOM_21	Custom 21	-1	-1
+CUSTOM_22	Custom 22	-1	-1
+CUSTOM_23	Custom 23	-1	-1
+CUSTOM_24	Custom 24	-1	-1
+PERMADIRT	Coarse Dirt	1	4
+PODZOL	Podzol	1	5
+RED_SAND	Red Sand	37	9
+HARDENED_CLAY	Terracotta	37	13
+WHITE_STAINED_CLAY	White Stained Terracotta	37	46
+ORANGE_STAINED_CLAY	Orange Stained Terracotta	37	47
+MAGENTA_STAINED_CLAY	Magenta Stained Terracotta	1	48
+LIGHT_BLUE_STAINED_CLAY	Light Blue Stained Terracotta	1	49
+YELLOW_STAINED_CLAY	Yellow Stained Terracotta	37	50
+LIME_STAINED_CLAY	Lime Stained Terracotta	1	51
+PINK_STAINED_CLAY	Pink Stained Terracotta	1	52
+GREY_STAINED_CLAY	Grey Stained Terracotta	1	53
+LIGHT_GREY_STAINED_CLAY	Light Grey Stained Terracotta	37	54
+CYAN_STAINED_CLAY	Cyan Stained Terracotta	1	55
+PURPLE_STAINED_CLAY	Purple Stained Terracotta	1	56
+BLUE_STAINED_CLAY	Blue Stained Terracotta	1	57
+BROWN_STAINED_CLAY	Brown Stained Terracotta	37	58
+GREEN_STAINED_CLAY	Green Stained Terracotta	1	59
+RED_STAINED_CLAY	Red Stained Terracotta	37	60
+BLACK_STAINED_CLAY	Black Stained Terracotta	1	61
+MESA	Mesa	37	12
+RED_DESERT	Red Desert	37	11
+RED_SANDSTONE	Red Sandstone	37	15
+GRANITE	Granite	1	18
+DIORITE	Diorite	1	19
+ANDESITE	Andesite	1	20
+STONE_MIX	Stone Mix	1	16
+CUSTOM_25	Custom 25	-1	-1
+CUSTOM_26	Custom 26	-1	-1
+CUSTOM_27	Custom 27	-1	-1
+CUSTOM_28	Custom 28	-1	-1
+CUSTOM_29	Custom 29	-1	-1
+CUSTOM_30	Custom 30	-1	-1
+CUSTOM_31	Custom 31	-1	-1
+CUSTOM_32	Custom 32	-1	-1
+CUSTOM_33	Custom 33	-1	-1
+CUSTOM_34	Custom 34	-1	-1
+CUSTOM_35	Custom 35	-1	-1
+CUSTOM_36	Custom 36	-1	-1
+CUSTOM_37	Custom 37	-1	-1
+CUSTOM_38	Custom 38	-1	-1
+CUSTOM_39	Custom 39	-1	-1
+CUSTOM_40	Custom 40	-1	-1
+CUSTOM_41	Custom 41	-1	-1
+CUSTOM_42	Custom 42	-1	-1
+CUSTOM_43	Custom 43	-1	-1
+CUSTOM_44	Custom 44	-1	-1
+CUSTOM_45	Custom 45	-1	-1
+CUSTOM_46	Custom 46	-1	-1
+CUSTOM_47	Custom 47	-1	-1
+CUSTOM_48	Custom 48	-1	-1
+GRASS_PATH	Dirt Path	1	2
+MAGMA	Magma	1	34
+CUSTOM_49	Custom 49	-1	-1
+CUSTOM_50	Custom 50	-1	-1
+CUSTOM_51	Custom 51	-1	-1
+CUSTOM_52	Custom 52	-1	-1
+CUSTOM_53	Custom 53	-1	-1
+CUSTOM_54	Custom 54	-1	-1
+CUSTOM_55	Custom 55	-1	-1
+CUSTOM_56	Custom 56	-1	-1
+CUSTOM_57	Custom 57	-1	-1
+CUSTOM_58	Custom 58	-1	-1
+CUSTOM_59	Custom 59	-1	-1
+CUSTOM_60	Custom 60	-1	-1
+CUSTOM_61	Custom 61	-1	-1
+CUSTOM_62	Custom 62	-1	-1
+CUSTOM_63	Custom 63	-1	-1
+CUSTOM_64	Custom 64	-1	-1
+CUSTOM_65	Custom 65	-1	-1
+CUSTOM_66	Custom 66	-1	-1
+CUSTOM_67	Custom 67	-1	-1
+CUSTOM_68	Custom 68	-1	-1
+CUSTOM_69	Custom 69	-1	-1
+CUSTOM_70	Custom 70	-1	-1
+CUSTOM_71	Custom 71	-1	-1
+CUSTOM_72	Custom 72	-1	-1
+CUSTOM_73	Custom 73	-1	-1
+CUSTOM_74	Custom 74	-1	-1
+CUSTOM_75	Custom 75	-1	-1
+CUSTOM_76	Custom 76	-1	-1
+CUSTOM_77	Custom 77	-1	-1
+CUSTOM_78	Custom 78	-1	-1
+CUSTOM_79	Custom 79	-1	-1
+CUSTOM_80	Custom 80	-1	-1
+CUSTOM_81	Custom 81	-1	-1
+CUSTOM_82	Custom 82	-1	-1
+CUSTOM_83	Custom 83	-1	-1
+CUSTOM_84	Custom 84	-1	-1
+CUSTOM_85	Custom 85	-1	-1
+CUSTOM_86	Custom 86	-1	-1
+CUSTOM_87	Custom 87	-1	-1
+CUSTOM_88	Custom 88	-1	-1
+CUSTOM_89	Custom 89	-1	-1
+CUSTOM_90	Custom 90	-1	-1
+CUSTOM_91	Custom 91	-1	-1
+CUSTOM_92	Custom 92	-1	-1
+CUSTOM_93	Custom 93	-1	-1
+CUSTOM_94	Custom 94	-1	-1
+CUSTOM_95	Custom 95	-1	-1
+CUSTOM_96	Custom 96	-1	-1
+DEEPSLATE	Deepslate	1	26
+TUFF	Tuff	1	27
+BASALT	Basalt	8	37
+BLACKSTONE	Blackstone	8	38
+SOUL_SOIL	Soul Soil	8	40
+WARPED_NYLIUM	Warped Nylium	8	42
+CRIMSON_NYLIUM	Crimson Nylium	8	43
+CALCITE	Calcite	1	21
+MUD	Mud	1	7
+BARE_BEACHES	Bare Beaches	16	-1
+MOSS	Moss	1	6
+PALE_MOSS	Pale Moss	1	-1

@@ -2,6 +2,7 @@
 //! WorldIO.load, World2 dimension anchors and Tile's persistent buffers.
 pub mod import;
 mod layer_settings;
+mod properties;
 mod save;
 pub mod scripted;
 use crate::{
@@ -17,7 +18,7 @@ use std::{
     io::{Cursor, Read, Seek},
 };
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct Anchor {
     pub dim: i32,
     pub role: String,

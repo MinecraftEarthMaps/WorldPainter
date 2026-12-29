@@ -253,6 +253,8 @@ impl Graph {
         self.s.set_field(h, "world", Ref(world))?;
         self.s
             .set_field(h, "minecraftSeed", Number(p.minecraft_seed))?;
+        self.s
+            .set_field(h, "bottomless", Number(d.bottomless.into()))?;
         self.s.set_field(h, "populate", Number(d.populate.into()))?;
         let mut custom = self.s.list(self.s.reference(h, "customLayers"))?;
         for key in used {
@@ -268,7 +270,10 @@ impl Graph {
         if imported {
             let factory = self.import_factory(p)?;
 
-            let name = self.text("Surface");
+            let mut name = self.s.reference(h, "name");
+            if name == Handle::default() {
+                name = self.text("Surface");
+            }
             let attributes = self.map(vec![])?;
             let overlays = self.list(vec![])?;
             let anchor = self.get("surface")?;
@@ -294,7 +299,9 @@ impl Graph {
                 }
             }
             self.s.set_field(h, "biomesConverted", Number(1))?;
-            self.s.set_field(h, "scale", Float(1.))?;
+            if self.s.field(h, "scale").is_none() {
+                self.s.set_field(h, "scale", Float(1.))?;
+            }
             self.s.set_field(h, "overlayScale", Float(1.))?;
             self.s.set_field(h, "overlayTransparency", Float(0.5))?;
             let mut settings = self.s.entries(self.s.reference(h, "layerSettings"))?;
@@ -364,10 +371,14 @@ impl World2 {
             for (k, v) in [
                 ("platform", platform),
                 ("history", history),
-                ("borderSettings", graph.get("border")?),
                 ("upIs", graph.get("north")?),
             ] {
                 graph.s.set_field(source, k, Ref(v))?;
+            }
+            if graph.s.reference(source, "borderSettings") == Handle::default() {
+                graph
+                    .s
+                    .set_field(source, "borderSettings", Ref(graph.get("border")?))?;
             }
             if graph.s.reference(source, "gameTypeObj") == Handle::default() {
                 graph
@@ -380,7 +391,9 @@ impl World2 {
                 ("dontAskToConvertToAnvil", 1),
                 ("biomeAlgorithm", -1),
             ] {
-                graph.s.set_field(source, k, Number(v))?;
+                if graph.s.field(source, k).is_none() {
+                    graph.s.set_field(source, k, Number(v))?;
+                }
             }
         }
         if graph.s.reference(source, "mixedMaterials") == Handle::default()

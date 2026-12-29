@@ -40,10 +40,14 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
         return builder;
     }
     const terrainValues = call("terrainCatalog").trimEnd().split("\n").map((line,ordinal) => {
-        const [key,label] = line.split("\t");
+        const [key,label,biome,pick] = line.split("\t");
         const index = key.startsWith("CUSTOM_") ? Number(key.slice(7))-1 : -1;
         return Object.freeze({
-            name: () => key, ordinal: () => ordinal, getName: () => label, toString: () => key,
+            name: () => key, ordinal: () => ordinal, toString: () => key,
+            getName: () => index < 0 ? label : (customMaterials[index]?.getName() ?? label),
+            getDefaultBiome: () => index < 0 ? Number(biome) : customMaterials[index].getBiome(),
+            isConfigured: () => index < 0 || customMaterials[index] != null,
+            pick: Number(pick),
             isCustom: () => index >= 0,
             getCustomTerrainIndex() {
                 if (index < 0) throw new Error("Not a custom terrain");
@@ -63,6 +67,10 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
         if (typeof Terrain[key]?.ordinal !== "function") throw new Error("Unknown terrain " + key);
         return Terrain[key];
     };
+    Terrain.PICK_LIST = Object.freeze(terrainValues.filter(t => t.pick >= 0).sort((a,b) => a.pick-b.pick));
+    Terrain.getConfiguredValues = () => Terrain.PICK_LIST.concat(Terrain.VALUES
+        .filter(t => t.isCustom() && t.isConfigured())
+        .sort((a,b) => a.getName() < b.getName() ? -1 : a.getName() > b.getName() ? 1 : 0));
     Terrain.CUSTOM_TERRAIN_COUNT = 96;
     const customMaterials = Array(Terrain.CUSTOM_TERRAIN_COUNT).fill(null);
     Terrain.getCustomMaterial = i => customMaterials[i];
@@ -129,12 +137,73 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
         Tile.prototype["getLowest"+prefix+"Height"] = function() { return this[range]()[0]; };
         Tile.prototype["getHighest"+prefix+"Height"] = function() { return this[range]()[1]; };
     }
+    function enumType(names) {
+        const values = names.map((name,ordinal) => Object.freeze({
+            name: () => name, ordinal: () => ordinal, toString: () => name,
+            toJSON: () => name, equals(other) { return this === other; }
+        }));
+        return Object.freeze({...Object.fromEntries(values.map(v => [v.name(),v])),
+            values: () => values.slice(),
+            valueOf(name) {
+                const item = values.find(v => v.name() === String(name));
+                if (!item) throw new Error("Unknown enum value " + name);
+                return item;
+            }
+        });
+    }
+    const GameType = enumType(["SURVIVAL","CREATIVE","ADVENTURE","HARDCORE"]);
+    const Role = enumType(["DETAIL","MASTER","CAVE_FLOOR","FLOATING_FLOOR"]);
+    class Anchor {
+        constructor(dim,role,invert,id) {
+            this.dim = Number(dim);
+            this.role = Role.valueOf(role);
+            this.invert = !!invert;
+            this.id = Number(id);
+        }
+        static from(a) { return new Anchor(a.dim,a.role,a.invert,a.id); }
+        getDefaultName() {
+            let name = ["Surface","Nether","End"][this.dim] ?? ("Dimension "+this.dim);
+            name += [""," Master"," Cave Floor"," Floating Floor"][this.role.ordinal()];
+            return name + (this.invert ? " Ceiling" : "") + (this.id ? " "+this.id : "");
+        }
+        equals(a) { return a instanceof Anchor && a.dim === this.dim && a.role === this.role && a.invert === this.invert && a.id === this.id; }
+        toString() { return this.dim+" "+this.role+(this.invert ? " CEILING" : "")+(this.id ? " "+this.id : ""); }
+    }
+    ["NORMAL","NETHER","END"].forEach((key,i) => {
+        Anchor[key+"_DETAIL"] = Object.freeze(new Anchor(i,Role.DETAIL,false,0));
+        Anchor[key+"_DETAIL_CEILING"] = Object.freeze(new Anchor(i,Role.DETAIL,true,0));
+    });
+    Anchor.NORMAL_MASTER = Object.freeze(new Anchor(0,Role.MASTER,false,0));
+    class BorderSettings {
+        constructor(settings={},update=null) {
+            this.data = {centreX:0,centreY:0,size:60000000,safeZone:5,warningBlocks:5,warningTime:15,
+                sizeLerpTarget:60000000,sizeLerpTime:0,damagePerBlock:Math.fround(0.2),...settings};
+            this.update = update;
+            this.changes = 0;
+        }
+        clone() { return new BorderSettings(this.data); }
+        getChangeNo() { return this.changes; }
+    }
+    for (const key of Object.keys(new BorderSettings().data)) {
+        const suffix = key[0].toUpperCase()+key.slice(1);
+        BorderSettings.prototype["get"+suffix] = function() { return this.data[key]; };
+        BorderSettings.prototype["set"+suffix] = function(n) {
+            const v = key === "damagePerBlock" ? Math.fround(n) : Number(n);
+            if (v !== this.data[key]) {
+                this.update?.("border."+key,v);
+                this.data[key] = v;
+                this.changes++;
+            }
+        };
+    }
     const dimensionIds = new WeakMap();
     function dimension(world, id) {
         const finish = (dir,x,y,sediment) => invoke("finish", String(dir), [x,y,Number(sediment)]);
         const invoke = (method, ...args) => call("dimension", world, id, method, ...args);
         if (!invoke("exists")) return null;
-        const setWater = __waterWriter(world,id);
+        const setWater = __waterWriter(world,JSON.stringify(id));
+        id.defaults = name => invoke("defaultSettings",name);
+        Object.freeze(id);
         const api = {
             finish,
             setWaterLevelAt(x,y,z) {
@@ -144,8 +213,14 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
             },
             getMinHeight: () => invoke("getMinHeight"),
             getMaxHeight: () => invoke("getMaxHeight"),
-            getAnchor: () => ({dim:id < 0 ? ~id : id, invert:id < 0, role:"DETAIL", id:0,
-                defaults: name => invoke("defaultSettings",name)}),
+            getAnchor: () => id,
+            getName: () => invoke("getName") ?? id.getDefaultName(),
+            setName: name => invoke("setProperty","name",String(name)),
+            getScale: () => invoke("getScale"),
+            setScale: n => invoke("setProperty","scale",Number(n)),
+            isBottomless: () => invoke("isBottomless"),
+            setBottomless: enabled => invoke("setProperty","bottomless",!!enabled),
+            setCeilingHeight: n => invoke("setProperty","ceilingHeight",Number(n)),
             getWorld: () => worldObjects.get(world),
             getLayerSettings(layer) {
                 const name = layer.getName();
@@ -221,22 +296,115 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
     }
     const worlds = new WeakMap();
     const worldObjects = new Map();
-    function wrapWorld({index, name}) {
+    const worldMaterials = new WeakMap();
+    const MaterialMode = enumType(["SIMPLE","BLOBS","NOISE","LAYERED"]);
+    function mixedMaterial(m) {
+        if (m == null) return null;
+        let rows;
+        function getRows() {
+            if (!rows) {
+                if (m.material) rows = [{material:m.material,occurrence:3,scale:1}];
+                else rows = call("materialRows",m.reference,m.index).map(({state,occurrence,scale}) => {
+                    const [name,props] = state.split("[");
+                    const properties = props ? Object.fromEntries(props.slice(0,-1).split(",").map(p => p.split("="))) : {};
+                    return {material:Material.get(name.includes(":") ? name : "minecraft:"+name,properties),occurrence,scale};
+                });
+            }
+            return rows;
+        }
+        return Object.assign(m,{
+            getRows, getSingleMaterial: () => m.getMode() === MaterialMode.SIMPLE ? getRows()[0].material : null,
+            getPatternHeight: () => m.getMode() === MaterialMode.LAYERED ? getRows().reduce((n,r) => n+r.occurrence,0) : 0,
+            getScale: () => m.scale ?? 1, isRepeat: () => !!m.repeat,
+            getLayerXSlope: () => m.xSlope ?? 0, getLayerYSlope: () => m.ySlope ?? 0,
+            getName: () => m.name, getColour: () => m.colour ?? null, getBiome: () => m.biome ?? -1,
+            getMode: () => MaterialMode.valueOf(m.mode ?? "SIMPLE"), toString: () => m.name
+        });
+    }
+    function install(world,material,slot) {
+        const index = worlds.get(world);
+        if (index == null) throw new Error("world not set");
+        let paletteIndex;
+        if (material == null || material.reference != null)
+            paletteIndex = call("installReference",index,material?.reference ?? null,slot);
+        else if (material.material)
+            paletteIndex = call("installSimple",index,material.name,material.material,slot);
+        else paletteIndex = call("installTerrain",index,material.index,slot);
+        worldMaterials.get(world)[Terrain.VALUES[paletteIndex].getCustomTerrainIndex()] = material;
+        return paletteIndex;
+    }
+    function wrapWorld({index}) {
+        const props = call("worldProperties",index);
+        const anchors = props.anchors.map(Anchor.from);
         const dimensions = new Map();
-        const world = {getName: () => name, getDimension(id) {
-            if (typeof id === "object") id = id.invert ? ~id.dim : id.dim;
-            id = Number(id);
-            if (!dimensions.has(id)) dimensions.set(id, dimension(index,id));
-            return dimensions.get(id);
-        }};
-        world.getMixedMaterial = i => {
-            const name = call("mixedMaterial",index,Number(i));
-            return name == null ? null : {getName: () => name, name, world:index, slot:i};
+        const update = (key,value) => call("worldSet",index,key,value);
+        const border = new BorderSettings(props.border,update);
+        function resolve(value) {
+            if (value == null) return null;
+            if (typeof value === "object") return anchors.find(a => a.equals(value)) ?? null;
+            const i = Number(value);
+            if (!Number.isInteger(i) || i < -3 || i > 2) return null;
+            return anchors.find(a => a.role === Role.DETAIL && a.id === 0 && (a.invert ? ~a.dim : a.dim) === i) ?? null;
+        }
+        let spawn = new Point(...props.spawnPoint);
+        let spawnDim = props.spawnPointDimension && Anchor.from(props.spawnPointDimension);
+        const world = {
+            getName: () => props.name,
+            setName(n) {
+                if (n == null) throw new TypeError("name required");
+                update("name",String(n));
+                props.name = String(n);
+            },
+            getMinHeight: () => props.minHeight,
+            getMaxHeight: () => props.maxHeight,
+            getPlatform: () => platforms.find(p => p.id === props.platform) ?? null,
+            getTileCoordinates(x,y) {
+                const [u,v] = coordinates(x,y);
+                return new Point(u>>7,v>>7);
+            },
+            getBorderSettings: () => border,
+            getGameType: () => GameType.valueOf(props.gameType),
+            setGameType(mode) {
+                const key = GameType.valueOf(mode).name();
+                update("gameType",key);
+                props.gameType = key;
+            },
+            getDifficulty: () => props.difficulty,
+            setDifficulty(n) { update("difficulty",Number(n)); props.difficulty = Number(n); },
+            getSpawnPoint: () => spawn,
+            setSpawnPoint(p) {
+                update("spawnPoint",coordinates(p));
+                spawn = p;
+            },
+            getSpawnPointDimension: () => spawnDim,
+            setSpawnPointDimension(a) {
+                update("spawnPointDimension",a ?? null);
+                spawnDim = a ?? null;
+            },
+            isDimensionPresent: a => resolve(a) !== null,
+            getDimension(value) {
+                const a = resolve(value);
+                if (!a) return null;
+                if (!dimensions.has(a)) dimensions.set(a,dimension(index,a));
+                return dimensions.get(a);
+            },
+            getDimensions: () => readOnlyList(anchors.map(a => world.getDimension(a))),
+            getDimensionsWithRole: (role,invert,id) => readOnlyList(anchors
+                .filter(a => a.role === Role.valueOf(role) && a.invert === !!invert && a.id === Number(id))
+                .map(a => world.getDimension(a)))
         };
-        world.getPlatform = () => {
-            const id = call("dimension", index, 0, "getPlatform");
-            return platforms.find(p => p.id === id) ?? null;
-        };
+        for (const key of ["allowCheats","mapFeatures","createGoodiesChest","allowMerging","extendedBlockIds"]) {
+            const suffix = key[0].toUpperCase()+key.slice(1);
+            world["is"+suffix] = () => props[key];
+            world["set"+suffix] = value => { update(key,!!value); props[key] = !!value; };
+        }
+        const materials = call("mixedMaterials",index).map(mixedMaterial);
+        worldMaterials.set(world,materials);
+        function checkSlot(i) {
+            if (!Number.isInteger(i) || i<0 || i>=materials.length) throw new RangeError("Invalid mixed material index");
+        }
+        world.getMixedMaterial = i => { checkSlot(Number(i)); return materials[Number(i)]; };
+        world.setMixedMaterial = (i,m) => { checkSlot(Number(i)); install(world,m ?? null,Number(i)+1); };
         worlds.set(world, index);
         worldObjects.set(index, world);
         return world;
@@ -406,15 +574,11 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
         applyTerrain: terrain => mapping("applyTerrain", terrain),
         getLayer: () => operation("getLayer", ["fromFile","withName","fromWorld"], o =>
             wrapLayer(call("getLayer", worlds.get(o.fromWorld), o.withName, o.fromFile))),
-        getTerrain: () => operation("getTerrain", ["fromFile"], o => {
-            const material = call("getTerrain", o.fromFile);
-            material.getName = () => material.name;
-            return material;
-        }),
-        installCustomTerrain: terrain => operation("installCustomTerrain", ["inSlot","toWorld"], o =>
-            terrain.material
-                ? call("installSimple", worlds.get(o.toWorld), terrain.name, terrain.material, Number(o.inSlot ?? 0))
-                : call("installTerrain", worlds.get(o.toWorld), terrain.index, Number(o.inSlot ?? 0))),
+        getTerrain: () => operation("getTerrain", ["fromFile"], o => mixedMaterial(call("getTerrain",o.fromFile))),
+        installCustomTerrain(terrain) {
+            if (terrain == null) throw new Error("terrain may not be null");
+            return operation("installCustomTerrain", ["inSlot","toWorld"], o => install(o.toWorld,terrain,Number(o.inSlot ?? 0)));
+        },
         commandLine: true, checkGoCalled,
         // Only GUI ScriptingContext exposes an interrupt source. The command
         // line process uses normal OS signal termination.
@@ -437,9 +601,20 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
         getWorld: () => operation("getWorld", ["fromFile"], o => wrapWorld(call("getWorld", o.fromFile))),
         saveWorld: world => operation("saveWorld", ["toFile"], o => {
             if (o.toFile == null) throw new Error("Missing project filename");
+            world.setSpawnPoint(world.getSpawnPoint());
             call("saveWorld", worlds.get(world), String(o.toFile));
         }),
-        exportWorld: world => operation("exportWorld", ["toDirectory"], o => call("exportWorld", worlds.get(world), o.toDirectory)),
+        exportWorld(world) {
+            if (!worlds.has(world)) throw new Error("world may not be null");
+            const dir = call("defaultExportDirectory");
+            return operation("exportWorld", ["toDirectory"], o => {
+                const index = worlds.get(world);
+                // ExportWorldOp also refreshes Terrain's static registry for subsequent script operations.
+                for (let i=0; i<customMaterials.length; i++) Terrain.setCustomMaterial(i,world.getMixedMaterial(i));
+                world.setSpawnPoint(world.getSpawnPoint());
+                return call("exportWorld",index,String(o.toDirectory ?? dir));
+            });
+        },
         createWorld() {
             let image;
             const opts = {};
@@ -558,8 +733,8 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
         }
     };
     Material["get(java.lang.String,java.util.Map)"] = Material.get;
-    const MixedMaterial = {create(name, material) {
-        return {name, material, getName: () => name};
+    const MixedMaterial = {Mode:MaterialMode,create(name, material) {
+        return mixedMaterial({name, material});
     }};
     // Plants.ALL_PLANTS indices are persisted in PlantLayer.settings.
     const plantNames = call("plantNames");
@@ -817,6 +992,13 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
     }
     TileRenderer.LightOrigin = Object.fromEntries(["NORTHWEST","NORTHEAST","SOUTHEAST","SOUTHWEST","ABOVE"].map(k => [k,k]));
     const types = new Map([
+        ["org.pepsoft.worldpainter.GameType", GameType],
+        ["org.pepsoft.worldpainter.World2", {BorderSettings}],
+        ["org.pepsoft.worldpainter.World2$BorderSettings", BorderSettings],
+        ["org.pepsoft.worldpainter.Dimension", {Anchor,Role}],
+        ["org.pepsoft.worldpainter.Dimension$Anchor", Anchor],
+        ["org.pepsoft.worldpainter.Dimension$Role", Role],
+        ["org.pepsoft.worldpainter.Constants", {DIM_NORMAL:0,DIM_NETHER:1,DIM_END:2,TILE_SIZE:128,TILE_SIZE_BITS:7,TILE_SIZE_MASK:127}],
         ["java.awt.image.BufferedImage", BufferedImage],
         ["javax.imageio.ImageIO", ImageIO],
         ["java.awt.RenderingHints", RenderingHints],
@@ -845,6 +1027,7 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
         ["java.util.Arrays", {asList: items => items}],
         ["org.pepsoft.minecraft.Material", Material],
         ["org.pepsoft.worldpainter.MixedMaterial", MixedMaterial],
+        ["org.pepsoft.worldpainter.MixedMaterial$Mode", MaterialMode],
         ["org.pepsoft.worldpainter.layers.plants.Plants", Plants],
         ["org.pepsoft.worldpainter.layers.plants.PlantLayer", PlantLayer],
         ["org.pepsoft.worldpainter.layers.plants.PlantLayer$PlantSettings", PlantSettings],

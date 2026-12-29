@@ -12,6 +12,7 @@ mod assets;
 mod bitmap;
 mod canvas;
 mod dimension;
+mod export;
 mod filters;
 mod finish;
 mod forest;
@@ -129,9 +130,9 @@ fn run() -> Result<()> {
         let water = host.clone();
         globals.set(
             "__waterWriter",
-            Func::from(move |world: usize, id: i32| {
+            Func::from(move |world: usize, id: String| {
                 let host = water.clone();
-                let anchor = mapping::anchor(id).ok();
+                let anchor = serde_json::from_str::<wp_slope::world_io::Anchor>(&id).ok();
                 Func::from(move |x: i32, y: i32, z: i32| {
                     let Some(anchor) = &anchor else {
                         return Some("invalid dimension".to_owned());

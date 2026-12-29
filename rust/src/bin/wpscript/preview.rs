@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! TileRenderer for detail dimensions. The raster and palette stay native
 //! across renderTile calls. Only handles and tile coordinates cross into JS.
-use super::{canvas::Canvas, mapping::anchor};
+use super::canvas::Canvas;
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap};
 use wp_slope::{
@@ -117,8 +117,7 @@ pub struct Renderer {
     absent: Option<Layer>,
 }
 impl Renderer {
-    pub fn new(world: usize, id: i32, w: &World2, custom: &[u8]) -> Result<Self> {
-        let anchor = anchor(id)?;
+    pub fn new(world: usize, anchor: Anchor, w: &World2, custom: &[u8]) -> Result<Self> {
         let project = w.dimensions.get(&anchor).ok_or("missing dimension")?;
         let palette = NamedPalette::new(project.dimension.seed());
         let mut r = Self {
@@ -184,6 +183,7 @@ impl Renderer {
         m: &serde_json::Value,
         worlds: &[World2],
         files: &[Vec<u8>],
+        refs: &[(usize, Handle)],
     ) -> Result<()> {
         let terrain = Terrain::from_enum_name(&format!("CUSTOM_{}", slot + 1))
             .ok_or("invalid terrain slot")?;
@@ -197,18 +197,17 @@ impl Renderer {
                 .unwrap_or(0xff00ff);
             self.fixed.insert(terrain, colour);
         } else if let Some(i) = m["index"].as_u64() {
+            if let Some(c) = m["colour"].as_i64() {
+                self.fixed.insert(terrain, c as u32);
+            }
             let data = files.get(i as usize).ok_or("missing terrain file")?;
             self.palette
                 .install_terrain((slot + 1) as u8, data.as_slice())?;
         } else {
-            let wi: usize = serde_json::from_value(m["world"].clone())?;
-            let source: usize = serde_json::from_value(m["slot"].clone())?;
+            let i: usize = serde_json::from_value(m["reference"].clone())?;
+            let &(wi, h) = refs.get(i).ok_or("missing mixed material")?;
             let w = worlds.get(wi).ok_or("missing material world")?;
             let s = &w.stream;
-            let h = s
-                .elements(s.reference(w.source, "mixedMaterials"))
-                .nth(source)
-                .ok_or("missing mixed material")?;
             self.palette.bind_custom(terrain, w, h)?;
             if let Some(c) = s.number(s.reference(h, "colour"), "value") {
                 self.fixed.insert(terrain, c as u32);

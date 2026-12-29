@@ -298,6 +298,29 @@ impl World2 {
         }
         self.install_material(h, slot)
     }
+    /// A material reference remains valid after its slot is reassigned.
+    /// Cross-world installs copy only the referenced material graph.
+    pub fn install_project_material(
+        &mut self,
+        source: Option<&World2>,
+        h: Handle,
+        slot: i32,
+    ) -> Result<i32> {
+        let stream = source.map_or(&self.stream, |w| &w.stream);
+        if h == Handle::default() {
+            if !(1..=96).contains(&slot) {
+                return Err("invalid custom terrain slot".into());
+            }
+        } else if stream.class_name(h) != Some("org.pepsoft.worldpainter.MixedMaterial") {
+            return Err("expected MixedMaterial".into());
+        }
+        let local = if let Some(w) = source {
+            self.stream.import_graph(&w.stream, h)?
+        } else {
+            h
+        };
+        self.install_material(local, slot)
+    }
     pub(super) fn install_material(&mut self, h: Handle, slot: i32) -> Result<i32> {
         let s = &mut self.stream;
         let array = s.reference(self.source, "mixedMaterials");

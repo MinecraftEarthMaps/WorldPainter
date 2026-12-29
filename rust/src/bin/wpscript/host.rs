@@ -9,7 +9,7 @@ use std::{
 use wp_slope::{
     anvil::Result,
     export_settings::WorldExportSettings,
-    object_stream::Stream,
+    object_stream::{Handle, Stream},
     tile::POPULATE,
     world_export::backup::Backup,
     world_io::{Anchor, World2},
@@ -20,11 +20,27 @@ pub struct Host {
     worlds: Vec<World2>,
     layers: Vec<super::assets::LayerAsset>,
     terrains: Vec<Vec<u8>>,
+    material_refs: Vec<(usize, Handle)>,
     bitmaps: Vec<Option<super::bitmap::Bitmap>>,
     configs: Vec<(Vec<u8>, usize)>,
     selected: Option<usize>,
     images: Vec<Option<super::canvas::Canvas>>,
     renderers: Vec<Option<super::preview::Renderer>>,
+}
+fn material_info(s: &Stream, h: Handle) -> Value {
+    let mode = s.text(s.reference(h, "mode")).unwrap_or_else(|| {
+        if s.elements(s.reference(h, "rows")).count() == 1 {
+            "SIMPLE"
+        } else if s.number(h, "noise").unwrap_or(0) != 0 {
+            "NOISE"
+        } else {
+            "BLOBS"
+        }
+    });
+    json!({"name":s.text(s.reference(h,"name")).unwrap_or(""),
+        "biome":s.number(h,"biome").unwrap_or(-1),"colour":s.number(s.reference(h,"colour"),"value"),
+        "mode":mode,"scale":s.real(h,"scale",1.),"repeat":s.number(h,"repeat").unwrap_or(0)!=0,
+        "xSlope":s.real(h,"layerXSlope",0.),"ySlope":s.real(h,"layerYSlope",0.)})
 }
 fn index(v: &Value) -> Result<usize> {
     Ok(v.as_u64().ok_or("invalid scripting handle")?.try_into()?)
@@ -99,20 +115,81 @@ impl Host {
                     .unwrap_or(0xff00ff);
                 Ok(json!(colour))
             }
-            "mixedMaterial" => {
-                let world = self.worlds.get(index(&a[1])?).ok_or("missing world")?;
+            "worldProperties" => Ok(self
+                .worlds
+                .get(index(&a[1])?)
+                .ok_or("missing world")?
+                .script_properties()),
+            "worldSet" => {
+                self.worlds
+                    .get_mut(index(&a[1])?)
+                    .ok_or("missing world")?
+                    .set_script_property(string(&a[2])?, &a[3])?;
+                Ok(Value::Null)
+            }
+            "mixedMaterials" => {
+                let wi = index(&a[1])?;
+                let world = self.worlds.get(wi).ok_or("missing world")?;
                 let s = &world.stream;
-                let slot = index(&a[2])?;
-                if slot >= 96 {
-                    return Err("invalid custom material slot".into());
-                }
-                let h = s
+                let mut slots = vec![Value::Null; 96];
+                for (i, h) in s
                     .elements(s.reference(world.source, "mixedMaterials"))
-                    .nth(slot)
-                    .unwrap_or_default();
-                Ok(json!(
-                    (h != Default::default()).then(|| s.text(s.reference(h, "name")).unwrap_or(""))
-                ))
+                    .take(96)
+                    .enumerate()
+                {
+                    if h == Handle::default() {
+                        continue;
+                    }
+                    slots[i] = material_info(s, h);
+                    slots[i]["reference"] = json!(self.material_refs.len());
+                    self.material_refs.push((wi, h));
+                }
+                Ok(Value::Array(slots))
+            }
+            "materialRows" => {
+                let file;
+                let (s, h) = if a[1].is_null() {
+                    let data = self.terrains.get(index(&a[2])?).ok_or("unknown terrain")?;
+                    file = Stream::read(flate2::read::GzDecoder::new(data.as_slice()))?;
+                    (&file, *file.roots.first().ok_or("empty terrain")?)
+                } else {
+                    let &(wi, h) = self
+                        .material_refs
+                        .get(index(&a[1])?)
+                        .ok_or("unknown material")?;
+                    (&self.worlds[wi].stream, h)
+                };
+                let mut rows = Vec::new();
+                for row in s.elements(s.reference(h, "rows")) {
+                    let state = s.material_state(s.reference(row, "material"))?;
+                    rows.push(json!({"state":state,"occurrence":s.number(row,"occurrence").unwrap_or(0),"scale":s.real(row,"scale",1.)}));
+                }
+                Ok(Value::Array(rows))
+            }
+            "installReference" => {
+                let target = index(&a[1])?;
+                let (source, h) = if a[2].is_null() {
+                    (target, Handle::default())
+                } else {
+                    *self
+                        .material_refs
+                        .get(index(&a[2])?)
+                        .ok_or("unknown material reference")?
+                };
+                let slot = serde_json::from_value(a[3].clone())?;
+                let terrain = if source == target {
+                    self.worlds
+                        .get_mut(target)
+                        .ok_or("missing world")?
+                        .install_project_material(None, h, slot)?
+                } else {
+                    let [origin, dest] = self
+                        .worlds
+                        .get_disjoint_mut([source, target])
+                        .map_err(|_| "missing material world")?;
+                    dest.install_project_material(Some(origin), h, slot)?
+                };
+                Ok(json!(terrain))
             }
             "newImage" => {
                 let image = super::canvas::Canvas::new(index(&a[1])?, index(&a[2])?)?;
@@ -181,7 +258,7 @@ impl Host {
                     .iter()
                     .enumerate()
                 {
-                    renderer.register(i, m, &self.worlds, &self.terrains)?;
+                    renderer.register(i, m, &self.worlds, &self.terrains, &self.material_refs)?;
                 }
                 self.renderers.push(Some(renderer));
                 Ok(json!(self.renderers.len() - 1))
@@ -298,8 +375,8 @@ impl Host {
                 if s.class_name(h) != Some("org.pepsoft.worldpainter.MixedMaterial") {
                     return Err("invalid terrain file".into());
                 }
-                let result =
-                    json!({"index":self.terrains.len(),"name":s.text(s.reference(h,"name"))});
+                let mut result = material_info(&s, h);
+                result["index"] = json!(self.terrains.len());
                 self.terrains.push(bytes);
                 Ok(result)
             }
@@ -474,15 +551,14 @@ impl Host {
                 )?;
                 Ok(Value::Null)
             }
+            "defaultExportDirectory" => Ok(json!(super::export::default_directory())),
             "exportWorld" => {
                 let world = self.worlds.get(index(&a[1])?).ok_or("unknown world")?;
                 let dir = Path::new(string(&a[2])?);
                 if !dir.is_dir() {
                     return Err(format!("{} is not a directory", dir.display()).into());
                 }
-                let name = world
-                    .name
-                    .replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
+                let name = super::export::directory_name(&world.name);
                 if matches!(name.as_str(), "" | "." | "..") {
                     return Err("invalid world name".into());
                 }
@@ -533,11 +609,12 @@ impl Host {
                 } else {
                     None
                 };
-                let id = i32::try_from(a[2].as_i64().ok_or("invalid dimension")?)?;
-                let Ok(anchor) = super::mapping::anchor(id) else {
-                    return Ok(Value::Null);
-                };
-                match string(&a[3])? {
+                let anchor: Anchor = serde_json::from_value(a[2].clone())?;
+                match method {
+                    "setProperty" => {
+                        world.set_dimension_property(&anchor, string(&a[4])?, &a[5])?;
+                        return Ok(Value::Null);
+                    }
                     "getLayerSettings" | "defaultSettings" => {
                         return world.script_settings(
                             &anchor,
@@ -548,12 +625,6 @@ impl Host {
                     "setLayerSettings" => {
                         world.set_script_settings(&anchor, string(&a[4])?, &a[5])?;
                         return Ok(Value::Null);
-                    }
-                    "getPlatform" => {
-                        let s = &world.stream;
-                        return Ok(json!(
-                            s.text(s.reference(s.reference(world.source, "platform"), "id"))
-                        ));
                     }
                     _ => {}
                 }
@@ -588,6 +659,13 @@ impl Host {
                         let source = project.source;
                         world.set_java_settings(source, serde_json::from_value(a[4].clone())?)?;
                     }
+                    "getName" => {
+                        return Ok(json!(world
+                            .stream
+                            .text(world.stream.reference(project.source, "name"))))
+                    }
+                    "getScale" => return Ok(json!(world.stream.real(project.source, "scale", 1.))),
+                    "isBottomless" => return Ok(json!(d.bottomless)),
                     "getMinHeight" => return Ok(json!(d.build_limits().0)),
                     "getMaxHeight" => return Ok(json!(d.build_limits().1)),
                     "exists" => return Ok(json!(true)),

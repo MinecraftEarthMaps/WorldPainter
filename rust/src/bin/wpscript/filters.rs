@@ -19,7 +19,7 @@ pub enum Spec {
     },
     Default {
         steps: Vec<(String, Option<i32>, Option<usize>)>,
-        dimension: Option<(usize, i32)>,
+        dimension: Option<Key>,
     },
 }
 enum Stage<'a> {
@@ -56,7 +56,7 @@ impl<'a> Chain<'a> {
                     }
                     // MappingOp binds only top-level DefaultFilter instances.
                     // A nested selector retains its own setDimension binding.
-                    let (id, dim) = dimension.ok_or("filter has no dimension")?;
+                    let (id, dim) = dimension.clone().ok_or("filter has no dimension")?;
                     let world = worlds.get_mut(id).ok_or("unknown filter world")?;
                     let mut filter = ScriptFilter::default();
                     for (name, n, i) in steps {
@@ -72,7 +72,7 @@ impl<'a> Chain<'a> {
                         filter.push(name, *n, layer)?;
                     }
                     filter.bind_world(world);
-                    let source = key((id, dim))?;
+                    let source = (id, dim);
                     if Some(&source) != dest.as_ref() {
                         sources.push((stages.len(), source));
                     }
