@@ -72,8 +72,16 @@ dimensions. Both `visitTiles()` and `visitTilesForEditing()` accept filters,
 brush bounds and progress callbacks. They snapshot tile coordinates before
 calling the visitor. As in Java, `forFilter()` can skip whole tiles, but the
 visitor must still apply the filter to individual blocks. Block and chunk
-selection masks persist in saved projects. Event inhibition tracks nesting
-during edits. Java listener notifications are not implemented.
+selection masks persist in saved projects.
+
+Scripts can register `Tile.Listener` and `Dimension.Listener` callbacks for
+direct cell edits, layer clears, tile additions and removals, and transforms.
+Nested tile inhibition delays notifications until the outermost release.
+Mapping operations with active tile listeners run in WorldPainter's X-major
+order so a callback can affect later cells. Deferred notifications are grouped
+by tile. Without live listeners, independent tile mappings can run in parallel.
+Change tracking is incomplete for settings, theme application and other bulk
+operations. Overlay notifications and undo events are not implemented.
 
 Scripts can create and edit `TunnelLayer` objects, including their ordered
 floor and roof decoration lists. The floor update methods operate on an

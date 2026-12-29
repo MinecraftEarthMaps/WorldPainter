@@ -126,9 +126,10 @@ pub fn cell(d: &mut Dimension, method: &str, a: &Value) -> Result<Value> {
             if d.tile(x, y).is_none() {
                 return Err("missing tile".into());
             }
-            d.ensure_tile(x, y)
-                .set_min_max_height(min, max, transform)?;
-            Value::Null
+            let tile = d.ensure_tile(x, y);
+            let changed = tile.build_limits() != (min, max) || transform.is_some();
+            tile.set_min_max_height(min, max, transform)?;
+            Value::Bool(changed)
         }
         "tileRanges" => {
             let tile = d.tile(x, y).ok_or("missing tile")?;
@@ -155,8 +156,10 @@ pub fn cell(d: &mut Dimension, method: &str, a: &Value) -> Result<Value> {
                         t.set_terrain(u, v, ordinal);
                     }
                 }
+                Value::Bool(true)
+            } else {
+                Value::Bool(false)
             }
-            Value::Null
         }
         _ => return Err(format!("unknown dimension method {method}").into()),
     })
@@ -176,6 +179,9 @@ pub fn layer(d: &mut Dimension, l: Layer, method: &str, a: &Value) -> Result<Val
             }
             let tile = d.ensure_tile(x, y);
             if method == "tileClearLayer" {
+                if !tile.layers().any(|key| key == l) {
+                    return Ok(Value::Bool(false));
+                }
                 tile.clear_layer(l);
             } else if bit {
                 let step = if l.size == DataSize::BitPerChunk {
@@ -191,23 +197,25 @@ pub fn layer(d: &mut Dimension, l: Layer, method: &str, a: &Value) -> Result<Val
             } else {
                 return Err("Layer is not bit sized".into());
             }
-            Value::Null
+            Value::Bool(true)
         }
         "getBitLayerValueAt" => json!(bit && d.value(l, x, y) != 0),
         "getLayerValueAt" => json!(if bit { l.default } else { d.value(l, x, y) }),
         "getBitLayerCount" if bit => json!(d.bit_count(l, x, y, int(arg)?)),
         "getDistanceToEdge" if bit => json!(f64::from(d.distance_to_edge(l, x, y, real(arg)?))),
-        "setBitLayerValueAt" if bit => {
-            d.set_value(l, x, y, flag(arg)?.into());
-            Value::Null
-        }
-        "setLayerValueAt" if !bit => {
-            let n = u8::try_from(int(arg)?)?;
+        "setBitLayerValueAt" | "setLayerValueAt" if bit == (method == "setBitLayerValueAt") => {
+            let Some((tile, u, v)) = d.at_mut(x, y) else {
+                return Ok(Value::Bool(false));
+            };
+            let n = if bit {
+                u8::from(flag(arg)?)
+            } else {
+                u8::try_from(int(arg)?)?
+            };
             if l.size == DataSize::Nibble && n > 15 {
                 return Err("invalid nibble value".into());
             }
-            d.set_value(l, x, y, n);
-            Value::Null
+            Value::Bool(tile.write_layer_value(l, u, v, n))
         }
         _ => return Err("incorrect access method for layer data size".into()),
     })

@@ -176,14 +176,13 @@ fn run(args: Vec<String>, dir: String) -> Result<()> {
             Func::from(move |world: usize, id: String| {
                 let host = water.clone();
                 let anchor = serde_json::from_str::<wp_slope::world_io::Anchor>(&id).ok();
-                Func::from(move |x: i32, y: i32, z: i32| {
-                    let Some(anchor) = &anchor else {
-                        return Some("invalid dimension".to_owned());
-                    };
+                Func::from(move |ctx: Ctx, x: i32, y: i32, z: i32| {
+                    let anchor = anchor.as_ref().ok_or_else(|| {
+                        rquickjs::Exception::throw_message(&ctx, "invalid dimension")
+                    })?;
                     host.borrow_mut()
                         .set_water(world, anchor, x, y, z)
-                        .err()
-                        .map(|e| e.to_string())
+                        .map_err(|e| rquickjs::Exception::throw_message(&ctx, &e.to_string()))
                 })
             }),
         )?;
@@ -287,6 +286,7 @@ fn run(args: Vec<String>, dir: String) -> Result<()> {
             ctx.eval::<(), _>(include_str!("tunnels.js"))?;
             ctx.eval::<(), _>(include_str!("entities.js"))?;
             ctx.eval::<(), _>(include_str!("brushes.js"))?;
+            ctx.eval::<(), _>(include_str!("events.js"))?;
             ctx.eval::<(), _>(include_str!("bindings.js"))?;
             let name = Path::new(&script)
                 .file_name()

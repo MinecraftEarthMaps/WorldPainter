@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! MappingOp. The scripting host sends one mapping per go(), never a
-//! cross-language call per block.
+//! MappingOp. Bulk edits stay native. With live Tile.Listener callbacks,
+//! resume the x-major scan after each observable write.
 use serde::Deserialize;
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc, Mutex,
+};
 use wp_slope::Heights;
 use wp_slope::{
     anvil::Result, dimension::Dimension, script_filter::ScriptFilter, terrain::Terrain, tile::*,
@@ -70,14 +73,57 @@ pub fn anchor(id: i32) -> Result<Anchor> {
         id: 0,
     })
 }
+// Unobserved edits need only a change number. Deferred listeners need
+// one record per touched tile, including default writes that inhibit the
+// tile without producing a layer notification.
+pub enum Changes {
+    Count(AtomicU64),
+    Deferred(Mutex<std::collections::BTreeMap<(i32, i32), u64>>),
+}
+impl Changes {
+    pub fn new(deferred: bool) -> Self {
+        if deferred {
+            Self::Deferred(Default::default())
+        } else {
+            Self::Count(AtomicU64::new(0))
+        }
+    }
+    fn record(&self, x: i32, y: i32, n: u64) {
+        match self {
+            Self::Count(count) => {
+                count.fetch_add(n, Ordering::Relaxed);
+            }
+            Self::Deferred(tiles) => *tiles.lock().unwrap().entry((x, y)).or_default() += n,
+        }
+    }
+    pub fn result(self) -> serde_json::Value {
+        match self {
+            Self::Count(n) => serde_json::json!(n.into_inner()),
+            Self::Deferred(tiles) => serde_json::json!(tiles
+                .into_inner()
+                .unwrap()
+                .into_iter()
+                .map(|((x, y), n)| (x, y, n))
+                .collect::<Vec<_>>()),
+        }
+    }
+}
+
+pub struct Plan {
+    pub request: Mapping,
+    layer: Option<Layer>,
+    image: Option<Arc<Heights>>,
+    bounds: Option<[i64; 4]>,
+    table: Vec<i32>,
+    colours: HashMap<u32, i32>,
+    grey: bool,
+    limit: i32,
+    constant: i32,
+    parallel_safe: bool,
+}
+
 impl Mapping {
-    pub fn apply(
-        &self,
-        d: &mut Dimension,
-        image: Option<Arc<Heights>>,
-        filter: &super::filters::Chain,
-        layer: Option<Layer>,
-    ) -> Result<()> {
+    pub fn prepare(self, image: Option<Arc<Heights>>, layer: Option<Layer>) -> Result<Plan> {
         let terrain = self.mode == "terrain";
         if !terrain && layer.is_none() {
             return Err("layer not specified".into());
@@ -147,46 +193,105 @@ impl Mapping {
             let [x, y, w, h] = r.map(i64::from);
             [x, y, x.wrapping_add(w), y.wrapping_add(h)]
         });
+        let parallel_safe =
+            (image.is_none() || grey) && (image.is_some() || valid(constant) || limit == 1);
+        Ok(Plan {
+            request: self,
+            layer,
+            image,
+            bounds,
+            table,
+            colours,
+            grey,
+            constant,
+            limit,
+            parallel_safe,
+        })
+    }
+}
+
+impl Plan {
+    fn sample(&self, x: i32, y: i32) -> Result<Option<i32>> {
+        let Some(image) = &self.image else {
+            return Ok(Some(self.constant));
+        };
+        if !self.grey {
+            return Ok(self.colours.get(&image.colour(x, y)?).copied());
+        }
         // Math.round(double) rounds ties towards positive infinity. Adding
         // 0.5 first can round the double immediately below 0.5 up to 1.
-        let sample = |x, y| {
-            let Some(image) = &image else {
-                return Some(constant);
-            };
-            let h = image.sample(x, y);
-            let floor = h.floor();
-            let n = floor as i64 + i64::from(h - floor >= 0.5);
-            table.get(n as usize).copied().filter(|&v| v != -1)
-        };
-        let write = |tile: &mut Tile, u, v, out| {
-            if let Some(l) = layer {
-                // Constants become booleans after feathering. Only image
-                // values are limited to 0/1 before applying the filter.
-                let out = if limit == 1 { i32::from(out != 0) } else { out };
-                if (self.mode == "higher" && i32::from(tile.value(l, u, v)) >= out)
-                    || (self.mode == "lower" && i32::from(tile.value(l, u, v)) <= out)
-                {
-                    return true;
-                }
-                if !(0..=limit).contains(&out) {
-                    return false;
-                }
-                tile.set_value(l, u, v, out as u8);
-            } else {
-                let Some(t) = Terrain::from_script_index(out) else {
-                    return false;
-                };
-                tile.set_terrain(u, v, t.0);
+        let h = image.sample(x, y);
+        let floor = h.floor();
+        let n = floor as i64 + i64::from(h - floor >= 0.5);
+        Ok(self.table.get(n as usize).copied().filter(|&v| v != -1))
+    }
+
+    // None means the comparison skipped the setter. Some(false) means
+    // getTileForEditing ran, but Tile did not allocate a default-only layer.
+    fn write(&self, tile: &mut Tile, u: usize, v: usize, out: i32) -> Result<Option<bool>> {
+        if let Some(l) = self.layer {
+            let bit = self.limit == 1;
+            let out = if bit { i32::from(out != 0) } else { out };
+            let mode = self.request.mode.as_str();
+            if (mode == "higher"
+                && if bit {
+                    out == 0
+                } else {
+                    i32::from(tile.value(l, u, v)) >= out
+                })
+                || (mode == "lower"
+                    && if bit {
+                        out != 0
+                    } else {
+                        i32::from(tile.value(l, u, v)) <= out
+                    })
+            {
+                return Ok(None);
             }
-            true
+            if !(0..=self.limit).contains(&out) {
+                return Err(format!("invalid destination value {out}").into());
+            }
+            return Ok(Some(tile.write_layer_value(l, u, v, out as u8)));
+        } else {
+            let t = Terrain::from_script_index(out)
+                .ok_or_else(|| format!("invalid destination value {out}"))?;
+            tile.set_terrain(u, v, t.0);
+        }
+        Ok(Some(true))
+    }
+
+    fn ordered_write(
+        &self,
+        d: &mut Dimension,
+        filter: &super::filters::Chain,
+        x: i32,
+        y: i32,
+    ) -> Result<Option<bool>> {
+        let Some(value) = self.sample(x, y)? else {
+            return Ok(None);
         };
+        let strength = filter.strength(Some(d), x, y, 1.0);
+        let Some(out) = ScriptFilter::scale_value(strength, value, self.grey, self.layer) else {
+            return Ok(None);
+        };
+        let Some((tile, u, v)) = d.at_mut(x, y) else {
+            return Ok(None);
+        };
+        self.write(tile, u, v, out)
+    }
+
+    pub fn apply(
+        &self,
+        d: &mut Dimension,
+        filter: &super::filters::Chain,
+        events: &Changes,
+    ) -> Result<()> {
+        let bounds = self.bounds;
         // Keep fallible colour reads and invalid constants on the ordered
         // path so a failure leaves the same partial edits as MappingOp.go().
-        if !filter.reads_target()
-            && (image.is_none() || grey)
-            && (image.is_some() || valid(constant) || limit == 1)
-        {
-            d.edit_tiles_in_parallel(bounds, |tile| {
+        if !filter.reads_target() && self.parallel_safe {
+            d.edit_tiles_in_parallel(bounds, |tile| -> std::result::Result<(), String> {
+                let mut changes = None;
                 let left = i64::from(tile.x) * 128;
                 let top = i64::from(tile.y) * 128;
                 let [x1, y1, x2, y2] = bounds.unwrap_or([left, top, left + 128, top + 128]);
@@ -194,21 +299,27 @@ impl Mapping {
                 for x in left.max(x1)..(left + 128).min(x2) {
                     for y in top.max(y1)..(top + 128).min(y2) {
                         let (x, y) = (x as i32, y as i32);
-                        let Some(value) = sample(x, y) else {
+                        let Some(value) = self.sample(x, y).map_err(|e| e.to_string())? else {
                             continue;
                         };
                         let Some(out) = ScriptFilter::scale_value(
                             filter.strength(None, x, y, 1.0),
                             value,
-                            grey,
-                            layer,
+                            self.grey,
+                            self.layer,
                         ) else {
                             continue;
                         };
-                        if !write(tile, (x & 127) as usize, (y & 127) as usize, out) {
-                            return Err(format!("invalid destination value {out}"));
+                        if let Some(changed) = self
+                            .write(tile, (x & 127) as usize, (y & 127) as usize, out)
+                            .map_err(|e| e.to_string())?
+                        {
+                            *changes.get_or_insert(0) += u64::from(changed);
                         }
                     }
+                }
+                if let Some(n) = changes {
+                    events.record(tile.x, tile.y, n);
                 }
                 Ok(())
             })?;
@@ -229,35 +340,85 @@ impl Mapping {
                     let (lo, hi) = bounds.map_or((start, start + 128), |b| {
                         (start.max(b[1]), (start + 128).min(b[3]))
                     });
+                    let mut changes = None;
                     for y in lo..hi {
-                        let y = y as i32;
-                        let v = if let Some(image) = image.as_ref().filter(|_| !grey) {
-                            let Some(&value) = colours.get(&image.colour(x, y)?) else {
-                                continue;
-                            };
-                            value
-                        } else {
-                            let Some(value) = sample(x, y) else {
-                                continue;
-                            };
-                            value
-                        };
-                        let Some(out) = ScriptFilter::scale_value(
-                            filter.strength(Some(d), x, y, 1.0),
-                            v,
-                            grey,
-                            layer,
-                        ) else {
-                            continue;
-                        };
-                        let (tile, u, v) = d.at_mut(x, y).unwrap();
-                        if !write(tile, u, v, out) {
-                            return Err(format!("invalid destination value {out}").into());
+                        match self.ordered_write(d, filter, x, y as i32) {
+                            Ok(Some(changed)) => *changes.get_or_insert(0) += u64::from(changed),
+                            Ok(None) => (),
+                            Err(e) => {
+                                if let Some(n) = changes {
+                                    events.record(x >> 7, ty, n);
+                                }
+                                return Err(e);
+                            }
                         }
+                    }
+                    if let Some(n) = changes {
+                        events.record(x >> 7, ty, n);
                     }
                 }
             }
         }
         Ok(())
+    }
+
+    pub fn observe(self, d: &Dimension) -> Observed {
+        let mut bounds = [i64::MAX, i64::MAX, i64::MIN, i64::MIN];
+        for tile in d.tiles() {
+            let x = i64::from(tile.x) * 128;
+            let y = i64::from(tile.y) * 128;
+            bounds[0] = bounds[0].min(x);
+            bounds[1] = bounds[1].min(y);
+            bounds[2] = bounds[2].max(x + 128);
+            bounds[3] = bounds[3].max(y + 128);
+        }
+        if let Some([x, y, right, bottom]) = self.bounds {
+            bounds = [
+                bounds[0].max(x),
+                bounds[1].max(y),
+                bounds[2].min(right),
+                bounds[3].min(bottom),
+            ];
+        }
+        Observed {
+            plan: self,
+            bounds,
+            x: bounds[0],
+            y: bounds[1],
+        }
+    }
+}
+
+pub struct Observed {
+    pub plan: Plan,
+    bounds: [i64; 4],
+    x: i64,
+    y: i64,
+}
+impl Observed {
+    // Never hold a world borrow while JS runs. The callback may change
+    // layer data, remove a tile or start another mapping on the same world.
+    pub fn resume(
+        &mut self,
+        d: &mut Dimension,
+        filter: &super::filters::Chain,
+    ) -> Result<Option<(i32, i32, bool)>> {
+        let [_, top, right, bottom] = self.bounds;
+        while self.x < right && top < bottom {
+            while self.y < bottom {
+                let (x, y) = (self.x as i32, self.y as i32);
+                if d.tile(x >> 7, y >> 7).is_none() {
+                    self.y = (self.y | 127) + 1;
+                    continue;
+                }
+                self.y += 1;
+                if let Some(changed) = self.plan.ordered_write(d, filter, x, y)? {
+                    return Ok(Some((x >> 7, y >> 7, changed)));
+                }
+            }
+            self.x += 1;
+            self.y = top;
+        }
+        Ok(None)
     }
 }

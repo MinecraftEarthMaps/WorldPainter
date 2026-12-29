@@ -26,6 +26,7 @@ fn mcem_engine() -> bool {
 #[derive(Default)]
 pub struct Host {
     worlds: Vec<World2>,
+    mappings: Vec<Option<super::mapping::Observed>>,
     loose: Vec<Option<dimensions::Loose>>,
     detached: tiles::Detached,
     compiled_themes: Vec<Option<(usize, wp_slope::world_io::import_theme::DimensionTheme)>>,
@@ -209,7 +210,7 @@ impl Host {
         x: i32,
         y: i32,
         z: i32,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let project = self
             .worlds
             .get_mut(world)
@@ -217,8 +218,9 @@ impl Host {
             .ok_or("missing dimension")?;
         if let Some((tile, u, v)) = project.dimension.at_mut(x, y) {
             tile.set_water_level(u, v, z);
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
     }
     pub fn transfer_samples(
         &mut self,
@@ -1082,13 +1084,50 @@ impl Host {
                     &mut self.layers,
                     &self.bitmaps,
                 )?;
-                request.apply(
-                    d.ok_or("Non existent dimension specified")?,
-                    image,
-                    &filters,
-                    layer,
+                let d = d.ok_or("Non existent dimension specified")?;
+                let plan = request.prepare(image, layer)?;
+                if a[2] == "live" {
+                    let slot = self
+                        .mappings
+                        .iter()
+                        .position(Option::is_none)
+                        .unwrap_or(self.mappings.len());
+                    if slot == self.mappings.len() {
+                        self.mappings.push(None);
+                    }
+                    self.mappings[slot] = Some(plan.observe(d));
+                    Ok(json!(slot))
+                } else {
+                    let changes = super::mapping::Changes::new(a[2] == "deferred");
+                    let failure = plan
+                        .apply(d, &filters, &changes)
+                        .err()
+                        .map(|e| e.to_string());
+                    Ok(json!({"changes":changes.result(),"failure":failure}))
+                }
+            }
+            "mappingNext" | "mappingClose" => {
+                let slot = self
+                    .mappings
+                    .get_mut(index(&a[1])?)
+                    .ok_or("unknown mapping")?;
+                if op == "mappingClose" {
+                    *slot = None;
+                    return Ok(Value::Null);
+                }
+                let cursor = slot.as_mut().ok_or("closed mapping")?;
+                let request = &cursor.plan.request;
+                let (filters, d) = super::filters::Chain::prepare(
+                    &request.filters,
+                    Some((request.world, request.dimension)),
+                    &mut self.worlds,
+                    |slot, owner, anchor| dimensions::lookup(&self.loose, slot, owner, anchor),
+                    &mut self.layers,
+                    &self.bitmaps,
                 )?;
-                Ok(Value::Null)
+                Ok(json!(
+                    cursor.resume(d.ok_or("missing dimension")?, &filters)?
+                ))
             }
             "fancyOffsets" => {
                 let mut random = wp_slope::random::Random::new(string(&a[1])?.parse()?);
@@ -1424,8 +1463,15 @@ impl Host {
                     None
                 };
                 let mut additional = vec![];
-                if matches!(method, "tileLayers" | "tileClearCell" | "setCustomLayers") {
-                    let slot = if method == "setCustomLayers" { 4 } else { 6 };
+                if matches!(
+                    method,
+                    "tileLayers" | "tileClearCell" | "setCustomLayers" | "containsOneOf"
+                ) {
+                    let slot = if matches!(method, "setCustomLayers" | "containsOneOf") {
+                        4
+                    } else {
+                        6
+                    };
                     for item in a[slot].as_array().into_iter().flatten() {
                         additional.push(self.bind_layer(wi, index(item)?)?);
                     }
@@ -1505,10 +1551,18 @@ impl Host {
                             originals.push(self.detached.store_tile(wi, old));
                         }
                     }
+                    // A Dimension.Listener must see an empty grid during
+                    // tilesRemoved. Only stage replacement tiles when observed.
+                    let count = replacement.len();
+                    let mut staged = Vec::new();
                     for tile in replacement {
-                        d.insert_tile(tile);
+                        if a[7] == true {
+                            staged.push(self.detached.store_tile(wi, tile));
+                        } else {
+                            d.insert_tile(tile);
+                        }
                     }
-                    return Ok(json!(originals));
+                    return Ok(json!([originals, staged, count]));
                 }
                 if method == "transformOverlays" {
                     let (turns, dx, dy, scale): (u8, i32, i32, f32) =
@@ -1551,10 +1605,16 @@ impl Host {
                     let y = serde_json::from_value(a[5].clone())?;
                     let (tile, u, v) = d.at_mut(x, y).ok_or("missing tile")?;
                     let keys: Vec<_> = tile.layers().filter(|l| !additional.contains(l)).collect();
-                    for l in keys {
+                    for &l in &keys {
                         tile.clear_layer_at(l, u, v);
                     }
-                    return Ok(Value::Null);
+                    return Ok(Value::Array(
+                        keys.into_iter()
+                            .map(|l| {
+                                layer_info(world, wi, l, &mut self.layers, &mut self.material_refs)
+                            })
+                            .collect(),
+                    ));
                 }
                 if let Some(id) = detached {
                     let d = self.detached.get(id, wi)?;
@@ -1809,6 +1869,11 @@ impl Host {
                     }
                     "getAllTerrains" => return Ok(super::dimension::terrain_set(d.tiles())),
                     "visitOrder" => return Ok(json!(d.visit_order())),
+                    "containsOneOf" => {
+                        return Ok(json!(d
+                            .tiles()
+                            .any(|t| t.layers().any(|l| additional.contains(&l)))))
+                    }
                     "tileCoords" => return Ok(json!(d.ordered_tiles())),
                     "tileCount" => return Ok(json!(d.tile_count())),
                     "extent" => return Ok(super::dimension::extent(d)),
@@ -1817,10 +1882,16 @@ impl Host {
                     "isPopulate" => return Ok(json!(d.populate)),
                     "setPopulate" => d.populate = a[4].as_bool().ok_or("boolean required")?,
                     "clearPopulate" | "clearLayer" => {
-                        let coords: Vec<_> = d.tiles().map(|t| (t.x, t.y)).collect();
-                        for (x, y) in coords {
-                            d.ensure_tile(x, y).clear_layer(layer.unwrap_or(POPULATE));
+                        let key = layer.unwrap_or(POPULATE);
+                        let coords: Vec<_> = d
+                            .tiles()
+                            .filter(|t| t.layers().any(|l| l == key))
+                            .map(|t| (t.x, t.y))
+                            .collect();
+                        for &(x, y) in &coords {
+                            d.ensure_tile(x, y).clear_layer(key);
                         }
+                        return Ok(json!(coords.len()));
                     }
                     _ => {
                         return if let Some(layer) = layer {

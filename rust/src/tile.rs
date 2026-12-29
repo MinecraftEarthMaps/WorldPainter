@@ -308,13 +308,19 @@ impl Tile {
             .map_or(layer.default, |values| (values[offset] >> shift) & mask)
     }
     pub fn set_value(&mut self, layer: Layer, x: usize, y: usize, value: u8) {
+        self.write_layer_value(layer, x, y, value);
+    }
+    /// Whether Tile.setLayerValue would notify its listeners. Writing the
+    /// default to a missing buffer is the one case which skips notification.
+    pub fn write_layer_value(&mut self, layer: Layer, x: usize, y: usize, value: u8) -> bool {
         let (offset, shift, mask) = layer.address(x, y);
         assert!(value <= mask);
         if value == layer.default && !self.layers.contains_key(&layer) {
-            return;
+            return false;
         }
         let byte = &mut self.layers.entry(layer).or_insert_with(|| layer.storage())[offset];
         *byte = (*byte & !(mask << shift)) | (value << shift);
+        true
     }
     pub fn bit(&self, layer: Layer, x: usize, y: usize) -> bool {
         assert!(matches!(layer.size, DataSize::Bit | DataSize::BitPerChunk));

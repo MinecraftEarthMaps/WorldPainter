@@ -101,7 +101,11 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         if (Math.ceil(r) > Math.min(x,y,127-x,127-y))
             throw new RangeError("Requested area not contained entirely on tile");
     }
+    const events=__tileEvents(fixedSet,()=>new HashSet());
+    delete globalThis.__tileEvents;
+    const tileWriters=new WeakMap();
     function detach(tile,world,slot) {
+        if (tile.d) events.remove(tile,tile.d);
         const lease=__lease(slot,6);
         // The isolated grid shares the owning world's layer registry only.
         const id={dim:0,role:"DETACHED",invert:false,id:0,detached:slot};
@@ -118,11 +122,13 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     class Tile {
         constructor(x,y,min,max) { return newTile(null,x,y,min,max); }
         getClass() { return Tile; }
+        addListener(listener) { events.add(this,listener); }
+        removeListener(listener) { events.remove(this,listener); }
         isEventsInhibited() { return !!this.inhibited; }
         inhibitEvents() { this.inhibited=(this.inhibited ?? 0)+1; }
         releaseEvents() {
             if (!this.inhibited) throw new Error("Events not inhibited");
-            this.inhibited--;
+            if (--this.inhibited===0) events.release(this);
         }
         transform(t) {
             if (t.isScaling()) throw new Error("Scaling tiles not supported");
@@ -144,8 +150,14 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         getMinHeight() { return this.invoke("tileLimits",this.x,this.y)[0]; }
         getMaxHeight() { return this.invoke("tileLimits",this.x,this.y)[1]; }
         setMinMaxHeight(min,max,transform) {
-            this.invoke("tileSetLimits",this.x,this.y,[min|0,max|0,
-                transform.isIdentity()?null:[transform.factor,transform.translation]]);
+            this.inhibitEvents();
+            try {
+                if (this.invoke("tileSetLimits",this.x,this.y,[min|0,max|0,
+                        transform.isIdentity()?null:[transform.factor,transform.translation]])) {
+                    events.notify(this,"heightMapChanged");
+                    events.notify(this,"waterLevelChanged");
+                }
+            } finally { this.releaseEvents(); }
         }
         getAllTerrains() { return terrainSet(this.invoke("tileTerrains",this.x,this.y)); }
         getHighestWaterLevel() { return this.invoke("tileHighestWater",this.x,this.y); }
@@ -157,29 +169,40 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         hasLayer(l) { return this.invoke("tileHasLayer",l.index,this.x,this.y); }
         containsOneOf(...layers) { return layers.flat().some(l => this.hasLayer(l)); }
         clearLayerData(l,y,excluded) {
-            if (arguments.length===1) this.invoke("tileClearLayer",l.index,this.x,this.y);
-            else this.invoke("tileClearCell",this.x*128+local(l),this.y*128+local(y),
-                excluded==null?[]:Array.from(excluded,layer=>layer.index));
+            if (arguments.length===1) {
+                if (this.invoke("tileClearLayer",l.index,this.x,this.y)) events.notify(this,"layerDataChanged",l);
+            } else {
+                const changed=this.invoke("tileClearCell",this.x*128+local(l),this.y*128+local(y),
+                    excluded==null?[]:Array.from(excluded,layer=>layer.index));
+                for (const entry of changed) events.notify(this,"layerDataChanged",wrapLayer(entry));
+            }
         }
         setBitLayerValue(l,x,y,v) {
-            if (arguments.length === 1) this.invoke("tileFillBits",l.index,this.x,this.y);
-            else this.d.setBitLayerValueAt(l,this.x*128+local(x),this.y*128+local(y),v);
+            if (arguments.length===1) {
+                this.invoke("tileFillBits",l.index,this.x,this.y);
+                events.notify(this,"layerDataChanged",l);
+            } else tileWriters.get(this.d)(this,"setBitLayerValueAt",this.x*128+local(x),this.y*128+local(y),v,l);
         }
     }
+    Tile.Listener=events.TileListener;
     for (const method of ["getHeight","getIntHeight","getRawHeight","getWaterLevel","getTerrain",
         "setHeight","setRawHeight","setWaterLevel","setTerrain","getSlope","getFloodedCount"]) {
         const target = ["getSlope","getFloodedCount"].includes(method) ? method : method+"At";
         Tile.prototype[method] = function(x,y,...args) {
             if (method === "getSlope") checkArea(x,y,1);
             if (method === "getFloodedCount") checkArea(x,y,args[0]);
-            return this.d[target](this.x*128+local(x),this.y*128+local(y),...args);
+            const u=this.x*128+local(x), v=this.y*128+local(y);
+            if (method.startsWith("set")) return tileWriters.get(this.d)(this,target,u,v,args[0]);
+            return this.d[target](u,v,...args);
         };
     }
     for (const method of ["getLayerValue","getBitLayerValue","setLayerValue","getBitLayerCount","getDistanceToEdge"]) {
         const target = method.endsWith("Value") ? method+"At" : method;
         Tile.prototype[method] = function(layer,x,y,...args) {
             if (method === "getBitLayerCount" || method === "getDistanceToEdge") checkArea(x,y,args[0]);
-            return this.d[target](layer,this.x*128+local(x),this.y*128+local(y),...args);
+            const u=this.x*128+local(x), v=this.y*128+local(y);
+            if (method==="setLayerValue") return tileWriters.get(this.d)(this,target,u,v,args[0],layer);
+            return this.d[target](layer,u,v,...args);
         };
     }
     for (const [prefix,key] of [["Raw","raw"],["","height"],["Int","integer"]]) {
@@ -373,6 +396,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         }
     }
     const dimensionIds = new WeakMap();
+    const dimensionMappings = new WeakMap();
     function dimension(world, id, loose=null) {
         const route=[world,loose==null ? id : {...id,loose}];
         const finish = (dir,x,y,sediment) => invoke("finish", String(dir), [x,y,Number(sediment)]);
@@ -386,9 +410,29 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             }
             return tile;
         }
-        function editing(x,y) {
-            const [u,v]=coordinates(x,y);
-            api.getTileForEditing(u>>7,v>>7);
+        const tiles=new Map();
+        function writeCell(source,method,x,y,value,layer) {
+            // Tile.set* is a direct write. Dimension.set* first obtains a
+            // tile for editing, which may defer its listener callbacks.
+            if (!source && dirtyTiles) source=api.getTileForEditing(x>>7,y>>7);
+            let changed,kind;
+            if (layer) {
+                kind="layerDataChanged";
+                changed=invoke(method,layer.index,x,y,method==="setBitLayerValueAt" ? !!value : Number(value));
+            } else if (method==="setWaterLevelAt") {
+                kind="waterLevelChanged";
+                changed=setWater(x,y,Number(value));
+            } else {
+                const terrain=method==="setTerrainAt";
+                kind=terrain ? "terrainChanged" : "heightMapChanged";
+                changed=invoke(method,x,y,terrain ? value.ordinal() : Number(value));
+            }
+            if (!changed) return;
+            // A tile without a JS wrapper has just the owning dimension as
+            // listener. Do not allocate a Tile for every raster write.
+            if (!source && tiles.size) source=tiles.get((x>>7)+","+(y>>7));
+            if (source) events.notify(source,kind,layer);
+            else api.changed();
         }
         const settingsCache=new Map();
         const saveSettings=settings=>invoke("setLayerSettings",settings.layerName,settings.data);
@@ -405,10 +449,8 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         const api = {
             finish,
             setWaterLevelAt(x,y,z) {
-                if (dirtyTiles) editing(x,y);
-                const error = typeof x === "object" ? setWater(Number(x.x), Number(x.y), Number(y))
-                    : setWater(Number(x), Number(y), Number(z));
-                if (error) throw new Error(error);
+                if (typeof x==="object") writeCell(null,"setWaterLevelAt",Number(x.x),Number(x.y),y);
+                else writeCell(null,"setWaterLevelAt",Number(x),Number(y),z);
             },
             getMinHeight: () => invoke("getMinHeight"),
             getMaxHeight: () => invoke("getMaxHeight"),
@@ -521,10 +563,14 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             isEventsInhibited: ()=>dirtyTiles!==null,
             setEventsInhibited(value) {
                 if (!!value===(dirtyTiles!==null)) throw new Error("eventsInhibited already "+value);
-                if (value) dirtyTiles=new Set();
+                if (value) {
+                    dirtyTiles=new Set();
+                    callbacks.begin();
+                }
                 else {
                     const changed=dirtyTiles;
                     dirtyTiles=null;
+                    callbacks.end();
                     for (const tile of changed) tile.releaseEvents();
                 }
             },
@@ -534,9 +580,9 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
                     if (tile) tile.clearLayerData(layer&127,y&127,excluded);
                     return;
                 }
-                if (dirtyTiles) for (const tile of api.getTiles()) if (tile.hasLayer(layer)) inhibit(tile);
-                if (layer === populate) invoke("clearPopulate");
-                else invoke("clearLayer", layer.index);
+                if (dirtyTiles || tiles.size) {
+                    for (const t of api.getTiles()) if (t.hasLayer(layer)) inhibit(t).clearLayerData(layer);
+                } else callbacks.count(layer===populate ? invoke("clearPopulate") : invoke("clearLayer",layer.index));
             }
         };
         const read=key=>invoke("getProperty",key);
@@ -555,15 +601,14 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         for (const method of ["setHeightAt","setRawHeightAt","setTerrainAt"]) {
             api[method] = (x,y,v) => {
                 const value = typeof x === "object" ? y : v;
-                if (dirtyTiles) editing(x,y);
-                return invoke(method,...coordinates(x,y),method === "setTerrainAt" ? value.ordinal() : Number(value));
+                writeCell(null,method,...coordinates(x,y),value);
             };
         }
         for (const method of ["getLayerValueAt","setLayerValueAt","getBitLayerValueAt","setBitLayerValueAt","getBitLayerCount","getDistanceToEdge"]) {
             api[method] = (layer,x,y,v) => {
                 const value = typeof x === "object" ? y : v;
-                if (dirtyTiles && method.startsWith("set")) editing(x,y);
-                return invoke(method,layer.index,...coordinates(x,y),method === "setBitLayerValueAt" ? !!value : Number(value));
+                if (method.startsWith("set")) writeCell(null,method,...coordinates(x,y),value,layer);
+                else return invoke(method,layer.index,...coordinates(x,y),Number(value));
             };
         }
         for (const key of ["lowestX","highestX","lowestY","highestY","width","height"]) {
@@ -576,10 +621,43 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         }
         Object.setPrototypeOf(api,Dimension.prototype);
         dimensionIds.set(api,route);
+        tileWriters.set(api,writeCell);
         if (id.detached!=null) return api;
-        const tiles = new Map();
+        const callbacks=events.bindDimension(api);
         let revision=0;
+        dimensionMappings.set(api,(req,layer)=>{
+            let mode=dirtyTiles ? "deferred" : "count";
+            if (!dirtyTiles) for (const t of tiles.values()) {
+                if (t.isEventsInhibited()) mode="deferred";
+                else if (events.observed(t)) { mode="live"; break; }
+            }
+            const kind=layer ? "layerDataChanged" : "terrainChanged";
+            if (mode!=="live") {
+                const {changes,failure}=call("mapping",req,mode);
+                if (mode==="count") callbacks.count(changes);
+                else for (const [x,y,n] of changes) {
+                    const target=dirtyTiles ? inhibit(tile(x,y)) : tiles.get(x+","+y);
+                    if (target?.isEventsInhibited()) {
+                        if (n) events.notify(target,kind,layer);
+                    } else callbacks.count(n);
+                }
+                if (failure) throw new Error(failure);
+                return null;
+            }
+            const handle=call("mapping",req,mode);
+            try {
+                for (;;) {
+                    const result=call("mappingNext",handle);
+                    if (!result) break;
+                    const [x,y,changed]=result;
+                    const target=inhibit(tile(x,y));
+                    if (changed) events.notify(target,kind,layer);
+                }
+            } finally { call("mappingClose",handle); }
+            return null;
+        });
         api.getTileCount=()=>invoke("tileCount");
+        api.containsOneOf=(...layers)=>invoke("containsOneOf",layers.flat().map(l=>l.index));
         api.transform = (t,progress) => {
             progress?.setMessage("transforming "+api.getName()+"...");
             const factory=api.getTileFactory();
@@ -594,14 +672,32 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
                 scaling=[t.getScale(),factory.getMinHeight(),factory.getMaxHeight(),theme.getWaterHeight(),
                     factory.isFloodWithLava(),base.nativeId(),mapped.nativeId(),theme.compiledId(world)];
             }
+            const observed=callbacks.listening();
+            const removed=observed ? new HashSet(api.getTiles()) : null;
             const retained=Array.from(tiles.values(),tile=>[tile.x,tile.y]);
-            const originals=invoke("transformTiles",[t.turns,t.dx,t.dy],retained,scaling);
+            const [originals,staged,count]=invoke("transformTiles",[t.turns,t.dx,t.dy],retained,scaling,observed);
             for (const [slot,x,y] of originals) detach(tiles.get(x+","+y),world,slot);
             tiles.clear();
             revision++;
-            if (mapped) factory.setHeightMap(mapped);
-            invoke("transformOverlays",[t.turns,t.dx,t.dy,t.scale]);
-            progress?.setProgress(1);
+            api.changed();
+            dirtyTiles=new Set();
+            callbacks.begin();
+            try {
+                if (observed) {
+                    // Lease every staged tile before running any user callbacks.
+                    // A thrown exception must not strand native tile handles.
+                    const incoming=staged.map(([slot,x,y])=>detach(Object.assign(Object.create(Tile.prototype),{x,y}),world,slot));
+                    removed.locked=true;
+                    callbacks.many("tilesRemoved",removed);
+                    for (const replacement of incoming) api.addTile(replacement);
+                } else callbacks.count(count);
+                if (mapped) factory.setHeightMap(mapped);
+                invoke("transformOverlays",[t.turns,t.dx,t.dy,t.scale]);
+                progress?.setProgress(1);
+            } finally {
+                dirtyTiles=null;
+                callbacks.transformed();
+            }
         };
         api.addTile = t => {
             if (!(t instanceof Tile)) throw new TypeError("Expected a Tile");
@@ -615,14 +711,25 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             delete t.lease;
             Object.assign(t,{d:api,invoke});
             tiles.set(t.x+","+t.y,t);
+            events.attach(t,api);
+            callbacks.single("tilesAdded",t);
+            api.changed();
         };
-        api.removeTile = (x,y) => {
+        function removeTile(x,y) {
             const [tx,ty]=coordinates(x,y), key=tx+","+ty;
-            const t=tiles.get(key);
+            const t=tiles.get(key) ?? ((dirtyTiles || callbacks.listening()) ? api.getTile(tx,ty) : null);
             const slot=invoke("removeTile",tx,ty,!!t);
             revision++;
             tiles.delete(key);
-            if (t) detach(t,world,slot);
+            if (t) {
+                detach(t,world,slot);
+                callbacks.single("tilesRemoved",t);
+            }
+        }
+        api.removeTile=(x,y)=>{ removeTile(x,y); api.changed(); };
+        api.removeTiles=coords=>{
+            for (const point of coords) removeTile(point);
+            api.changed();
         };
         function tile(x,y) {
             const key = x+","+y;
@@ -1795,8 +1902,9 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     function mapping(operationName, source) {
         const req = {mode: "set", dimension: 0, filters: [], ranges: [], colours: [], shift: [0, 0], scale: 100};
         if (source == null) throw new Error("No data source specified");
-        let filter, destination;
+        let filter, destination, outputLayer=null;
         if (operationName === "applyLayer") {
+            outputLayer=source;
             req.layer = source.index;
             req.value = {BIT:1, BIT_PER_CHUNK:1, NIBBLE:8, BYTE:128}[source.getDataSize()];
             if (req.value == null) throw new Error("Unsupported layer type");
@@ -1808,17 +1916,20 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         const builder = operation(operationName, [], () => {
             if (operationName === "applyHeightMap") req.image = source.nativeId();
             if (!destination) throw new Error("world not specified");
-            if (filter instanceof DefaultFilter) filter.setDimension(destination.getDimension(req.dimension));
+            const dimension=destination.getDimension(req.dimension);
+            if (!dimension) throw new Error("Non existent dimension specified");
+            if (filter instanceof DefaultFilter) filter.setDimension(dimension);
             req.filters = filter?.specs() ?? [];
-            return call("mapping", req);
+            return dimensionMappings.get(dimension)(req,outputLayer);
         });
         const next = fn => (...args) => { fn(...args); return builder; };
         builder.toWorld = next(world => { destination = world; req.world = worlds.get(world); });
         builder.applyToLayer = next(layer => {
+            outputLayer=layer;
             req.layer = layer.index;
             if (req.mode === "terrain") req.mode = "set";
         });
-        builder.applyToTerrain = next(() => { req.layer = null; req.mode = "terrain"; });
+        builder.applyToTerrain = next(() => { outputLayer=null; req.layer = null; req.mode = "terrain"; });
         ["Surface", "Nether", "End"].forEach((key, i) => {
             builder["applyTo" + key] = next(() => { req.dimension = i; });
             builder["applyTo" + key + "Ceiling"] = next(() => { req.dimension = ~i; });
@@ -3557,7 +3668,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     const entities=__entityBindings(call,HashMap,ArrayList,readOnlyList);
     delete globalThis.__entityBindings;
     Object.assign(World2,{BorderSettings,Warning:generators.Warning,DEFAULT_OCEAN_SEED:27594263n});
-    Object.assign(Dimension,{Anchor,Role,TileVisitor,TileVisitationBuilder,Border:DimensionBorder,LayerAnchor:DimensionLayerAnchor,WallType});
+    Object.assign(Dimension,{Anchor,Role,Listener:events.DimensionListener,TileVisitor,TileVisitationBuilder,Border:DimensionBorder,LayerAnchor:DimensionLayerAnchor,WallType});
     const types = new Map([
         ...entities.classes,
         ["org.pepsoft.minecraft.Constants",platformBindings.minecraft],
@@ -3622,6 +3733,8 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         ["org.pepsoft.worldpainter.plugins.CustomObjectManager", CustomObjectManager],
         ["org.pepsoft.worldpainter.Terrain", Terrain],
         ["org.pepsoft.worldpainter.Tile", Tile],
+        ["org.pepsoft.worldpainter.Tile$Listener",events.TileListener],
+        ["org.pepsoft.worldpainter.Dimension$Listener",events.DimensionListener],
         ["org.pepsoft.worldpainter.Dimension$TileVisitor",TileVisitor],
         ["org.pepsoft.worldpainter.Dimension$TileVisitationBuilder",TileVisitationBuilder],
         ["org.pepsoft.worldpainter.CoordinateTransform", CoordinateTransform],
