@@ -35,7 +35,7 @@ fn level_settings(name: &str, [x, y, z]: [i32; 3], ms: i64, mcem_seed: Option<i6
     };
     let mut tag = nbt!({"Data":{
         "DataVersion":version,"version":19133,"LevelName":name,"MapHeight":320,"GameType":1,
-        "Version":{"Id":version,"Name":"WorldPainter","Snapshot":1i8},
+        "Version":{"Id":version,"Name":"WorldPainter","Snapshot":(crate::is_snapshot() as i8)},
         "LastPlayed":ms,"hardcore":0i8,"Difficulty":2i8,"allowCommands":(mcem as i8),
         "SpawnDimension":"minecraft:overworld","SpawnX":x,"SpawnZ":z,"SpawnY":y,
         "Player":{"SpawnX":x,"SpawnZ":z,"SpawnY":y,"SpawnForced":1i8,"Pos":[x as f64+0.5,y as f64,z as f64+0.5]},

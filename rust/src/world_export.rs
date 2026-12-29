@@ -209,7 +209,7 @@ impl World2 {
         data.insert("DataVersion".into(), Value::Int(version));
         data.insert(
             "Version".into(),
-            nbt!({"Id":version,"Name":"WorldPainter","Snapshot":1i8}),
+            nbt!({"Id":version,"Name":"WorldPainter","Snapshot":(crate::is_snapshot() as i8)}),
         );
         data.insert("MapHeight".into(), Value::Int(max_height));
         let wp = s.int(w, "wpVersion", 0);

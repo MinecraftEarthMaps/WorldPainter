@@ -16,12 +16,7 @@ pub struct CustomMaterials {
 }
 
 fn config_dir() -> Option<PathBuf> {
-    let snapshot = include_str!("../../../WorldPainter/pom.xml")
-        .split_once("<version>")?
-        .1
-        .split_once("</version>")?
-        .0
-        .ends_with("-SNAPSHOT");
+    let snapshot = crate::is_snapshot();
     let app = if snapshot {
         "WorldPainter [SNAPSHOT]"
     } else {

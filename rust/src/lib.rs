@@ -82,3 +82,11 @@ pub mod trees;
 mod tunnel;
 pub mod world_export;
 pub mod world_io;
+
+/// Version.isSnapshot reads the Maven-filtered project version.
+pub(crate) fn is_snapshot() -> bool {
+    include_str!("../../WorldPainter/pom.xml")
+        .split_once("<version>")
+        .and_then(|(_, rest)| rest.split_once("</version>"))
+        .is_some_and(|(version, _)| version.contains("SNAPSHOT"))
+}
