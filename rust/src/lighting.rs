@@ -2,6 +2,7 @@
 //! BlockPropertiesCalculator for WorldPainter block-based platforms.
 //! Java firstPass, ordered secondPass sweeps and finalise over the original dirty box.
 mod dirty;
+use crate::export::progress::{Pass, Reporter};
 use crate::{
     anvil::Result,
     chunk_factory::{Chunk, MaterialId, TerrainPalette},
@@ -129,6 +130,14 @@ impl BlockPropertiesCalculator {
     }
 
     pub fn calculate(&self, r: &mut Region, p: &mut NamedPalette) -> Result<()> {
+        self.calculate_observed(r, p, Reporter::default())
+    }
+    pub(crate) fn calculate_observed(
+        &self,
+        r: &mut Region,
+        p: &mut NamedPalette,
+        report: Reporter<'_>,
+    ) -> Result<()> {
         if !self.enabled() {
             return Ok(());
         }
@@ -139,15 +148,26 @@ impl BlockPropertiesCalculator {
         if height == 0 || height % 16 != 0 || first.min % 16 != 0 {
             return Err("non-section-aligned lighting range".into());
         }
-        let mut volume = self.first_pass(r, p, height)?;
-        self.propagate(r, p, &mut volume)?;
+        let nouns = match (self.sky || self.block, self.distance) {
+            (true, true) => "lighting and leaf distances",
+            (true, false) => "lighting",
+            _ => "leaf distances",
+        };
+        if report.observer.is_some() {
+            report.message(Pass::Properties, &format!("Calculating initial {nouns}"))?;
+        }
+        let mut volume = self.first_pass(r, p, height, report)?;
+        if report.observer.is_some() && volume.low <= volume.high {
+            report.message(Pass::Properties, &format!("Propagating {nouns}"))?;
+        }
+        self.propagate(r, p, &mut volume, report)?;
         if self.remove || self.sky {
             self.finalise(r, p, &mut volume);
         }
         if self.sky || self.block {
             self.write_sections(r, &volume);
         }
-        Ok(())
+        report.fraction(Pass::Properties, 1.)
     }
 
     fn first_pass(
@@ -155,6 +175,7 @@ impl BlockPropertiesCalculator {
         r: &mut Region,
         p: &mut NamedPalette,
         height: usize,
+        report: Reporter<'_>,
     ) -> Result<LightVolume> {
         // Store only existing chunks and pad each column at both ends. Index
         // zero is a sentinel for an absent neighbour, never a source of light.
@@ -176,7 +197,18 @@ impl BlockPropertiesCalculator {
         let mut light = vec![0u8; count * stride];
         let mut tops = HashMap::new();
         let (mut low, mut high) = (height - 1, 0usize);
+        let mut row = 0;
+        let mut emit = |to: i32| -> Result<()> {
+            while row < to {
+                row += 1;
+                report.fraction(Pass::Properties, 0.2 * row as f32 / 34.)?;
+            }
+            Ok(())
+        };
         for (&(cx, cy), c) in &mut r.chunks {
+            if report.observer.is_some() {
+                emit(cx - r.coords.0 * 32 + 1)?;
+            }
             let start = positions[&(cx, cy)];
             // firstPass starts at the top of the highest occupied section.
             let highest = self.highest(c, p);
@@ -253,6 +285,9 @@ impl BlockPropertiesCalculator {
             }
         }
 
+        if report.observer.is_some() {
+            emit(34)?;
+        }
         // setDirtyArea shares each occupied chunk's highest possible
         // affected level with all eight neighbours. BTreeMap supplies the
         // same chunk X then Z iteration order as BlockPropertiesCalculator.
@@ -289,6 +324,7 @@ impl BlockPropertiesCalculator {
         r: &mut Region,
         p: &mut NamedPalette,
         volume: &mut LightVolume,
+        report: Reporter<'_>,
     ) -> Result<()> {
         let LightVolume {
             stride,
@@ -304,6 +340,8 @@ impl BlockPropertiesCalculator {
         let stride = *stride;
         let height = stride - 2;
         let (mut from, mut to) = (*low, *high);
+        let mut iteration = 0;
+        let maximum = if self.sky || self.block { 16. } else { 7. };
         while from <= to {
             let (mut first, mut last) = (height, 0usize);
             for &(key, start, cap) in limits.iter() {
@@ -397,6 +435,8 @@ impl BlockPropertiesCalculator {
             if first > last {
                 break;
             }
+            iteration += 1;
+            report.fraction(Pass::Properties, 0.2 + 0.8 * (iteration as f32 / maximum))?;
             from = first.saturating_sub(1);
             to = (last + 1).min(height - 1);
         }

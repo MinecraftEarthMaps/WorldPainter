@@ -766,6 +766,7 @@ impl World2 {
                 Some(&properties),
                 options.threads,
                 options.global_fixups,
+                options.observer.as_ref(),
                 &mut |fraction| progress(a.dim, fraction),
                 crate::export::Output::Files(&|region, p| {
                     for c in region.chunks.values_mut() {

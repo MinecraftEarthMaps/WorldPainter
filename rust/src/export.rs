@@ -3,6 +3,7 @@
 mod fixups;
 mod parallel;
 pub(crate) mod point_order;
+pub mod progress;
 mod store;
 use crate::{
     anvil::{self, Result},
@@ -378,6 +379,7 @@ pub fn export_with_ceiling(
         None,
         Some(1),
         false,
+        None,
         &mut |_| Ok(()),
         Output::Callback(&mut save),
     )
@@ -406,6 +408,7 @@ pub(crate) fn export_pipeline(
     properties: Option<&crate::lighting::BlockPropertiesCalculator>,
     threads: Option<usize>,
     global_fixups: bool,
+    observer: Option<&progress::Observer>,
     progress: &mut dyn FnMut(f32) -> Result<()>,
     mut output: Output<'_>,
 ) -> Result<ExportStats> {
@@ -425,6 +428,9 @@ pub(crate) fn export_pipeline(
     let edges = crate::border::Edges::new(factory.dimension, selection.is_none());
     let walls = edges.walls(factory.dimension);
     let order = region_order(factory.dimension, upper, selection, &edges, &walls);
+    if let Some(observer) = observer {
+        observer.send(progress::Update::Regions(order.len()))?;
+    }
     let mut staged = if layers.iter().any(|l| l.defers_objects()) {
         Some(store::Store::new()?)
     } else {
@@ -479,13 +485,18 @@ pub(crate) fn export_pipeline(
                 workers
                     .par_iter_mut()
                     .zip(coords.par_iter())
-                    .map(|(w, &pos)| {
+                    .enumerate()
+                    .map(|(slot, (w, &pos))| {
                         plan.render(
                             pos,
                             &mut w.factory,
                             &mut w.palette,
                             &mut w.layers,
                             w.ceiling.as_mut(),
+                            progress::Reporter {
+                                observer,
+                                index: batch * count + slot,
+                            },
                         )
                         .and_then(|mut result| {
                             if let Some(write) = direct {
@@ -511,6 +522,10 @@ pub(crate) fn export_pipeline(
                 palette,
                 layers,
                 ceiling.as_deref_mut(),
+                progress::Reporter {
+                    observer,
+                    index: batch,
+                },
             )?)]
         };
         for (slot, result) in results.into_iter().enumerate() {
@@ -577,9 +592,23 @@ pub(crate) fn export_pipeline(
             // Even an empty region can release pending object placements.
             if let Some(ready) = fixups.release(index) {
                 let store = staged.as_mut().expect("only staged regions queue fixups");
+                let report = progress::Reporter { observer, index };
+                let total: usize = ready.iter().map(|(_, jobs)| jobs.len()).sum();
+                let mut completed = 0;
+                if let Some(out) = observer {
+                    if global_fixups {
+                        out.send(progress::Update::Remaining(index))?;
+                    }
+                }
                 let mut chunks = fixups::Cache::new();
                 for (coords, jobs) in ready {
                     let start = Instant::now();
+                    if observer.is_some() {
+                        report.message(
+                            progress::Pass::Fixups,
+                            &format!("Performing fixups for region {},{}", coords.0, coords.1),
+                        )?;
+                    }
                     chunks.window.coords = coords;
                     // Reuse master terrain for the region and its usual object overhang.
                     let (x, y) = (coords.0 * 32, coords.1 * 32);
@@ -630,12 +659,22 @@ pub(crate) fn export_pipeline(
                             &entity_chunks,
                             placed,
                         )?;
+                        if observer.is_some() {
+                            completed += 1;
+                            report.fraction(
+                                progress::Pass::Fixups,
+                                completed as f32 / total as f32,
+                            )?;
+                        }
                     }
                     stats.record(ExportStage::Fixups, start.elapsed());
                 }
                 let flush = Instant::now();
                 chunks.flush(store)?;
                 stats.record(ExportStage::DiskWriting, flush.elapsed());
+            }
+            if let Some(out) = observer {
+                out.send(progress::Update::End(index))?;
             }
         }
     }

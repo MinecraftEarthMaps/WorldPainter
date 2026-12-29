@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! AbstractWorldExporter.parallelExportRegions and ThreadUtils.chooseThreadCountForExport.
+use super::progress::{Pass, Reporter, Update};
 use super::*;
 use crate::{border::Edges, ceiling::Ceiling, objects::layer::ObjectFixup};
 
@@ -78,6 +79,7 @@ impl Plan<'_> {
         palette: &mut NamedPalette,
         layers: &mut [Box<dyn SecondPassLayerExporter + '_>],
         mut ceiling: Option<&mut Ceiling<'_>>,
+        report: Reporter<'_>,
     ) -> Result<Rendered> {
         let Self {
             selection,
@@ -87,6 +89,9 @@ impl Plan<'_> {
             post,
             properties,
         } = *self;
+        if let Some(out) = report.observer {
+            out.send(Update::Start(report.index, (rx, rz), ceiling.is_some()))?;
+        }
         let upper = ceiling.as_ref().map(|c| c.factory.dimension);
         let mut stats = ExportStats::default();
         let mut jobs = Vec::new();
@@ -132,7 +137,11 @@ impl Plan<'_> {
         }
         candidates.sort_unstable();
         candidates.dedup();
+        report.message(Pass::Terrain, "Generating landscape")?;
+        let mut count = 0;
+        let offset = |x, z| (x - x0) * 34 + (z - z0);
         for &(x, z) in &candidates {
+            report.chunks(Pass::Terrain, &mut count, offset(x, z))?;
             let chunk = create_chunk(
                 factory,
                 dimension,
@@ -152,12 +161,16 @@ impl Plan<'_> {
                 region.chunks.insert((x, z), chunk);
             }
         }
+        report.chunks(Pass::Terrain, &mut count, 1156)?;
         // AbstractWorldExporter.exportRegion runs features for either pass,
         // but returns the surface pass's chunksGenerated flag to the saver.
         let save_region = stats.chunks != 0;
         let mut ceiling_generated = false;
         if let (Some(c), Some(edges)) = (ceiling.as_mut(), ceiling_edges) {
+            report.message(Pass::Ceiling, "Generating ceiling")?;
+            count = 0;
             for (x, z) in candidates {
+                report.chunks(Pass::Ceiling, &mut count, offset(x, z))?;
                 let d = c.factory.dimension;
                 let chunk = create_chunk(
                     &mut c.factory,
@@ -178,32 +191,32 @@ impl Plan<'_> {
                     c.merge(&mut region, palette, chunk, dimension.bottomless)?;
                 }
             }
+            report.chunks(Pass::Ceiling, &mut count, 1156)?;
         }
         if save_region || ceiling_generated {
             let mut active = region.active_exporters(dimension, layers);
-            for stage in [Stage::Carve, Stage::AddFeatures] {
-                for layer in active.iter_mut().filter(|l| l.supports(stage)) {
-                    stats.render_layer(*layer, stage, dimension, &mut region, palette)?;
-                    // secondPass appends each exporter's fixups immediately,
-                    // with all carve jobs preceding any addFeatures jobs.
-                    layer.take_objects(&mut jobs);
-                }
-            }
+            report.layers(false, &mut active, |layer, stage| {
+                stats.render_layer(layer, stage, dimension, &mut region, palette)?;
+                // Keep all carve fixups ahead of addFeatures fixups.
+                layer.take_objects(&mut jobs);
+                Ok(())
+            })?;
             if let Some(c) = ceiling.as_mut() {
-                c.features_with_stats(&mut region, palette, &mut stats)?;
+                c.features_with_stats(&mut region, palette, &mut stats, report)?;
             }
 
             if let Some(post) = post {
                 let start = Instant::now();
-                post.apply(&mut region, palette)?;
+                post.apply_observed(&mut region, palette, report)?;
                 stats.record(ExportStage::PostProcessing, start.elapsed());
             }
             if let Some(calc) = properties {
                 let start = Instant::now();
-                calc.calculate(&mut region, palette)?;
+                calc.calculate_observed(&mut region, palette, report)?;
                 stats.record(ExportStage::BlockProperties, start.elapsed());
             }
         }
+        report.fraction(Pass::Region, 1.)?;
         Ok(Rendered {
             region,
             stats,

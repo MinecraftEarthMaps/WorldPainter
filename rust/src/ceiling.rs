@@ -3,7 +3,7 @@
 use crate::{
     anvil::Result,
     chunk_factory::{Chunk, MaterialId, TerrainPalette, WorldPainterChunkFactory},
-    export::{Region, SecondPassLayerExporter, Stage},
+    export::{Region, SecondPassLayerExporter},
     materials::NamedPalette,
 };
 use fastnbt::Value;
@@ -250,13 +250,19 @@ impl Ceiling<'_> {
     /// Flip the merged columns in place, preserving the space above a lowered
     /// ceiling. The floor and ceiling own separate seeded material palettes.
     pub fn features(&mut self, r: &mut Region, p: &mut NamedPalette) -> Result<()> {
-        self.features_with_stats(r, p, &mut crate::export::ExportStats::default())
+        self.features_with_stats(
+            r,
+            p,
+            &mut crate::export::ExportStats::default(),
+            Default::default(),
+        )
     }
     pub(crate) fn features_with_stats(
         &mut self,
         r: &mut Region,
         p: &mut NamedPalette,
         stats: &mut crate::export::ExportStats,
+        report: crate::export::progress::Reporter<'_>,
     ) -> Result<()> {
         let d = self.factory.dimension;
         let mut active = r.active_exporters(d, &mut self.layers);
@@ -287,11 +293,9 @@ impl Ceiling<'_> {
             }
             c.nbt.ceiling = Some(view);
         }
-        for stage in [Stage::Carve, Stage::AddFeatures] {
-            for layer in active.iter_mut().filter(|l| l.supports(stage)) {
-                stats.render_layer(*layer, stage, d, r, &mut self.palette)?;
-            }
-        }
+        report.layers(true, &mut active, |layer, stage| {
+            stats.render_layer(layer, stage, d, r, &mut self.palette)
+        })?;
         // AbstractWorldExporter ignores the fixups returned by the ceiling
         // second pass. Discard them before this exporter handles another region.
         for layer in active {

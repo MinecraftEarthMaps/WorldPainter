@@ -66,11 +66,18 @@ elapsed milliseconds and stage or layer timings in nanoseconds. The Java
 region file bytes separately.
 
 A direct export with a progress receiver takes a snapshot so callbacks can
-access the live project. Tile buffers remain shared until edited. Progress
-updates occur at dimension boundaries and between regions. Intra-region
-callbacks and Java's nested progress receivers are still missing. Throwing
-from the receiver cancels the export. When replacing a world with a backup,
-the native writer stages the replacement before moving the original.
+access the live project. Tile buffers remain shared until edited. The
+receiver gets nested `SubProgressReceiver` instances for each region and its
+terrain, ceiling, layer, post-processing, block property and object fixup
+passes. Region fractions are averaged across the dimension. Empty positions
+in the 34 by 34 chunk scan contribute to progress without generating chunks.
+
+Only the script thread runs callbacks. Workers wait for callback completion
+and stop on a thrown exception. Exports without a receiver skip the channel
+and snapshot. The native writer stages a replacement before moving an existing
+world to its backup path. Callback interleaving between concurrent regions
+depends on worker scheduling. Runtime cancellation and parity with Java's
+callback sequence remain unverified.
 
 The runtime properties `org.pepsoft.worldpainter.enforceBlockRules=false`
 and `org.pepsoft.worldpainter.supportSand=false` disable block-rule processing

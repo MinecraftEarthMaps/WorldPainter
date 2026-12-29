@@ -12,7 +12,7 @@ pub struct LayerOrder<S> {
     pub(crate) priority: i32,
     thickness: Option<u32>,
     palette: Option<S>,
-    name: S,
+    pub(crate) name: S,
 }
 
 impl LayerOrder<String> {

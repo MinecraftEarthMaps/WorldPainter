@@ -2,7 +2,13 @@
 //! ExportWorldOp and direct JavaWorldExporter calls share the native writer.
 use super::*;
 use std::path::PathBuf;
-use wp_slope::{export::ExportStage, world_export::ExportReport};
+use wp_slope::{
+    export::{
+        progress::{Observer, Update},
+        ExportStage,
+    },
+    world_export::ExportReport,
+};
 
 struct ExportResult {
     path: PathBuf,
@@ -15,7 +21,7 @@ impl Host {
         let wi = index(&a[1])?;
         let world = self.worlds.get(wi).ok_or("unknown world")?;
         let packs = self.script_packs.get(&wi).cloned().unwrap_or_default();
-        let result = Self::render_export(world, a, packs, &mut |_, _| Ok(()))?;
+        let result = Self::render_export(world, a, packs, None)?;
         Ok(self.export_result(wi, result, a[3]["stats"] == true))
     }
 
@@ -36,15 +42,26 @@ impl Host {
                 state.script_packs.get(&wi).cloned().unwrap_or_default(),
             )
         };
-        // Drop the host borrow before invoking script code. Propagate the
-        // original JS exception (including cancellation) through the bridge.
+        // Only the script thread may touch QuickJS. Workers wait for
+        // acknowledgement before continuing, including before committing
+        // a staged replacement. Dropping the receiver cancels all workers.
         let mut thrown = None;
-        let result = Self::render_export(&world, &a, packs, &mut |id, fraction| {
-            if let Err(err) = callback.call::<_, ()>((id, fraction)) {
-                thrown = Some(err);
-                return Err("export cancelled".into());
+        let (observer, events) = Observer::channel();
+        let result = std::thread::scope(|scope| {
+            let job = scope.spawn(move || {
+                Self::render_export(&world, &a, packs, Some(observer))
+                    .map_err(|err| err.to_string())
+            });
+            for (event, ack) in events {
+                let message = serde_json::to_string(&event).expect("serializable progress update");
+                if let Err(err) = callback.call::<_, ()>((message,)) {
+                    thrown = Some(err);
+                    break;
+                }
+                let _ = ack.send(());
             }
-            Ok(())
+            job.join()
+                .unwrap_or_else(|_| Err("export worker panicked".into()))
         });
         if let Some(err) = thrown {
             return Err(err);
@@ -60,7 +77,7 @@ impl Host {
         world: &World2,
         a: &Value,
         data_packs: Vec<PathBuf>,
-        progress: &mut dyn FnMut(i32, f32) -> Result<()>,
+        observer: Option<Observer>,
     ) -> Result<ExportResult> {
         let dir = Path::new(string(&a[2])?);
         let request = &a[3];
@@ -78,6 +95,7 @@ impl Host {
         }
         let path = dir.join(folder);
         let settings = WorldExportSettings {
+            observer,
             global_fixups: mcem_engine() || request["mcem"] == true,
             disable_block_rules: request["disableBlockRules"] == true,
             leave_sand_floating: request["leaveSandFloating"] == true,
@@ -92,6 +110,14 @@ impl Host {
             } else {
                 WorldExportSettings::from_script(&request["selection"])?
             }
+        };
+        let progress = &mut |id, fraction| {
+            if let Some(out) = &settings.observer {
+                if fraction == 0. || fraction == 1. {
+                    out.send(Update::Dimension(id, fraction))?;
+                }
+            }
+            Ok(())
         };
         let report = if let Some(backup) = request["backup"].as_str() {
             let (report, previous) = world.export_with_backup_progress(

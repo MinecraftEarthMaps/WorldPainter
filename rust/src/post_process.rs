@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Java1_15PostProcessor and the block and fluid drop rules of PostProcessor.
 mod legacy;
+use crate::export::progress::{Pass, Reporter};
 use crate::{
     anvil::Result,
     chunk_factory::{MaterialId, TerrainPalette},
@@ -282,6 +283,14 @@ impl PostProcessor {
         self
     }
     pub fn apply(&self, r: &mut Region, p: &mut NamedPalette) -> Result<()> {
+        self.apply_observed(r, p, Reporter::default())
+    }
+    pub(crate) fn apply_observed(
+        &self,
+        r: &mut Region,
+        p: &mut NamedPalette,
+        report: Reporter<'_>,
+    ) -> Result<()> {
         let (x, y) = (r.coords.0 * 512, r.coords.1 * 512);
         self.apply_bounds(
             r,
@@ -290,6 +299,7 @@ impl PostProcessor {
                 lo: [x, y, i32::MIN],
                 hi: [x + 511, y + 511, i32::MAX],
             },
+            report,
         )
     }
     pub(crate) fn after_object(
@@ -301,9 +311,35 @@ impl PostProcessor {
     ) -> Result<()> {
         lo[2] = lo[2].saturating_sub(1);
         hi[2] = hi[2].saturating_add(1);
-        self.apply_bounds(r, p, Bounds { lo, hi })
+        self.apply_bounds(r, p, Bounds { lo, hi }, Reporter::default())
     }
-    fn apply_bounds(&self, r: &mut Region, p: &mut NamedPalette, bounds: Bounds) -> Result<()> {
+    fn apply_bounds(
+        &self,
+        r: &mut Region,
+        p: &mut NamedPalette,
+        bounds: Bounds,
+        report: Reporter<'_>,
+    ) -> Result<()> {
+        report.message(Pass::Post, "Post processing exported blocks (first pass)")?;
+        let scale = if p.numbered() { 1. } else { 0.75 };
+        let mut row = 0;
+        let mut emit = |to: i32, fluids: bool| -> Result<()> {
+            if report.observer.is_some() {
+                while row < to {
+                    row += 1;
+                    let fraction = (row - if fluids { 512 } else { 0 }) as f32 / 512.;
+                    report.fraction(
+                        Pass::Post,
+                        if fluids {
+                            0.75 + 0.25 * fraction
+                        } else {
+                            scale * fraction
+                        },
+                    )?;
+                }
+            }
+            Ok(())
+        };
         let keys: Vec<_> = r
             .chunks
             .keys()
@@ -316,6 +352,9 @@ impl PostProcessor {
         // Neighbour checks (notably unsupported fire) see the results of
         // earlier columns even across chunk boundaries.
         for (key, dx) in crate::export::column_strips(&keys) {
+            if report.observer.is_some() {
+                emit(key.0 * 16 + dx as i32 - bounds.lo[0], false)?;
+            }
             let min = r.chunks[&key].min;
             for dy in 0..16 {
                 let i = dx + 16 * dy;
@@ -333,22 +372,32 @@ impl PostProcessor {
                 result?;
             }
         }
-        if p.numbered() {
-            if self.flow_water || self.flow_lava {
-                self.legacy_fluids(r, p, &keys, bounds)?;
-            }
-            return Ok(());
-        }
+        emit(512, false)?;
         if self.flow_water || self.flow_lava {
+            report.message(Pass::Post, "Post processing exported blocks (fluids pass)")?;
+            if p.numbered() {
+                for strip in keys.chunk_by(|a, b| a.0 == b.0) {
+                    if report.observer.is_some() {
+                        emit(512 + strip[0].0 * 16 - bounds.lo[0], true)?;
+                    }
+                    self.legacy_fluids(r, p, strip, bounds)?;
+                }
+                return emit(1024, true);
+            }
             let mut random = crate::random::Random::unseeded();
             for key in keys {
+                if report.observer.is_some() {
+                    emit(512 + key.0 * 16 - bounds.lo[0], true)?;
+                }
                 let mut ticks =
                     std::mem::take(&mut r.chunks.get_mut(&key).unwrap().nbt.fluid_ticks);
                 self.fluid_ticks(r, key, p, &mut random, bounds, &mut ticks);
                 r.chunks.get_mut(&key).unwrap().nbt.fluid_ticks = ticks;
             }
+            emit(1024, true)
+        } else {
+            report.fraction(Pass::Post, 1.)
         }
-        Ok(())
     }
 
     // PostProcessor.isWaterContained/isLavaContained and MC118AnvilChunk.addFluidTick.

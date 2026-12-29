@@ -18,6 +18,8 @@ globalThis.__exporterBindings=function({call,types,enumType,HashMap,fixedSet,wra
     ProgressReceiver.OperationCancelled=OperationCancelled;
     types.set("org.pepsoft.util.ProgressReceiver",ProgressReceiver);
     types.set("org.pepsoft.util.ProgressReceiver$OperationCancelled",OperationCancelled);
+    const exportProgress=globalThis.__exportProgress(types,ProgressReceiver);
+    delete globalThis.__exportProgress;
     class AtomicLong {
         constructor(value=0) { this.set(value); }
         get() { return this.value; }
@@ -96,15 +98,7 @@ globalThis.__exporterBindings=function({call,types,enumType,HashMap,fixedSet,wra
             mcem:mcemExports.has(world),threads:property("threads") ?? Configuration.getInstance()?.getMaxThreadCount()?.toString() ?? null,
             disableBlockRules:disabled("enforceBlockRules"),leaveSandFloating:disabled("supportSand")
         }];
-        let previous=null;
-        const result=progress ? JSON.parse(observedExport(JSON.stringify(args),(id,fraction)=>{
-            if (previous!==id) {
-                if (previous!=null) progress.reset();
-                previous=id;
-                progress.setMessage("Exporting "+world.getDimension(id).getName()+" dimension");
-            }
-            progress.setProgress(fraction);
-        })) : call(...args);
+        const result=progress ? JSON.parse(observedExport(JSON.stringify(args),exportProgress(world,progress))) : call(...args);
         const file=new File(result.path);
         if (result.dimension==null) world.addHistoryEntry(HistoryEntry.WORLD_EXPORTED_FULL,name,file);
         else world.addHistoryEntry(HistoryEntry.WORLD_EXPORTED_PARTIAL,name,file,world.getDimension(result.dimension).getName());

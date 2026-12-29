@@ -47,6 +47,8 @@ pub struct WorldExportSettings {
     pub threads: Option<usize>,
     /// MC Earth Maps runtime policy. Never stored in World2.exportSettings.
     pub global_fixups: bool,
+    /// Only set for scripts that provide a progress receiver.
+    pub observer: Option<crate::export::progress::Observer>,
     /// Local files or directories to search for data packs referenced by the project.
     pub data_packs: Vec<std::path::PathBuf>,
     /// CSV files or directories overriding WorldPainter's materials directory.
