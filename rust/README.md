@@ -8,12 +8,30 @@ Build the scripting executable from this directory.
 cargo build --release --locked --bin wpscript
 ```
 
-Point the launcher at the absolute path to `target/release/wpscript`. Keep the
-existing script, argument list, environment and working directory. The separate
-MC Earth Maps wiring branch accepts this path through `WP_SCRIPT_EXECUTABLE`.
-The executable takes `wpscript SCRIPT.js [arguments ...]` and honours
-`WP_THREADS` for export. Use trusted scripts only. Scripts can read files and
-replace saved worlds.
+Run the binary directly as `target/release/wpscript SCRIPT.js [arguments ...]`.
+Use trusted scripts only. Scripts can read files and replace saved worlds.
+
+### Pointing an unchanged MC Earth Maps checkout at Rust
+
+The Python WorldPainter backend invokes the Java ScriptingTool main class
+directly. For a checkout without a bundled Java executable, set `JAVA_HOME`
+for just the MC Earth Maps process. From this directory, launch the installed
+desktop app with the following POSIX command.
+
+```sh
+JAVA_HOME="$PWD/tools/wpscript-home" mc-earth-maps
+```
+
+The private `bin/java` adapter accepts only the backend's ScriptingTool command.
+It forwards the original script and its arguments, preserves the working
+directory and configuration environment, and passes the worker count as
+`WP_THREADS`. Rust ignores the JVM heap limit and classpath. The backend still
+checks for its bundled JAR files and prioritises a bundled Java executable
+over `JAVA_HOME`. The adapter cannot run other Java applications. Keep this
+setting local to the invocation. Omit it to restore normal Java discovery.
+
+Launchers that support a direct executable override can point straight at
+`target/release/wpscript` without the adapter.
 
 QuickJS runs the JavaScript. Rust implements the WorldPainter operations,
 project I/O and export. Neither the build nor generation starts a JVM.

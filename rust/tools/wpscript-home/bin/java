@@ -1,0 +1,25 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Private JAVA_HOME entry for the MC Earth Maps WorldPainterBackend command.
+# Never forward unknown commands to Java or interpret the classpath as code.
+set -eu
+case "${1-}" in
+    -Xmx*M) shift ;;
+    *) echo 'Expected the WorldPainter ScriptingTool heap argument' >&2; exit 1 ;;
+esac
+if [ "$#" -lt 6 ] || [ "$1" != '-Djava.awt.headless=true' ] ||
+   [ "$3" != '-cp' ] || [ "$5" != 'org.pepsoft.worldpainter.tools.ScriptingTool' ]; then
+    echo 'This private launcher only accepts MC Earth Maps ScriptingTool commands' >&2
+    exit 1
+fi
+case "$2" in
+    -Dorg.pepsoft.worldpainter.threads=*) WP_THREADS=${2#*=} ;;
+    *) echo 'Expected the WorldPainter thread count' >&2; exit 1 ;;
+esac
+case "$WP_THREADS" in
+    ''|0|*[!0-9]*) echo 'Invalid WorldPainter thread count' >&2; exit 1 ;;
+esac
+export WP_THREADS
+shift 5
+root=$(CDPATH='' cd -P "$(dirname "$0")/../../.." && pwd)
+exec "$root/target/release/wpscript" "$@"
