@@ -5,7 +5,10 @@
 The native executable runs MC Earth Maps' combined WorldPainter script with
 its original JavaScript and assets. The [PNW 1:326 comparison](results/pnw-326.md)
 covers a complete Minecraft 26.2 export, including global trees, regional
-vegetation and forest-floor objects. Script support is limited to registered
+vegetation and forest-floor objects. The [optimized export measurements](results/pnw-326-optimized.md)
+cover the current lighting and region storage implementation.
+
+Script support is limited to registered
 classes and methods. Arbitrary Java plugins require a different runtime.
 
 Build the scripting executable from this directory.
