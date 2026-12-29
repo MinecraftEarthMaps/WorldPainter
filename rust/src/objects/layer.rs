@@ -95,8 +95,7 @@ impl Bo2LayerExporter {
             return Err("invalid object grid or density".into());
         }
         let mut total = 0i32;
-        let mut objects = Vec::new();
-        let mut weights = Vec::new();
+        let mut weighted = std::collections::BTreeMap::new();
         for item in handles {
             let object = Object::load(s, item, p)?;
             let freq = if tube {
@@ -110,9 +109,10 @@ impl Bo2LayerExporter {
             total = total
                 .checked_add(freq)
                 .ok_or("custom object weight overflow")?;
-            objects.push(Arc::new(object));
-            weights.push(total);
+            // Bo2ObjectTube replaces the previous entry for a repeated cumulative weight.
+            weighted.insert(total, Arc::new(object));
         }
+        let (weights, objects) = weighted.into_iter().unzip();
         if total <= 0 {
             return Err("empty custom object provider".into());
         }
