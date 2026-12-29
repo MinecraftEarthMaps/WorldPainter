@@ -359,6 +359,11 @@ impl World2 {
             }
             second_pass.extend(tunnels);
         }
+        if anchor.dim == 0 && !anchor.invert {
+            if let Some(chest) = crate::goodies::GoodiesChest::load(self, version) {
+                second_pass.push(Box::new(chest));
+            }
+        }
         Ok((factory, palette, second_pass))
     }
     /// Export into a new directory so a failed export cannot overwrite an existing world.

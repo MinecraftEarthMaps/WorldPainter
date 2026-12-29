@@ -143,8 +143,17 @@ impl WorldExportSettings {
             }
         }
         let [x, z] = pos;
-        let s = &w.stream;
-        let h = s.reference(w.source, "spawnPointDimension");
+        let y = w
+            .spawn_levels(x, z, relocated)
+            .map_or(i32::MIN, |(land, water)| land.max(water))
+            + 1;
+        [x, y, z]
+    }
+}
+impl World2 {
+    pub(crate) fn spawn_levels(&self, x: i32, z: i32, relocated: bool) -> Option<(i32, i32)> {
+        let s = &self.stream;
+        let h = s.reference(self.source, "spawnPointDimension");
         let explicit = !relocated && h != Handle::default();
         let anchor = if explicit {
             Anchor {
@@ -161,14 +170,16 @@ impl WorldExportSettings {
                 invert: false,
             }
         };
-        let mut cell = w.dimensions.get(&anchor).and_then(|d| d.dimension.at(x, z));
+        let mut cell = self
+            .dimensions
+            .get(&anchor)
+            .and_then(|d| d.dimension.at(x, z));
         if !explicit && cell.is_none_or(|(t, u, v)| t.bit(crate::tile::NOT_PRESENT, u, v)) {
-            cell = w
+            cell = self
                 .master(0)
                 .and_then(|m| m.dimension.at(x >> 4, z >> 4))
                 .or(cell);
         }
-        let y = cell.map_or(63, |(t, u, v)| t.int_height(u, v).max(t.water_level(u, v))) + 1;
-        [x, y, z]
+        cell.map(|(t, u, v)| (t.int_height(u, v), t.water_level(u, v)))
     }
 }
