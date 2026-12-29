@@ -166,11 +166,19 @@ impl Maps {
 
 // Retain an immutable sampler in each QuickJS function. Avoid a JSON
 // dispatch and a variable-length allocation on every coordinate lookup.
-pub fn install_noise(
+pub fn install_readers(
     globals: &rquickjs::Object<'_>,
     host: std::rc::Rc<std::cell::RefCell<super::host::Host>>,
 ) -> rquickjs::Result<()> {
     use rquickjs::function::{Func, Opt};
+    globals.set(
+        "__scriptBicubic",
+        Func::from(
+            |x: f32, y: f32, w: i32, h: i32, repeat: bool, read: rquickjs::Function| {
+                Heights::try_bicubic(x, y, [w, h], repeat, |u, v| read.call::<_, f64>((u, v)))
+            },
+        ),
+    )?;
     fn reader(sample: impl Fn(&[f64]) -> f64 + 'static) -> impl Fn(f64, Opt<f64>, Opt<f64>) -> f64 {
         move |x, y, z| {
             let n = if z.0.is_some() {

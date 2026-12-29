@@ -191,12 +191,26 @@ globalThis.__heightMaps = function(call,NoiseSettings,File,BufferedImage) {
         isFloatingPoint() { return this.image.snapshot().floating; }
         isRepeat() { return this.node.repeat; }
     }
+    const scriptBicubic=__scriptBicubic;
+    delete globalThis.__scriptBicubic;
+    const ints="getHeight(int,int)", floats="getHeight(float,float)";
+    // Only mixed trees cross the script boundary. A replacement anywhere in a
+    // shared tree invalidates this decision along with the compiled handles.
+    function nativeTree(map) {
+        if (!(map instanceof DelegatingHeightMap)) return map.node!=null;
+        if (map.treeGeneration!==generation) {
+            map.nativeChildren=map.children.every(nativeTree);
+            map.treeGeneration=generation;
+        }
+        return map.nativeChildren;
+    }
     class DelegatingHeightMap extends AbstractHeightMap {
         constructor(name,node,roles,children) {
             super(name,node);
             this.roles = roles;
             this.children = children;
             for (const child of children) child.parent = this;
+            if (node.kind!=="Bicubic") this.determineConstant();
         }
         getHeightMapCount() { return this.children.length; }
         getRole(i) { return this.roles[i]; }
@@ -215,13 +229,52 @@ globalThis.__heightMaps = function(call,NoiseSettings,File,BufferedImage) {
             this.children[i] = value;
             value.parent = this;
             this.invalidate();
+            this.determineConstant();
             return typeof key === "number" ? old : i;
         }
         getSeed() { return this.children[0].getSeed(); }
         setSeed(seed) { for (const c of this.children) c.setSeed(seed); }
-        isConstant() { return this.children.every(c => c.isConstant()); }
+        isConstant() { return nativeTree(this) ? this.children.every(c=>c.isConstant()) : !!this.constantSample; }
         getConstantValue() { return this.isConstant() ? this.getHeight(0,0) : 0; }
-        recalculateConstantValue() { this.invalidate(); this.nativeId(); }
+        determineConstant() {
+            this.constantSample=null;
+            if (!nativeTree(this) && this.children.every(c=>c.isConstant())) {
+                this.constantSample={height:this[ints](0,0),colour:this.getColour(0,0)};
+            }
+        }
+        recalculateConstantValue() {
+            for (const child of this.children) {
+                if (child instanceof DelegatingHeightMap) child.recalculateConstantValue();
+            }
+            this.invalidate();
+            this.determineConstant();
+            if (nativeTree(this)) this.nativeId();
+        }
+        getHeight(x,y) {
+            if (nativeTree(this)) return super.getHeight(x,y);
+            return Number.isInteger(x) && Number.isInteger(y) ? this[ints](x,y) : this[floats](x,y);
+        }
+        [ints](x,y) {
+            if (this.constantSample) return this.constantSample.height;
+            return nativeTree(this) ? super[ints](x,y) : this.sampleChild(x|0,y|0,ints);
+        }
+        [floats](x,y) {
+            if (this.constantSample) return this.constantSample.height;
+            return nativeTree(this) ? super[floats](x,y) : this.sampleChild(Math.fround(x),Math.fround(y),floats);
+        }
+        getColour(x,y) {
+            if (this.constantSample) return this.constantSample.colour;
+            if (nativeTree(this)) return super.getColour(x,y);
+            return (Math.min(255,Math.max(0,Math.round(this[ints](x,y))))|0)*0x010101;
+        }
+        getExtent() {
+            if (nativeTree(this)) return super.getExtent();
+            return this.node.kind==="Shelving" ? null : this.children[0].getExtent();
+        }
+        getRange() {
+            if (nativeTree(this)) return super.getRange();
+            return this.node.kind==="Slope" ? [0,90] : this.children[0].getRange();
+        }
         clone() {
             const copy = super.clone();
             copy.children = this.children.map(c => c.clone());
@@ -233,6 +286,30 @@ globalThis.__heightMaps = function(call,NoiseSettings,File,BufferedImage) {
         constructor(kind,args) {
             const name = args.length === 3 ? args.shift() : null;
             super(name,{kind},["heightMap1","heightMap2"],args);
+        }
+        combine(a,b) {
+            switch (this.node.kind) {
+                case "Sum": return a+b;
+                case "Difference": return a-b;
+                case "Product": return a*b;
+                case "Maximising": return Math.max(a,b);
+                case "Minimising": return Math.min(a,b);
+            }
+        }
+        sampleChild(x,y,method) {
+            const a=Number(this.children[0][method](x,y));
+            if (this.node.kind==="Product" && a===0) return 0;
+            return this.combine(a,Number(this.children[1][method](x,y)));
+        }
+        getRange() {
+            if (nativeTree(this)) return super.getRange();
+            const a=this.children[0].getRange(), b=this.children[1].getRange();
+            return [this.combine(a[0],b[0]),this.combine(a[1],b[1])];
+        }
+        getExtent() {
+            if (nativeTree(this)) return super.getExtent();
+            const a=this.children[0].getExtent(), b=this.children[1].getExtent();
+            return a && b ? a.union(b) : a ?? b;
         }
         getHeightMap1() { return this.children[0]; }
         getHeightMap2() { return this.children[1]; }
@@ -248,7 +325,34 @@ globalThis.__heightMaps = function(call,NoiseSettings,File,BufferedImage) {
     class BicubicHeightMap extends DelegatingHeightMap {
         constructor(base,repeat=false) {
             super(null,{kind:"Bicubic",repeat:!!repeat},["baseHeightMap"],[base]);
-            this.nativeId();
+            if (nativeTree(this)) this.nativeId();
+            else {
+                this.captureExtent();
+                this.determineConstant();
+            }
+        }
+        captureExtent() {
+            const r=this.children[0].getExtent();
+            if (r && (r.x!==0 || r.y!==0)) throw new Error("Only extents with the origin at zero are currently supported");
+            if (this.node.repeat && (!r || r.width<=0 || r.height<=0))
+                throw new Error("Base height map must have an extent if it is to be repeated");
+            this.extent=r;
+            this.width=r?.width ?? -1;
+            this.height=r?.height ?? -1;
+        }
+        getExtent() {
+            if (nativeTree(this)) return super.getExtent();
+            if (this.width===undefined) this.captureExtent();
+            return this.extent;
+        }
+        sampleChild(x,y,method) {
+            if (this.width===undefined) this.captureExtent();
+            const base=this.children[0];
+            if (method===ints) {
+                const mod=(v,n)=>((v%n)+n)%n;
+                return this.node.repeat ? base[ints](mod(x,this.width),mod(y,this.height)) : base[ints](x,y);
+            }
+            return scriptBicubic(x,y,this.width,this.height,this.node.repeat,(u,v)=>Number(base[floats](u,v)));
         }
         isRepeat() { return this.node.repeat; }
     }
@@ -270,6 +374,37 @@ globalThis.__heightMaps = function(call,NoiseSettings,File,BufferedImage) {
                 ["baseHeightMap"],[base]);
         }
         static build() { return new TransformingHeightMapBuilder(); }
+        translateOnly() {
+            const {scale,rotation}=this.node;
+            return scale[0]===1 && scale[1]===1 && rotation===0;
+        }
+        transform(x,y) {
+            this.matrix ??= call("heightTransform",this.node);
+            return this.matrix.map(([a,b,c])=>Math.fround(a*Math.fround(x)+b*Math.fround(y)+c));
+        }
+        sampleChild(x,y,method) {
+            const base=this.children[0];
+            if (!this.translateOnly()) return base[floats](...this.transform(x,y));
+            const [dx,dy]=this.node.offset;
+            return method===ints ? base[ints]((x-dx)|0,(y-dy)|0)
+                : base[floats](Math.fround(x-Math.fround(dx)),Math.fround(y-Math.fround(dy)));
+        }
+        getColour(x,y) {
+            if (this.constantSample) return this.constantSample.colour;
+            if (nativeTree(this)) return super.getColour(x,y);
+            const [dx,dy]=this.node.offset;
+            if (this.translateOnly()) return this.children[0].getColour((x-dx)|0,(y-dy)|0);
+            const round=n=>Math.max(-2147483648,Math.min(2147483647,Math.round(n)))|0;
+            return this.children[0].getColour(...this.transform(x,y).map(round));
+        }
+        getExtent() {
+            if (nativeTree(this)) return super.getExtent();
+            const r=this.children[0].getExtent();
+            if (!r) return null;
+            const [dx,dy]=this.node.offset;
+            if (this.translateOnly()) return new Rectangle(r.x+dx,r.y+dy,r.width,r.height);
+            return new Rectangle(...call("heightTransform",this.node,[r.x,r.y,r.width,r.height]));
+        }
         getScaleX() { return this.node.scale[0]; }
         getScaleY() { return this.node.scale[1]; }
         getOffsetX() { return this.node.offset[0]; }
@@ -378,13 +513,24 @@ globalThis.__heightMaps = function(call,NoiseSettings,File,BufferedImage) {
         setShelveHeight(h) { this.node.period = h|0; this.invalidate(); }
         getShelveStrength() { return this.node.strength; }
         setShelveStrength(n) { this.node.strength = n|0; this.invalidate(); }
-        getRange() { return super.getRange().slice(0,1); }
+        shelve(z) { return z-Math.sin(z*(2*Math.PI)/this.node.period)*this.node.strength; }
+        sampleChild(x,y) { return this.shelve(this.children[0][floats](Math.fround(x),Math.fround(y))); }
+        getRange() {
+            const range=super.getRange();
+            return nativeTree(this) ? range.slice(0,1) : [this.shelve(range[1])];
+        }
     }
     class SlopeHeightMap extends DelegatingHeightMap {
         constructor(base,vertical=1,name) {
             if (typeof vertical === "string" || vertical == null) { name = vertical; vertical = 1; }
             if (name === undefined && base.getName() != null) name = "Slope of "+base.getName();
             super(name,{kind:"Slope",vertical:Math.fround(vertical)},["baseHeightMap"],[base]);
+        }
+        sampleChild(x,y) {
+            x=Math.fround(x); y=Math.fround(y);
+            const read=(u,v)=>this.children[0][floats](Math.fround(u),Math.fround(v))/this.node.vertical;
+            const gradient=(dx,dy)=>Math.abs(read(x+dx,y+dy)-read(x-dx,y-dy))/(dx && dy ? Math.sqrt(8) : 2);
+            return Math.tan(Math.max(gradient(1,0),gradient(1,1),gradient(0,1),gradient(-1,1)))*(180/Math.PI);
         }
         getVerticalScaling() { return this.node.vertical; }
         setVerticalScaling(n) { this.node.vertical = Math.fround(n); this.invalidate(); }
@@ -394,6 +540,18 @@ globalThis.__heightMaps = function(call,NoiseSettings,File,BufferedImage) {
         constructor(...args) {
             const name = args.length === 4 ? args.shift() : null;
             super(name,{kind:"Displacement"},["baseHeightMap","angleMap","distanceMap"],args);
+        }
+        displaced(x,y,method) {
+            const angle=this.children[1][method](x,y), distance=this.children[2][method](x,y);
+            return [x+Math.sin(angle)*distance,y+Math.cos(angle)*distance];
+        }
+        sampleChild(x,y) {
+            return this.children[0][floats](...this.displaced(Math.fround(x),Math.fround(y),floats).map(Math.fround));
+        }
+        getColour(x,y) {
+            if (this.constantSample) return this.constantSample.colour;
+            if (nativeTree(this)) return super.getColour(x,y);
+            return this.children[0].getColour(...this.displaced(x|0,y|0,ints).map(n=>Math.round(n)|0));
         }
         getAngleMap() { return this.children[1]; }
         getDistanceMap() { return this.children[2]; }
@@ -534,5 +692,5 @@ globalThis.__heightMaps = function(call,NoiseSettings,File,BufferedImage) {
         types.set(prefix+"BitmapHeightMap$BitmapHeightMapBuilder",BitmapHeightMapBuilder);
         types.set(prefix+"TransformingHeightMap$TransformingHeightMapBuilder",TransformingHeightMapBuilder);
     }
-    return {register,Rectangle,AbstractHeightMap,TransformingHeightMap,mapRows,restoreMap,ConstantHeightMap,NoiseHeightMap,SumHeightMap,ProductHeightMap,MaximisingHeightMap,NinePatchHeightMap,DisplacementHeightMap,BitmapHeightMap,tileCache,HeightTransform,HeightFilter,ThemeFilter,changed() { generation++; }};
+    return {register,nativeTree,Rectangle,AbstractHeightMap,TransformingHeightMap,mapRows,restoreMap,ConstantHeightMap,NoiseHeightMap,SumHeightMap,ProductHeightMap,MaximisingHeightMap,NinePatchHeightMap,DisplacementHeightMap,BitmapHeightMap,tileCache,HeightTransform,HeightFilter,ThemeFilter,changed() { generation++; }};
 };

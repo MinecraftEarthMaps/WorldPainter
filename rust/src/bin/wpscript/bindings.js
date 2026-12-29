@@ -2562,7 +2562,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             if (!destination) throw new ScriptException("world not specified");
             let sampler=null;
             if (operationName === "applyHeightMap") {
-                if (source instanceof heightMaps.AbstractHeightMap && source.node != null) {
+                if (source instanceof heightMaps.AbstractHeightMap && heightMaps.nativeTree(source)) {
                     req.image = source.nativeId();
                 } else {
                     const map=source instanceof heightMaps.AbstractHeightMap ? source : new heightMaps.AbstractHeightMap(source);

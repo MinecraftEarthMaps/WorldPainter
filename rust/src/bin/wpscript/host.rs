@@ -1433,6 +1433,20 @@ impl Host {
             "randomSeed" => Ok(json!(wp_slope::random::Random::unseeded()
                 .next_long()
                 .to_string())),
+            "heightTransform" => {
+                use wp_slope::{Heights, world_io::script_heights::HeightNode};
+                let HeightNode::Transforming { scale, offset, rotation } =
+                    serde_json::from_value(a[1].clone())? else {
+                        return Err("expected transforming height map".into());
+                    };
+                let matrix = Heights::transform_matrix(scale, offset, rotation);
+                if a[2].is_null() {
+                    Ok(json!(matrix))
+                } else {
+                    let extent = serde_json::from_value(a[2].clone())?;
+                    Ok(json!(Heights::transform_extent(&matrix, extent)))
+                }
+            }
             "heightNode" => {
                 let node = serde_json::from_value(a[1].clone())?;
                 let children: Vec<usize> = serde_json::from_value(a[2].clone())?;

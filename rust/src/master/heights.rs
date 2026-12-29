@@ -462,6 +462,45 @@ impl Heights {
         Self::Transform(base, Self::transform_matrix(scale, offsets, rotation))
     }
 
+    /// Unlike raster reads, script callbacks may observe tap order or throw.
+    /// BicubicHeightMap reads the four central samples before the outer ring.
+    pub fn try_bicubic<E>(
+        x: f32,
+        y: f32,
+        size: [i32; 2],
+        repeat: bool,
+        mut read: impl FnMut(f32, f32) -> Result<f64, E>,
+    ) -> Result<f64, E> {
+        let grid = bicubic_grid(x, y, size, repeat, |u, v| (u, v));
+        let mut values = BicubicGrid {
+            samples: [[0.; 4]; 4],
+            dx: grid.dx,
+            dy: grid.dy,
+        };
+        for (i, j) in [
+            (1, 1),
+            (1, 2),
+            (2, 1),
+            (2, 2),
+            (0, 0),
+            (0, 1),
+            (0, 2),
+            (0, 3),
+            (1, 0),
+            (1, 3),
+            (2, 0),
+            (2, 3),
+            (3, 0),
+            (3, 1),
+            (3, 2),
+            (3, 3),
+        ] {
+            let (u, v) = grid.samples[i][j];
+            values.samples[i][j] = read(u, v)?;
+        }
+        Ok(values.interpolate(|z| *z))
+    }
+
     pub fn transform_point(matrix: &[[f64; 3]; 2], u: f32, v: f32) -> [f32; 2] {
         matrix.map(|[a, b, c]| (a * f64::from(u) + b * f64::from(v) + c) as f32)
     }

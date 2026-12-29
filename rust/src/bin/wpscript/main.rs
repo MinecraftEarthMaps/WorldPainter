@@ -262,7 +262,7 @@ fn run(args: Vec<String>, dir: String) -> Result<()> {
         terrain_column::install(&globals)?;
         border::install(&globals)?;
         fixup::install(&globals)?;
-        heights::install_noise(&globals, host.clone())?;
+        heights::install_readers(&globals, host.clone())?;
         let maps = host.clone();
         globals.set(
             "__heightReader",
