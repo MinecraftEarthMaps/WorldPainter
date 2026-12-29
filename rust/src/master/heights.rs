@@ -73,12 +73,28 @@ impl Heights {
             return None;
         }
         let name = s.class_name(h)?.rsplit('.').next()?;
-        let height = s.real(h, "dHeight", s.real(h, "height", 0.));
+        // ConstantHeightMap and NoiseHeightMap migrate their float field
+        // in readObject. NinePatchHeightMap always uses height directly.
+        let height = if matches!(name, "ConstantHeightMap" | "NoiseHeightMap")
+            && s.int(h, "version", 0) != 0
+        {
+            s.real(h, "dHeight", 0.)
+        } else {
+            s.real(h, "height", 0.)
+        };
+        // SumHeightMap.readResolve replaces the entire node when it finds
+        // the legacy pair, even if DelegatingHeightMap also has children.
+        let legacy_sum =
+            name == "SumHeightMap" && s.reference(h, "heightMap1") != Handle::default();
         let child = |i| {
-            let key = s
-                .elements(s.reference(h, "children"))
-                .nth(i)
-                .unwrap_or_else(|| s.reference(h, ["heightMap1", "heightMap2", "heightMap3"][i]));
+            let legacy = || s.reference(h, ["heightMap1", "heightMap2", "heightMap3"][i]);
+            let key = if legacy_sum {
+                legacy()
+            } else {
+                s.elements(s.reference(h, "children"))
+                    .nth(i)
+                    .unwrap_or_else(legacy)
+            };
             Self::decode(s, key, seed, depth + 1).map(Box::new)
         };
         let num = |key| s.int(h, key, 0);
