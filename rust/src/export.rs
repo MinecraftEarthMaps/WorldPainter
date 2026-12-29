@@ -181,9 +181,16 @@ pub(crate) fn export_pipeline(
     } else {
         None
     };
-    let mut batches = Vec::new();
+    let sequence: BTreeMap<_, _> = order
+        .iter()
+        .copied()
+        .enumerate()
+        .map(|(i, k)| (k, i))
+        .collect();
+    let mut batches = BTreeMap::<usize, Vec<_>>::new();
+    let mut cache = std::collections::HashMap::new();
     let mut generated = Vec::new();
-    for (rx, rz) in order {
+    for (index, (rx, rz)) in order.into_iter().enumerate() {
         let mut region = Region {
             coords: (rx, rz),
             chunks: BTreeMap::new(),
@@ -255,102 +262,128 @@ pub(crate) fn export_pipeline(
                 }
             }
         }
-        if stats.chunks == before {
-            continue;
-        }
-        for stage in [Stage::Carve, Stage::AddFeatures] {
-            for layer in layers.iter_mut().filter(|l| l.supports(stage)) {
-                layer.render(stage, dimension, &mut region, palette)?;
-            }
-        }
-        if let Some(c) = ceiling.as_mut() {
-            c.features(&mut region, palette)?;
-        }
-        let mut jobs = Vec::new();
-        for layer in layers.iter_mut() {
-            layer.take_objects(&mut jobs);
-        }
-        if let Some(post) = post {
-            post.apply(&mut region, palette)?;
-        }
-        if let Some(store) = staged.as_mut() {
-            generated.push(region.coords);
-            if !jobs.is_empty() {
-                batches.push((region.coords, jobs));
-            }
-            for (_, chunk) in region.chunks {
-                if (chunk.x >> 5, chunk.z >> 5) == (rx, rz) {
-                    store.put(chunk)?;
+        if stats.chunks != before {
+            for stage in [Stage::Carve, Stage::AddFeatures] {
+                for layer in layers.iter_mut().filter(|l| l.supports(stage)) {
+                    layer.render(stage, dimension, &mut region, palette)?;
                 }
             }
-        } else {
-            save(&mut region, palette)?;
+            if let Some(c) = ceiling.as_mut() {
+                c.features(&mut region, palette)?;
+            }
+            let mut jobs = Vec::new();
+            for layer in layers.iter_mut() {
+                layer.take_objects(&mut jobs);
+            }
+            if let Some(post) = post {
+                post.apply(&mut region, palette)?;
+            }
+            if let Some(store) = staged.as_mut() {
+                generated.push(region.coords);
+                if !jobs.is_empty() {
+                    // Wait for the eight scheduled neighbours. A displaced or oversized
+                    // object may also need chunks beyond that ring for light samples.
+                    let mut ready = index;
+                    for dx in -1..=1 {
+                        for dy in -1..=1 {
+                            if let Some(&i) = sequence.get(&(rx + dx, rz + dy)) {
+                                ready = ready.max(i);
+                            }
+                        }
+                    }
+                    for job in &jobs {
+                        let (lo, hi) = job.bounds()?;
+                        let [a, b] = [lo[0], lo[1]].map(|v| v.saturating_sub(17) >> 9);
+                        let [c, d] = [hi[0], hi[1]].map(|v| v.saturating_add(17) >> 9);
+                        if a < rx - 1 || b < rz - 1 || c > rx + 1 || d > rz + 1 {
+                            for (&(_, y), &i) in sequence.range((a, i32::MIN)..=(c, i32::MAX)) {
+                                if (b..=d).contains(&y) {
+                                    ready = ready.max(i);
+                                }
+                            }
+                        }
+                    }
+                    batches
+                        .entry(ready)
+                        .or_default()
+                        .push((region.coords, jobs));
+                }
+                for (_, chunk) in region.chunks {
+                    if (chunk.x >> 5, chunk.z >> 5) == (rx, rz) {
+                        store.put(chunk)?;
+                    }
+                }
+            } else {
+                save(&mut region, palette)?;
+            }
+        }
+        // Even an empty region can release waiting batches. Break ties in
+        // generation order so overlapping fixups see earlier accepted writes.
+        if let Some(ready) = batches.remove(&index) {
+            let store = staged.as_mut().expect("only staged regions queue fixups");
+            for (coords, jobs) in ready {
+                let mut window = Region {
+                    coords,
+                    chunks: BTreeMap::new(),
+                    object_fixups: vec![],
+                };
+                let mut touched = HashSet::new();
+                // Reuse master terrain for the region and its usual object overhang.
+                let (x, y) = (coords.0 * 32, coords.1 * 32);
+                let view = factory
+                    .dimension
+                    .region_view([x - 2, y - 2], [x + 33, y + 33]);
+                for job in jobs {
+                    let (lo, hi) = job.bounds()?;
+                    let x0 = lo[0].saturating_sub(1) >> 4;
+                    let y0 = lo[1].saturating_sub(1) >> 4;
+                    let x1 = hi[0].saturating_add(1) >> 4;
+                    let y1 = hi[1].saturating_add(1) >> 4;
+                    store.load(&mut window, [x0, y0, x1, y1])?;
+                    let [ax, ay] = job.anchor_chunk();
+                    let start = [x0.min(ax), y0.min(ay)];
+                    let end = [x1.max(ax), y1.max(ay)];
+                    let mut extended;
+                    let d = if start[0] >= x - 2
+                        && start[1] >= y - 2
+                        && end[0] <= x + 33
+                        && end[1] <= y + 33
+                    {
+                        &view
+                    } else {
+                        extended = factory.dimension.region_view([x0, y0], [x1, y1]);
+                        // A displaced anchor may be far from the footprint. Frost only
+                        // needs its tile, so avoid expanding every intervening tile.
+                        if let std::borrow::Cow::Owned(ref mut v) = extended {
+                            factory.dimension.copy_export_tile(v, ax >> 3, ay >> 3);
+                        }
+                        &extended
+                    };
+                    if job.apply(d, &mut window, palette, &mut cache)? {
+                        for layer in layers.iter_mut() {
+                            layer.after_fixups(d, &mut window, palette)?;
+                        }
+                        window.object_fixups.clear();
+                        if let Some(post) = post {
+                            post.after_object(&mut window, palette, lo, hi)?;
+                        }
+                        touched.extend(
+                            window
+                                .chunks
+                                .range((x0, i32::MIN)..=(x1, i32::MAX))
+                                .filter_map(|(&key, _)| (y0..=y1).contains(&key.1).then_some(key)),
+                        );
+                    }
+                }
+                for (key, c) in window.chunks {
+                    if touched.contains(&key) {
+                        store.put(c)?;
+                    }
+                }
+            }
         }
     }
     if let Some(mut store) = staged {
-        // All exported chunks now exist, including those belonging to a later
-        // row. Every fixup sees the accepted writes of preceding batches.
-        let mut cache = std::collections::HashMap::new();
-        for (coords, jobs) in batches {
-            let mut window = Region {
-                coords,
-                chunks: BTreeMap::new(),
-                object_fixups: vec![],
-            };
-            let mut touched = HashSet::new();
-            // Reuse master terrain for the region and its usual object overhang.
-            let (x, y) = (coords.0 * 32, coords.1 * 32);
-            let view = factory
-                .dimension
-                .region_view([x - 2, y - 2], [x + 33, y + 33]);
-            for job in jobs {
-                let (lo, hi) = job.bounds()?;
-                let x0 = lo[0].saturating_sub(1) >> 4;
-                let y0 = lo[1].saturating_sub(1) >> 4;
-                let x1 = hi[0].saturating_add(1) >> 4;
-                let y1 = hi[1].saturating_add(1) >> 4;
-                store.load(&mut window, [x0, y0, x1, y1])?;
-                let [ax, ay] = job.anchor_chunk();
-                let start = [x0.min(ax), y0.min(ay)];
-                let end = [x1.max(ax), y1.max(ay)];
-                let mut extended;
-                let d = if start[0] >= x - 2
-                    && start[1] >= y - 2
-                    && end[0] <= x + 33
-                    && end[1] <= y + 33
-                {
-                    &view
-                } else {
-                    extended = factory.dimension.region_view([x0, y0], [x1, y1]);
-                    // A displaced anchor may be far from the footprint. Frost only
-                    // needs its tile, so avoid expanding every intervening tile.
-                    if let std::borrow::Cow::Owned(ref mut v) = extended {
-                        factory.dimension.copy_export_tile(v, ax >> 3, ay >> 3);
-                    }
-                    &extended
-                };
-                if job.apply(d, &mut window, palette, &mut cache)? {
-                    for layer in layers.iter_mut() {
-                        layer.after_fixups(d, &mut window, palette)?;
-                    }
-                    window.object_fixups.clear();
-                    if let Some(post) = post {
-                        post.after_object(&mut window, palette, lo, hi)?;
-                    }
-                    touched.extend(
-                        window
-                            .chunks
-                            .range((x0, i32::MIN)..=(x1, i32::MAX))
-                            .filter_map(|(&key, _)| (y0..=y1).contains(&key.1).then_some(key)),
-                    );
-                }
-            }
-            for (key, c) in window.chunks {
-                if touched.contains(&key) {
-                    store.put(c)?;
-                }
-            }
-        }
         for coords in generated {
             let mut region = Region {
                 coords,
