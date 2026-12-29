@@ -26,6 +26,7 @@ fn mcem_engine() -> bool {
 #[derive(Default)]
 pub struct Host {
     worlds: Vec<World2>,
+    terrain_biomes: wp_slope::dimension::TerrainBiomes,
     pub(super) inputs: super::inputs::Inputs,
     tile_frames: Vec<Option<(usize, wp_slope::dimension::TileFrame)>>,
     undo_frames: Vec<Option<(usize, wp_slope::world_io::undo::UndoFrame)>>,
@@ -407,6 +408,31 @@ impl Host {
                     .get_mut(index(&a[1])?)
                     .ok_or("missing world")?
                     .set_script_property(string(&a[2])?, &a[3])?;
+                Ok(Value::Null)
+            }
+            "sampleTerrain" => {
+                use wp_slope::chunk_factory::{Sample, TerrainPalette};
+                let seed: i64 = string(&a[1])?.parse()?;
+                let (ordinal, x, y, z, surface): (u8, i32, i32, f32, i32) =
+                    serde_json::from_value(a[2].clone())?;
+                let palette = self
+                    .sample_palette
+                    .get_or_insert_with(|| wp_slope::materials::NamedPalette::new(seed));
+                let material = palette.material_at_seed(
+                    seed,
+                    Sample {
+                        terrain: wp_slope::terrain::Terrain(ordinal),
+                        x,
+                        y,
+                        z,
+                        surface,
+                    },
+                )?;
+                Ok(json!(palette.state(material)))
+            }
+            "setCustomBiome" => {
+                self.terrain_biomes
+                    .set_custom(index(&a[1])?, serde_json::from_value(a[2].clone())?)?;
                 Ok(Value::Null)
             }
             "mixedMaterials" => {
@@ -1146,6 +1172,7 @@ impl Host {
                 let (filters, _) = super::filters::Chain::prepare(
                     &specs,
                     None,
+                    &self.terrain_biomes,
                     &mut self.worlds,
                     |slot, owner, anchor| dimensions::lookup(&self.loose, slot, owner, anchor),
                     &mut self.layers,
@@ -1166,6 +1193,7 @@ impl Host {
                 let (filters, d) = super::filters::Chain::prepare(
                     &request.filters,
                     Some((request.world, request.dimension)),
+                    &self.terrain_biomes,
                     &mut self.worlds,
                     |slot, owner, anchor| dimensions::lookup(&self.loose, slot, owner, anchor),
                     &mut self.layers,
@@ -1207,6 +1235,7 @@ impl Host {
                 let (filters, d) = super::filters::Chain::prepare(
                     &request.filters,
                     Some((request.world, request.dimension)),
+                    &self.terrain_biomes,
                     &mut self.worlds,
                     |slot, owner, anchor| dimensions::lookup(&self.loose, slot, owner, anchor),
                     &mut self.layers,
@@ -1792,7 +1821,7 @@ impl Host {
                             return if let Some(layer) = layer {
                                 super::dimension::layer(d, layer, method, &a)
                             } else {
-                                super::dimension::cell(d, method, &a)
+                                super::dimension::cell(d, method, &a, &self.terrain_biomes)
                             }
                         }
                     }
@@ -2091,7 +2120,7 @@ impl Host {
                         return if let Some(layer) = layer {
                             super::dimension::layer(d, layer, method, &a)
                         } else {
-                            super::dimension::cell(d, method, &a)
+                            super::dimension::cell(d, method, &a, &self.terrain_biomes)
                         }
                     }
                 }

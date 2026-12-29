@@ -92,7 +92,12 @@ pub fn terrain_set<'a>(tiles: impl Iterator<Item = &'a Tile>) -> Value {
         .collect::<Vec<_>>())
 }
 
-pub fn cell(d: &mut Dimension, method: &str, a: &Value) -> Result<Value> {
+pub fn cell(
+    d: &mut Dimension,
+    method: &str,
+    a: &Value,
+    biomes: &wp_slope::dimension::TerrainBiomes,
+) -> Result<Value> {
     let (x, y) = (int(&a[4])?, int(&a[5])?);
     let arg = &a[6];
     Ok(match method {
@@ -106,9 +111,9 @@ pub fn cell(d: &mut Dimension, method: &str, a: &Value) -> Result<Value> {
         "isBorderTile" => json!(d.border.is_border_tile(d, x, y)),
         "tileTerrains" => terrain_set(d.tile(x, y).into_iter()),
         "getMostPrevalentBiome" => json!(d
-            .prevalent_biome_id(x, y, int(arg)?)
+            .prevalent_biome_id(x, y, int(arg)?, biomes)
             .map_err(|id| format!("ArrayIndexOutOfBoundsException: biome {id}"))?),
-        "getAutoBiome" => json!(d.auto_biome_id(x, y, int(arg)?)),
+        "getAutoBiome" => json!(d.auto_biome_id(x, y, int(arg)?, biomes)),
         "getFloodedCount" => json!(d.flooded_count(x, y, int(arg)?, flag(&a[7])?)),
         "tileLimits" => json!(d.tile(x, y).ok_or("missing tile")?.build_limits()),
         "tileSetLimits" => {

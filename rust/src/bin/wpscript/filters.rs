@@ -6,7 +6,7 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use wp_slope::{
     anvil::Result,
-    dimension::Dimension,
+    dimension::{Dimension, TerrainBiomes},
     script_filter::{FilterSource, ScriptFilter},
     world_io::{Anchor, World2},
 };
@@ -34,12 +34,13 @@ enum Stage<'a> {
     Default(ScriptFilter, Option<&'a Dimension>),
 }
 
-pub struct Chain<'a>(Vec<Stage<'a>>);
+pub struct Chain<'a>(Vec<Stage<'a>>, &'a TerrainBiomes);
 type Key = (usize, Anchor);
 impl<'a> Chain<'a> {
     pub fn prepare(
         specs: &[Spec],
         target: Option<(usize, i32)>,
+        biomes: &'a TerrainBiomes,
         worlds: &'a mut [World2],
         loose: impl Fn(usize, usize, &Anchor) -> Result<&'a Dimension>,
         layers: &mut Vec<LayerAsset>,
@@ -96,7 +97,7 @@ impl<'a> Chain<'a> {
                     .get_mut(&a)
                     .map(|p| &mut p.dimension)
             });
-            return Ok((Self(stages), destination));
+            return Ok((Self(stages, biomes), destination));
         }
         // Split disjoint borrows. Filters reading the destination must see
         // earlier writes in the same x-major traversal, never a snapshot.
@@ -117,7 +118,7 @@ impl<'a> Chain<'a> {
             };
             *d = Some(*others.get(&source).ok_or("missing filter dimension")?);
         }
-        Ok((Self(stages), destination))
+        Ok((Self(stages, biomes), destination))
     }
 
     pub fn needs_target_slopes(&self) -> bool {
@@ -151,7 +152,7 @@ impl<'a> Chain<'a> {
                     let Some(source) = d.map(FilterSource::Dimension).or(target) else {
                         return 0.0;
                     };
-                    strength = filter.modify_at(source, x, y, strength);
+                    strength = filter.modify_at(source, x, y, strength, self.1);
                     if strength <= 0.0 {
                         return 0.0;
                     }

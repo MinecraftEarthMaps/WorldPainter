@@ -102,6 +102,14 @@ tile. Slope filters also read a one-block border of neighbouring elevations
 captured before the mapping starts. Colour mappings stay ordered so errors
 leave earlier writes in place.
 
+`wp.installCustomTerrain()` uses the world's mixed material slots. A positive
+`inSlot(n)` selects slot `n - 1`. Omitting it selects the first free slot.
+The world setter updates the change number and fires an indexed property
+event when the material changes. As in WorldPainter, script biome lookups,
+filters and `Terrain.getMaterial()` use a separate registry populated by
+`Terrain.setCustomMaterial()`. Export loads that registry from the selected
+world. `Terrain.getColour()` uses the configured colour when one is present.
+
 Automatic biome selection uses the caller's integer fallback. For a 4×4
 biome cell, WorldPainter resolves each unpainted block with a fallback of
 `-1` first, then substitutes the cell default for unresolved IDs before

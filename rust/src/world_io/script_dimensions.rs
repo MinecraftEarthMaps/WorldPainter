@@ -42,6 +42,20 @@ impl World2 {
         self.stream.set_field(self.source, "generator", Ref(flat))
     }
 
+    /// A dimension can be detached while the world's custom slots change.
+    /// Rebuild the export palette on attachment, including any cleared slots.
+    pub fn attach_script_dimension(&mut self, anchor: Anchor, mut project: ProjectDimension) {
+        let d = &mut project.dimension;
+        d.terrain_biomes = Default::default();
+        for (terrain, h) in self.stream.custom_terrains(self.source) {
+            d.set_terrain_biome(terrain, u8::try_from(self.stream.int(h, "biome", -1)).ok());
+        }
+        for &(_, terrain) in &self.repaired_terrains {
+            d.set_terrain_biome(terrain, Some(1));
+        }
+        self.dimensions.insert(anchor, project);
+    }
+
     pub fn script_dimension(
         &mut self,
         a: &Anchor,

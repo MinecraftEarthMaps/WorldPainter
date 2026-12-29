@@ -41,11 +41,45 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         for (const method of setters) builder[method] = function(value) { options[method] = value; return this; };
         return builder;
     }
+    class MissingCustomTerrainException extends Error {
+        constructor(message,index) { super(message); this.index=index; }
+        getIndex() { return this.index; }
+        getMessage() { return this.message; }
+    }
     const terrainValues = call("terrainCatalog").trimEnd().split("\n").map((line,ordinal) => {
         const [key,label,biome,pick] = line.split("\t");
         const index = key.startsWith("CUSTOM_") ? Number(key.slice(7))-1 : -1;
+        function sample(platform,seed,x,y,z,height,integer=Number.isInteger(z)) {
+            z=integer ? z|0 : Math.fround(z);
+            height|=0;
+            if (index>=0) {
+                if (integer ? ((z-height)|0)>0 : Math.fround(z-Math.fround(height))>=0.5) return Material.AIR;
+                const mix=customMaterials[index];
+                if (mix==null) throw new MissingCustomTerrainException("Custom terrain "+index+" not configured",index);
+                return mix.getMaterial(seed,x,y,z);
+            }
+            // GRASS_PATH is the only built-in whose material depends on platform.
+            if (key==="GRASS_PATH" && Math.round(z)===height &&
+                    (platform===DefaultPlugin.JAVA_MCREGION || platform===DefaultPlugin.JAVA_ANVIL ||
+                     platform===DefaultPlugin.JAVA_ANVIL_1_15)) return Material.GRASS_PATH;
+            return stateMaterial(call("sampleTerrain",String(seed),[ordinal,x|0,y|0,z,height]));
+        }
+        function colour(seed,x,y,z,height,platform,scheme,integer=Number.isInteger(z)) {
+            if (index>=0) {
+                const mix=customMaterials[index];
+                if (mix==null) return 0xff00ff;
+                if (mix.getColour()!=null) return mix.getColour();
+            }
+            if (integer && key==="SNOW") return scheme.getColour(Material.SNOW);
+            return scheme.getColour(sample(platform,seed,x,y,z,height,integer));
+        }
         return Object.freeze({
-            name: () => key, ordinal: () => ordinal, toString: () => key,
+            name: () => key, ordinal: () => ordinal, toString: () => label,
+            getMaterial:sample, getColour:colour,
+            "getMaterial(org.pepsoft.worldpainter.Platform,long,int,int,int,int)":(...args)=>sample(...args,true),
+            "getMaterial(org.pepsoft.worldpainter.Platform,long,int,int,float,int)":(...args)=>sample(...args,false),
+            "getColour(long,int,int,int,int,org.pepsoft.worldpainter.Platform,org.pepsoft.worldpainter.ColourScheme)":(...args)=>colour(...args,true),
+            "getColour(long,int,int,float,int,org.pepsoft.worldpainter.Platform,org.pepsoft.worldpainter.ColourScheme)":(...args)=>colour(...args,false),
             getName: () => index < 0 ? label : (customMaterials[index]?.getName() ?? label),
             getDefaultBiome: () => index < 0 ? Number(biome) : customMaterials[index].getBiome(),
             isConfigured: () => index < 0 || customMaterials[index] != null,
@@ -75,14 +109,27 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         .sort((a,b) => a.getName() < b.getName() ? -1 : a.getName() > b.getName() ? 1 : 0));
     Terrain.CUSTOM_TERRAIN_COUNT = 96;
     const customMaterials = Array(Terrain.CUSTOM_TERRAIN_COUNT).fill(null);
-    Terrain.getCustomMaterial = i => customMaterials[i];
-    Terrain.isCustomMaterialConfigured = i => customMaterials[i]!=null;
+    function customSlot(i) {
+        i=Number(i);
+        if (!Number.isInteger(i) || i<0 || i>=customMaterials.length) throw new RangeError("Invalid custom material index");
+        return i;
+    }
+    Terrain.getCustomMaterial = i => customMaterials[customSlot(i)];
+    Terrain.isCustomMaterialConfigured = i => Terrain.getCustomMaterial(i)!=null;
     Terrain.getConfiguredCustomMaterialCount = () => customMaterials.filter(m=>m!=null).length;
     Terrain.setCustomMaterial = (i,m) => {
-        if (i<0 || i>=customMaterials.length) throw new RangeError("Invalid custom material index");
-        customMaterials[i]=m;
+        i=customSlot(i);
+        if (m!=null && !(m instanceof MixedMaterial)) throw new TypeError("Expected MixedMaterial");
+        if (customMaterials[i]===m) return;
+        call("setCustomBiome",i,m?.getBiome() ?? -1);
+        customMaterials[i]=m ?? null;
     };
-    Terrain.getCustomTerrain = i => Terrain.valueOf("CUSTOM_"+(Number(i)+1));
+    Terrain.getCustomTerrain = i => {
+        i=Number(i);
+        const terrain=Terrain.VALUES[i+(i<24 ? 47 : i<48 ? 52 : 54)];
+        if (!terrain) throw new RangeError("Invalid custom terrain index");
+        return terrain;
+    };
     class Point {
         constructor(x=0,y=0) { this.x=Number(x); this.y=Number(y); }
         getX() { return this.x; }
@@ -1600,6 +1647,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         world.setMixedMaterial = (i,m) => {
             i=Number(i);
             checkSlot(i);
+            if (m!=null && !(m instanceof MixedMaterial)) throw new TypeError("Expected MixedMaterial");
             const old=materials[i];
             if (beans.equal(old,m)) return;
             install(world,m ?? null,i+1);
@@ -2359,7 +2407,15 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         getTerrain: () => operation("getTerrain", ["fromFile"], o => mixedMaterial(call("getTerrain",o.fromFile))),
         installCustomTerrain(terrain) {
             if (terrain == null) throw new Error("terrain may not be null");
-            return operation("installCustomTerrain", ["inSlot","toWorld"], o => install(o.toWorld,terrain,Number(o.inSlot ?? 0)));
+            return operation("installCustomTerrain", ["inSlot","toWorld"], o => {
+                const world=o.toWorld, materials=worldMaterials.get(world);
+                if (!materials) throw new Error("world not set");
+                const slot=Number(o.inSlot ?? 0)|0;
+                const index=slot>0 ? slot-1 : materials.indexOf(null);
+                if (index<0) throw new Error("No free custom terrain slots");
+                world.setMixedMaterial(index,terrain);
+                return Terrain.VALUES.indexOf(Terrain.getCustomTerrain(index));
+            });
         },
         commandLine: true, checkGoCalled,
         // Only GUI ScriptingContext exposes an interrupt source. The command
@@ -4259,6 +4315,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         ["org.pepsoft.worldpainter.layers.bo2.Structure", Structure],
         ["org.pepsoft.worldpainter.plugins.CustomObjectManager", CustomObjectManager],
         ["org.pepsoft.worldpainter.Terrain", Terrain],
+        ["org.pepsoft.worldpainter.MissingCustomTerrainException",MissingCustomTerrainException],
         ["org.pepsoft.worldpainter.Tile", Tile],
         ["org.pepsoft.worldpainter.Tile$Listener",events.TileListener],
         ["org.pepsoft.worldpainter.Dimension$Listener",events.DimensionListener],

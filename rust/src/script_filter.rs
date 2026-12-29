@@ -4,7 +4,7 @@
 //! dimension when it runs, and later mappings observe earlier tile edits.
 use crate::{
     anvil::Result,
-    dimension::{slope, Dimension, Realm},
+    dimension::{slope, Dimension, Realm, TerrainBiomes},
     terrain::Terrain,
     tile::{
         round_height, DataSize, Layer, Tile, ANNOTATIONS, BIOME, FLOOD_WITH_LAVA, SELECTION_BLOCK,
@@ -63,7 +63,6 @@ impl Border {
 
 pub struct MappingContext {
     realm: Realm,
-    biomes: [Option<u8>; 256],
     borders: HashMap<(i32, i32), Box<Border>>,
 }
 impl MappingContext {
@@ -89,7 +88,6 @@ impl MappingContext {
         };
         Self {
             realm: d.realm,
-            biomes: d.terrain_biomes,
             borders,
         }
     }
@@ -131,12 +129,12 @@ impl FilterSource<'_> {
     fn int_height_at(self, x: i32, y: i32) -> Option<i32> {
         self.sample(x, y, Tile::int_height)
     }
-    fn auto_biome(self, x: i32, y: i32, default: i32) -> i32 {
+    fn auto_biome(self, x: i32, y: i32, default: i32, biomes: &TerrainBiomes) -> i32 {
         match self {
-            Self::Dimension(d) => d.auto_biome_id(x, y, default),
+            Self::Dimension(d) => d.auto_biome_id(x, y, default, biomes),
             Self::Tile(t, ctx) => Dimension::classify_biome(
                 ctx.context.realm,
-                &ctx.context.biomes,
+                biomes,
                 t,
                 (x & 127) as usize,
                 (y & 127) as usize,
@@ -190,7 +188,14 @@ impl Target {
         Ok(Self::Value(layer, value))
     }
 
-    fn accepts(self, d: FilterSource<'_>, x: i32, y: i32, except: bool) -> bool {
+    fn accepts(
+        self,
+        d: FilterSource<'_>,
+        x: i32,
+        y: i32,
+        except: bool,
+        biomes: &TerrainBiomes,
+    ) -> bool {
         let matches = match self {
             Self::Terrain(t) => d.terrain_at(x, y) == Some(t),
             Self::Layer(l) => d.value(l, x, y) != 0,
@@ -199,7 +204,7 @@ impl Target {
             // ExceptOn always compares the inferred biome. A zero ID is
             // treated as a painted ocean, since Java's -0 is 0.
             Self::Value(BIOME, id) if id < 0 => {
-                (except || d.value(BIOME, x, y) == 255) && d.auto_biome(x, y, -1) == -id
+                (except || d.value(BIOME, x, y) == 255) && d.auto_biome(x, y, -1, biomes) == -id
             }
             Self::Value(layer @ (BIOME | ANNOTATIONS), value) => {
                 i32::from(d.value(layer, x, y)) == value
@@ -346,10 +351,23 @@ impl ScriptFilter {
     }
 
     pub fn modify_strength(&self, d: &Dimension, x: i32, y: i32, strength: f32) -> f32 {
-        self.modify_at(FilterSource::Dimension(d), x, y, strength)
+        self.modify_at(
+            FilterSource::Dimension(d),
+            x,
+            y,
+            strength,
+            &d.terrain_biomes,
+        )
     }
 
-    pub fn modify_at(&self, d: FilterSource<'_>, x: i32, y: i32, strength: f32) -> f32 {
+    pub fn modify_at(
+        &self,
+        d: FilterSource<'_>,
+        x: i32,
+        y: i32,
+        strength: f32,
+        biomes: &TerrainBiomes,
+    ) -> f32 {
         if strength <= 0.0 || strength.is_nan() {
             return 0.0;
         }
@@ -360,8 +378,12 @@ impl ScriptFilter {
                 return 0.0;
             }
         }
-        if self.except.is_some_and(|t| !t.accepts(d, x, y, true))
-            || self.only.is_some_and(|t| !t.accepts(d, x, y, false))
+        if self
+            .except
+            .is_some_and(|t| !t.accepts(d, x, y, true, biomes))
+            || self
+                .only
+                .is_some_and(|t| !t.accepts(d, x, y, false, biomes))
         {
             return 0.0;
         }

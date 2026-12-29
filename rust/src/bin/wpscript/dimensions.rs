@@ -123,7 +123,7 @@ impl Host {
                 world.mark_low_surface()?;
             }
             let project = self.loose[slot].take().unwrap().project;
-            world.dimensions.insert(anchor, project);
+            world.attach_script_dimension(anchor, project);
             return Ok(Value::Null);
         }
         let world = self.worlds.get_mut(owner).ok_or("unknown world")?;

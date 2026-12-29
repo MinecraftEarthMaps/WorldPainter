@@ -68,6 +68,29 @@ impl FeatureDimension for Dimension {
     }
 }
 
+/// Terrain.getDefaultBiome uses a process-wide custom material table in
+/// scripts. Exports use the materials installed in their own project.
+#[derive(Clone)]
+pub struct TerrainBiomes([i32; 256]);
+impl Default for TerrainBiomes {
+    fn default() -> Self {
+        Self(std::array::from_fn(|i| {
+            Terrain(i as u8).default_biome().map_or(-1, i32::from)
+        }))
+    }
+}
+impl TerrainBiomes {
+    pub fn set_custom(&mut self, index: usize, biome: i32) -> crate::anvil::Result<()> {
+        if index >= 96 {
+            return Err("invalid custom material index".into());
+        }
+        let terrain = Terrain::from_enum_name(&format!("CUSTOM_{}", index + 1))
+            .ok_or("invalid custom terrain")?;
+        self.0[terrain.0 as usize] = biome;
+        Ok(())
+    }
+}
+
 #[derive(Clone)]
 pub struct Dimension {
     pub(crate) master: Option<Arc<crate::master::Master>>,
@@ -97,7 +120,7 @@ pub struct Dimension {
     // Region views enumerate only nearby tiles, but FlatteningDimension
     // permits coordinate queries anywhere in the original dimension.
     source: Option<Arc<Dimension>>,
-    pub(crate) terrain_biomes: [Option<u8>; 256],
+    pub(crate) terrain_biomes: TerrainBiomes,
 }
 impl Dimension {
     pub fn new(realm: Realm, seed: i64, min: i32, max: i32) -> Self {
@@ -124,7 +147,7 @@ impl Dimension {
             populate: false,
             subsurface: Terrain::STONE,
             underground_biome: None,
-            terrain_biomes: std::array::from_fn(|i| Terrain(i as u8).default_biome()),
+            terrain_biomes: TerrainBiomes::default(),
         }
     }
     pub fn seed(&self) -> i64 {
@@ -139,7 +162,7 @@ impl Dimension {
         self.max = max;
     }
     pub fn set_terrain_biome(&mut self, terrain: Terrain, biome: Option<u8>) {
-        self.terrain_biomes[terrain.0 as usize] = biome;
+        self.terrain_biomes.0[terrain.0 as usize] = biome.map_or(-1, i32::from);
     }
     pub(crate) fn has_layer(&self, l: Layer) -> bool {
         self.tiles().any(|t| t.layers().any(|v| v == l))
@@ -459,24 +482,23 @@ impl Dimension {
         edge_distance(max, |a, b| self.value(layer, x + a, y + b) != 0)
     }
     pub fn auto_biome(&self, x: i32, y: i32, default: u8) -> u8 {
-        self.auto_biome_id(x, y, i32::from(default)) as u8
+        self.auto_biome_id(x, y, i32::from(default), &self.terrain_biomes) as u8
     }
     /// Java accepts arbitrary integer fallbacks, including -1. Apply the
     /// fallback before evaluating the forest exclusions.
-    pub fn auto_biome_id(&self, x: i32, y: i32, default: i32) -> i32 {
-        self.sample_cell(x, y, |t, u, v| self.tile_biome(t, u, v, default))
-            .unwrap_or(match self.realm {
-                Realm::Nether => 8,
-                Realm::End => 9,
-                Realm::Normal => default,
-            })
-    }
-    fn tile_biome(&self, t: &Tile, u: usize, v: usize, default: i32) -> i32 {
-        Self::classify_biome(self.realm, &self.terrain_biomes, t, u, v, default)
+    pub fn auto_biome_id(&self, x: i32, y: i32, default: i32, biomes: &TerrainBiomes) -> i32 {
+        self.sample_cell(x, y, |t, u, v| {
+            Self::classify_biome(self.realm, biomes, t, u, v, default)
+        })
+        .unwrap_or(match self.realm {
+            Realm::Nether => 8,
+            Realm::End => 9,
+            Realm::Normal => default,
+        })
     }
     pub(crate) fn classify_biome(
         realm: Realm,
-        terrain_biomes: &[Option<u8>; 256],
+        terrain_biomes: &TerrainBiomes,
         t: &Tile,
         u: usize,
         v: usize,
@@ -520,7 +542,10 @@ impl Dimension {
         } else if depth > 0 {
             7
         } else {
-            let base = terrain_biomes[terrain.0 as usize].map_or(default, i32::from);
+            let base = match terrain_biomes.0[terrain.0 as usize] {
+                -1 => default,
+                id => id,
+            };
             if forest && !matches!(base,2|17|37..=39|130|165..=167) {
                 4
             } else {
@@ -530,10 +555,16 @@ impl Dimension {
     }
     /// Coordinates are in 4 x 4 biome cells.
     pub fn most_prevalent_biome(&self, x: i32, y: i32, default: u8) -> u8 {
-        self.prevalent_biome_id(x, y, i32::from(default))
+        self.prevalent_biome_id(x, y, i32::from(default), &self.terrain_biomes)
             .unwrap_or(i32::from(default)) as u8
     }
-    pub fn prevalent_biome_id(&self, x: i32, y: i32, default: i32) -> Result<i32, i32> {
+    pub fn prevalent_biome_id(
+        &self,
+        x: i32,
+        y: i32,
+        default: i32,
+        biomes: &TerrainBiomes,
+    ) -> Result<i32, i32> {
         self.sample_tile(x >> 5, y >> 5, |tile| {
             // WPCore calls getAutoBiome(tile, x, y) with -1, then substitutes
             // the histogram fallback only for unresolved or invalid IDs.
@@ -541,7 +572,7 @@ impl Dimension {
                 let u = ((x & 31) * 4 + i / 4) as usize;
                 let v = ((y & 31) * 4 + i % 4) as usize;
                 let id = match tile.value(BIOME, u, v) {
-                    255 => match self.tile_biome(tile, u, v, -1) {
+                    255 => match Self::classify_biome(self.realm, biomes, tile, u, v, -1) {
                         id @ 0..=254 => id,
                         _ => default,
                     },
