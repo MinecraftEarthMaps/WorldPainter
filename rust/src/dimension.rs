@@ -120,7 +120,7 @@ impl Dimension {
         [x0, y0]: [i32; 2],
         [x1, y1]: [i32; 2],
     ) -> std::borrow::Cow<'_, Self> {
-        let Some(master) = &self.master else {
+        if self.master.is_none() {
             return std::borrow::Cow::Borrowed(self);
         };
         let mut view = Self {
@@ -141,20 +141,27 @@ impl Dimension {
         // CavesExporter scans whole tiles up to 132 blocks outside the region.
         for x in (x0 >> 3) - 2..=(x1 >> 3) + 2 {
             for y in (y0 >> 3) - 2..=(y1 >> 3) + 2 {
-                let detail = self.tiles.get(&(x, y));
-                if master.source.tile(x >> 4, y >> 4).is_some()
-                    && detail.is_none_or(|t| t.layers().any(|l| l == NOT_PRESENT))
-                {
-                    view.tiles.insert(
-                        (x, y),
-                        Arc::new(master.flatten(x, y, detail.map(Arc::as_ref))),
-                    );
-                } else if let Some(t) = detail {
-                    view.tiles.insert((x, y), t.clone());
-                }
+                self.copy_export_tile(&mut view, x, y);
             }
         }
         std::borrow::Cow::Owned(view)
+    }
+    pub(crate) fn copy_export_tile(&self, view: &mut Self, x: i32, y: i32) {
+        let Some(master) = &self.master else { return };
+        if view.tiles.contains_key(&(x, y)) {
+            return;
+        }
+        let detail = self.tiles.get(&(x, y));
+        if master.source.tile(x >> 4, y >> 4).is_some()
+            && detail.is_none_or(|t| t.layers().any(|l| l == NOT_PRESENT))
+        {
+            view.tiles.insert(
+                (x, y),
+                Arc::new(master.flatten(x, y, detail.map(Arc::as_ref))),
+            );
+        } else if let Some(t) = detail {
+            view.tiles.insert((x, y), t.clone());
+        }
     }
     pub fn tiles(&self) -> impl Iterator<Item = &Tile> {
         self.tiles.values().map(Arc::as_ref)

@@ -27,7 +27,6 @@ pub struct Bo2LayerExporter {
     objects: Vec<Arc<Object>>,
     weights: Vec<i32>,
     total: i32,
-    margin: i32,
     wet_leaves: bool,
     cache: HashMap<(MaterialId, Transform), MaterialId>,
     fixups: Vec<(usize, Placement, i64)>,
@@ -68,7 +67,15 @@ impl Bo2LayerExporter {
     ) -> Result<Self> {
         let s = &world.stream;
         let platform = s.string_field(s.reference(world.source, "platform"), "id");
-        let wet_leaves = platform != Some("org.pepsoft.anvil.1.18");
+        let wet_leaves = matches!(
+            platform,
+            Some(
+                "org.pepsoft.anvil.1.19"
+                    | "org.pepsoft.anvil.1.20.5"
+                    | "org.pepsoft.anvil.1.21.11"
+                    | "org.pepsoft.anvil.26.1"
+            )
+        );
         let provider = s.reference(h, "objectProvider");
         let tube =
             s.class_name(provider) == Some("org.pepsoft.worldpainter.layers.bo2.Bo2ObjectTube");
@@ -94,7 +101,6 @@ impl Bo2LayerExporter {
         let mut total = 0i32;
         let mut objects = Vec::new();
         let mut weights = Vec::new();
-        let mut radius = 0i64;
         for item in handles {
             let object = Object::load(s, item, p)?;
             let freq = if tube {
@@ -108,18 +114,12 @@ impl Bo2LayerExporter {
             total = total
                 .checked_add(freq)
                 .ok_or("custom object weight overflow")?;
-            for axis in 0..2 {
-                let start = i64::from(object.offset[axis]);
-                let end = start + i64::from(object.size[axis]) - 1;
-                radius = radius.max(start.abs()).max(end.abs());
-            }
             objects.push(Arc::new(object));
             weights.push(total);
         }
         if total <= 0 {
             return Err("empty custom object provider".into());
         }
-        let margin = ((radius * 2 + i64::from(displacement) + 16) / 16).try_into()?;
         let index = s.number(s.reference(h, "index"), "value").map(|v| v as i32);
         Ok(Self {
             layer,
@@ -131,7 +131,6 @@ impl Bo2LayerExporter {
             objects,
             weights,
             total,
-            margin,
             wet_leaves,
             cache: HashMap::new(),
             fixups: Vec::new(),
@@ -186,7 +185,7 @@ impl Bo2LayerExporter {
             transform: Transform::pick(o, &mut rng),
         };
         if w.room(o, place) {
-            if Renderer::fits_single_region(o, place) {
+            if w.fits_exported_area(o, place) {
                 w.render(o, place, &mut rng)?;
             } else {
                 self.fixups.push((index, place, seed));
@@ -254,9 +253,6 @@ impl SecondPassLayerExporter for Bo2LayerExporter {
     fn export_index(&self) -> Option<i32> {
         self.index
     }
-    fn margin(&self) -> i32 {
-        self.margin
-    }
     fn supports(&self, s: Stage) -> bool {
         s == Stage::AddFeatures
     }
@@ -318,7 +314,7 @@ impl SecondPassLayerExporter for Bo2LayerExporter {
                         continue;
                     }
                     let block_seed = seed.wrapping_add(xx as i64 * 65537 + yy as i64);
-                    if Renderer::fits_single_region(o, place) {
+                    if w.fits_exported_area(o, place) {
                         w.render(o, place, &mut Random::new(block_seed))?;
                     } else {
                         self.fixups.push((index, place, block_seed));
@@ -342,14 +338,6 @@ impl SecondPassLayerExporter for Bo2LayerExporter {
     fn discard_fixups(&mut self) {
         self.fixups.clear();
     }
-    fn finish(&mut self, d: &Dimension, region: &mut Region, p: &mut NamedPalette) -> Result<()> {
-        let mut jobs = vec![];
-        self.take_objects(&mut jobs);
-        for job in jobs {
-            job.apply(d, region, p, &mut self.cache)?;
-        }
-        Ok(())
-    }
 }
 
 /// WPObjectFixup keeps the chosen object and transform across region passes.
@@ -360,6 +348,9 @@ pub struct ObjectFixup {
     wet_leaves: bool,
 }
 impl ObjectFixup {
+    pub(crate) fn anchor_chunk(&self) -> [i32; 2] {
+        [self.place.anchor[0] >> 4, self.place.anchor[1] >> 4]
+    }
     pub(crate) fn bounds(&self) -> Result<([i32; 3], [i32; 3])> {
         let corner = |v| {
             self.place

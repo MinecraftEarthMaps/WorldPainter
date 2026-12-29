@@ -62,12 +62,6 @@ pub trait SecondPassLayerExporter {
     fn export_index(&self) -> Option<i32> {
         None
     }
-    fn margin(&self) -> i32 {
-        1
-    }
-    fn finish(&mut self, _: &Dimension, _: &mut Region, _: &mut NamedPalette) -> Result<()> {
-        Ok(())
-    }
     fn defers_objects(&self) -> bool {
         false
     }
@@ -168,7 +162,6 @@ pub(crate) fn export_pipeline(
             l.export_index().unwrap_or(l.priority()),
         )
     });
-    let mut margin = layers.iter().map(|l| l.margin()).max().unwrap_or(1).max(1);
     if let Some(c) = ceiling.as_mut() {
         let (min, max) = factory.dimension.build_limits();
         if c.factory.dimension.build_limits() != (min, max) || c.height <= min || c.height > max {
@@ -180,7 +173,6 @@ pub(crate) fn export_pipeline(
                 l.export_index().unwrap_or(l.priority()),
             )
         });
-        margin = margin.max(c.layers.iter().map(|l| l.margin()).max().unwrap_or(1));
     }
     let upper = ceiling.as_ref().map(|c| c.factory.dimension);
     let edges = crate::border::Edges::new(factory.dimension, selection.is_none());
@@ -209,10 +201,10 @@ pub(crate) fn export_pipeline(
         // Large objects can reach past the default one-chunk border. Limit the
         // expanded pass to present tiles and retain chunk X/Y iteration order.
         let mut candidates = Vec::new();
-        let x0 = ox.saturating_sub(margin);
-        let z0 = oz.saturating_sub(margin);
-        let x1 = (ox + 31).saturating_add(margin);
-        let z1 = (oz + 31).saturating_add(margin);
+        let x0 = ox.saturating_sub(1);
+        let z0 = oz.saturating_sub(1);
+        let x1 = (ox + 31).saturating_add(1);
+        let z1 = (oz + 31).saturating_add(1);
         let view = factory.dimension.region_view([x0, z0], [x1, z1]);
         let dimension = view.as_ref();
         let extra = |set: &BTreeSet<Coordinates>| {
@@ -279,7 +271,6 @@ pub(crate) fn export_pipeline(
         let mut jobs = Vec::new();
         for layer in layers.iter_mut() {
             layer.take_objects(&mut jobs);
-            layer.finish(dimension, &mut region, palette)?;
         }
         if let Some(post) = post {
             post.apply(&mut region, palette)?;
@@ -309,6 +300,11 @@ pub(crate) fn export_pipeline(
                 object_fixups: vec![],
             };
             let mut touched = HashSet::new();
+            // Reuse master terrain for the region and its usual object overhang.
+            let (x, y) = (coords.0 * 32, coords.1 * 32);
+            let view = factory
+                .dimension
+                .region_view([x - 2, y - 2], [x + 33, y + 33]);
             for job in jobs {
                 let (lo, hi) = job.bounds()?;
                 let x0 = lo[0].saturating_sub(1) >> 4;
@@ -316,10 +312,28 @@ pub(crate) fn export_pipeline(
                 let x1 = hi[0].saturating_add(1) >> 4;
                 let y1 = hi[1].saturating_add(1) >> 4;
                 store.load(&mut window, [x0, y0, x1, y1])?;
-                let d = factory.dimension.region_view([x0, y0], [x1, y1]);
-                if job.apply(&d, &mut window, palette, &mut cache)? {
+                let [ax, ay] = job.anchor_chunk();
+                let start = [x0.min(ax), y0.min(ay)];
+                let end = [x1.max(ax), y1.max(ay)];
+                let mut extended;
+                let d = if start[0] >= x - 2
+                    && start[1] >= y - 2
+                    && end[0] <= x + 33
+                    && end[1] <= y + 33
+                {
+                    &view
+                } else {
+                    extended = factory.dimension.region_view([x0, y0], [x1, y1]);
+                    // A displaced anchor may be far from the footprint. Frost only
+                    // needs its tile, so avoid expanding every intervening tile.
+                    if let std::borrow::Cow::Owned(ref mut v) = extended {
+                        factory.dimension.copy_export_tile(v, ax >> 3, ay >> 3);
+                    }
+                    &extended
+                };
+                if job.apply(d, &mut window, palette, &mut cache)? {
                     for layer in layers.iter_mut() {
-                        layer.after_fixups(&d, &mut window, palette)?;
+                        layer.after_fixups(d, &mut window, palette)?;
                     }
                     window.object_fixups.clear();
                     if let Some(post) = post {

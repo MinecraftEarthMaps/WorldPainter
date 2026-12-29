@@ -43,7 +43,6 @@ pub(super) struct Decorations {
     floor: Vec<Item>,
     roof: Vec<Item>,
     flood: i32,
-    fixup_view: Option<Dimension>,
 }
 impl Decorations {
     pub fn load(
@@ -112,20 +111,6 @@ impl Decorations {
         }
         Ok(out)
     }
-    pub fn margin(&self) -> i32 {
-        self.floor
-            .iter()
-            .chain(&self.roof)
-            .filter_map(|item| {
-                if let Kind::Objects(o) = &item.kind {
-                    Some(o.margin())
-                } else {
-                    None
-                }
-            })
-            .max()
-            .unwrap_or(1)
-    }
     pub fn apply(
         &mut self,
         shape: &Shape,
@@ -174,22 +159,7 @@ impl Decorations {
             let mut counts = Vec::new();
             if roof {
                 let (rx, ry) = r.coords;
-                let pad = list
-                    .iter()
-                    .filter_map(|i| {
-                        if let Kind::Objects(o) = &i.kind {
-                            Some(o.margin())
-                        } else {
-                            None
-                        }
-                    })
-                    .max()
-                    .unwrap_or(1);
-                let pad = (pad + 7) / 8;
-                for t in d.tiles_in(
-                    [rx * 4 - pad, ry * 4 - pad],
-                    [rx * 4 + 3 + pad, ry * 4 + 3 + pad],
-                ) {
+                for t in d.tiles_in([rx * 4 - 1, ry * 4 - 1], [rx * 4 + 4, ry * 4 + 4]) {
                     let dest = view.ensure_tile(t.x, t.y);
                     for u in 0..128 {
                         for v in 0..128 {
@@ -252,8 +222,6 @@ impl Decorations {
                         o.discard_fixups();
                     }
                 }
-            } else if list.iter().any(|i| matches!(i.kind, Kind::Objects(_))) {
-                self.fixup_view = Some(view);
             }
         }
         Ok(())
@@ -264,25 +232,13 @@ impl Decorations {
             .any(|i| matches!(i.kind, Kind::Objects(_)))
     }
     pub fn take_objects(&mut self, out: &mut Vec<crate::objects::layer::ObjectFixup>) {
-        self.fixup_view = None;
         for i in &mut self.floor {
             if let Kind::Objects(o) = &mut i.kind {
                 o.take_objects(out);
             }
         }
     }
-    pub fn finish(&mut self, r: &mut Region, p: &mut NamedPalette) -> Result<()> {
-        if let Some(view) = self.fixup_view.take() {
-            for item in &mut self.floor {
-                if let Kind::Objects(o) = &mut item.kind {
-                    o.finish(&view, r, p)?;
-                }
-            }
-        }
-        Ok(())
-    }
     pub fn discard(&mut self) {
-        self.fixup_view = None;
         for item in &mut self.floor {
             if let Kind::Objects(o) = &mut item.kind {
                 o.discard_fixups();

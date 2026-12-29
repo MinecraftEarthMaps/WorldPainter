@@ -145,14 +145,6 @@ impl SecondPassLayerExporter for Tunnel {
     fn export_index(&self) -> Option<i32> {
         self.shape.index
     }
-    fn margin(&self) -> i32 {
-        self.features
-            .iter()
-            .map(|l| l.margin())
-            .max()
-            .unwrap_or(1)
-            .max(self.decorations.margin())
-    }
     fn supports(&self, s: Stage) -> bool {
         s == Stage::AddFeatures || self.carve.is_some()
     }
@@ -175,22 +167,6 @@ impl SecondPassLayerExporter for Tunnel {
         }
         if stage == Stage::AddFeatures {
             self.decorations.apply(&self.shape, d, r, p)?;
-        }
-        Ok(())
-    }
-    fn finish(&mut self, _: &Dimension, r: &mut Region, p: &mut NamedPalette) -> Result<()> {
-        if let Some(floor) = &self.shape.custom {
-            for l in &mut self.features {
-                l.finish(floor, r, p)?;
-            }
-        }
-        self.decorations.finish(r, p)
-    }
-    fn after_fixups(&mut self, _: &Dimension, r: &mut Region, p: &mut NamedPalette) -> Result<()> {
-        if let Some(floor) = &self.shape.custom {
-            for l in &mut self.features {
-                l.after_fixups(floor, r, p)?;
-            }
         }
         Ok(())
     }
