@@ -34,6 +34,7 @@ mod bo2;
 mod plants;
 mod trees;
 mod caves;
+mod tunnel;
 mod fixup;
 mod volume;
 
@@ -250,6 +251,7 @@ fn run(args: Vec<String>, dir: String) -> Result<()> {
         plants::install(&globals)?;
         trees::install(&globals)?;
         caves::install(&globals)?;
+        tunnel::install(&globals)?;
         fixup::install(&globals)?;
         heights::install_noise(&globals, host.clone())?;
         let maps = host.clone();

@@ -111,7 +111,7 @@ pub(super) struct Shape {
     biome_names: Option<std::collections::HashMap<u8, String>>,
 }
 #[derive(Clone, Copy)]
-pub(super) struct Column {
+pub struct Column {
     pub x: i32,
     pub y: i32,
     pub floor: i32,

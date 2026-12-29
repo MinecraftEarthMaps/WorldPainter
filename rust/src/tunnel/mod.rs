@@ -3,7 +3,7 @@
 mod carve;
 pub(crate) mod decoration;
 mod floating;
-mod shape;
+pub(crate) mod shape;
 use crate::{
     anvil::Result,
     chunk_factory::{

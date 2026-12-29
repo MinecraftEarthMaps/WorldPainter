@@ -83,6 +83,7 @@ pub mod terrain;
 pub mod tile;
 pub mod trees;
 mod tunnel;
+pub use tunnel::shape::Column as TunnelColumn;
 pub mod world_export;
 pub mod world_io;
 

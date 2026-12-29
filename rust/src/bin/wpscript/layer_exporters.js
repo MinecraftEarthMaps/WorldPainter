@@ -69,11 +69,16 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
     function bind(layer,path,parent,flags,stages,custom=false,init=null) {
         const type=exporter(path,class extends parent {
             constructor(d,p,settings,owner) {
+                const helper=parent===tunnelBase ? owner : null;
                 if (custom) {owner=settings; settings=null;}
                 super(d,p,settings,owner ?? builtins.get(layer));
                 // WPObjectExporter also supplies static helpers and has no
                 // constructor of its own in the scripting bindings.
                 if (parent===objects) Object.assign(this,{dimension:d,platform:p,settings,layer:owner});
+                if (parent===tunnelBase) {
+                    this.helper=helper ?? owner.getHelper(d);
+                    if (owner.getLayerMode()===Tunnel.LayerMode.FLOATING) this.dimension=owner.floorDimension(d);
+                }
                 if (init) init(this);
             }
         },flags);
@@ -207,11 +212,213 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
     const Pockets=bind(types.get(layers+"pockets.UndergroundPocketsLayer"),"pockets.UndergroundPocketsLayerExporter",
         AbstractLayerExporter,first,null,true,initPockets);
     const cave=bind(null,"tunnel.TunnelLayerExporter",tunnelBase,second,both,true);
+    const tunnelColumn=globalThis.__tunnelColumn,modernBiome=globalThis.__modernBiome;
+    delete globalThis.__tunnelColumn;
+    delete globalThis.__modernBiome;
+    function visitTunnel(exporter,area,world,visit) {
+        const {dimension:d,layer,helper}=exporter, {bed,max}=coverLimits(exporter);
+        const all=d.getLayerSettings(layer)?.isApplyEverywhere();
+        const left=area.x>>4,right=(area.x+area.width-1)>>4,top=area.y>>4,bottom=(area.y+area.height-1)>>4;
+        for (let tx=left>>3;tx<=right>>3;tx++) for (let ty=top>>3;ty<=bottom>>3;ty++) {
+            const tile=d.getTile(tx,ty);
+            if (!tile || (!all && !tile.containsOneOf(layer))) continue;
+            for (let cx=Math.max(left,tx*8);cx<=Math.min(right,tx*8+7);cx++)
+                for (let cy=Math.max(top,ty*8);cy<=Math.min(bottom,ty*8+7);cy++) {
+                    if (!world.isChunkPresent(cx,cy)) continue;
+                    let chunk;
+                    for (let x=cx*16;x<cx*16+16;x++) for (let y=cy*16;y<cy*16+16;y++) {
+                        if (!tile.getBitLayerValue(layer,x&127,y&127)) continue;
+                        const h=tile.getIntHeight(x&127,y&127);
+                        const c=tunnelLevels(helper,x,y,h,bed,max-1);
+                        if (!c) continue;
+                        chunk ??= world.getChunkForEditing(cx,cy);
+                        visit(chunk,tile,x,y,h,c.floor,c.roof,c.lower,c.upper);
+                    }
+                }
+        }
+    }
+    cave.prototype.carve=function(area,exportedArea,world) {
+        const {dimension:d,platform,layer}=this, {min,bed,max}=coverLimits(this);
+        if (layer.getFloorMode()===Tunnel.Mode.CUSTOM_DIMENSION && layer.getFloorDimensionId()!=null && layer.floorDimension(d))
+            throw new Error("Direct TunnelLayerExporter.carve with a custom floor dimension requires the floor chunk factory");
+        const mixes=[layer.getFloorMaterial(),layer.getWallMaterial(),layer.getRoofMaterial()];
+        const remove=layer.isRemoveWater(),empty=builtins.get("Void"), caps=platform.capabilities;
+        let chunk,terrain,water,cx,cy,h,tileWater;
+        function start(x,y) {
+            terrain=x===cx && y===cy ? h : d.getIntHeightAt(x,y);
+            water=x===cx && y===cy ? tileWater : d.getWaterLevelAt(x,y);
+            return remove ? Math.max(terrain,water) : terrain;
+        }
+        const pass=api=>visitTunnel(this,area,world,(c,tile,x,y,height,floor,roof,lower,upper)=>{
+            if (d.getBitLayerValueAt(empty,x,y)) return;
+            chunk=c;
+            cx=x;
+            cy=y;
+            h=height;
+            tileWater=tile.getWaterLevel(x&127,y&127);
+            tunnelColumn(api,x,y,floor,roof,lower,upper);
+        });
+        if (mixes.some(Boolean)) pass({
+            lining:true,walls:mixes[1]!=null,start,
+            set(x,y,z,face) {
+                const mix=mixes[face];
+                if (mix==null) return;
+                const material=mix.getMaterial(0x688b2af137c77e0cn,x,y,z);
+                if (z<bed || z>=max || (!remove && z>terrain && z<=water)) return;
+                const local=(x>>4)===chunk.getxPos() && (y>>4)===chunk.getzPos();
+                const old=local ? chunk.getMaterial(x&15,z,y&15) : world.getMaterialAt(x,y,z);
+                if (old.empty || old.insubstantial) return;
+                if (local) chunk.setMaterial(x&15,z,y&15,material);
+                else world.setMaterialAt(x,y,z,material);
+            }
+        });
+        const seed=d.getSeed(),lava=layer.isFloodWithLava(),biome=layer.getTunnelBiome();
+        const volume=biome!=null && (caps.contains(Capability.BIOMES_3D) || caps.contains(Capability.NAMED_BIOMES));
+        let fill,mix,name;
+        switch (layer.getFillMode()) {
+            case Tunnel.FillMode.CAVE_AIR: fill=caps.contains(Capability.NAME_BASED)?Material.CAVE_AIR:Material.AIR;break;
+            case Tunnel.FillMode.AIR: fill=Material.AIR;break;
+            case Tunnel.FillMode.LIGHT: fill=Material.LIGHT;break;
+            case Tunnel.FillMode.MIXED_MATERIAL: mix=layer.getFillMaterial();break;
+            default: throw new Error("Unsupported tunnel fill mode");
+        }
+        pass({
+            lining:false,min,flood:layer.getFloodLevel(),start,
+            set(x,y,z,wet,bottom) {
+                const material=wet ? (bottom ? (lava?Material.STATIONARY_LAVA:Material.STATIONARY_WATER)
+                    : (lava?Material.LAVA:Material.WATER)) : fill ?? mix.getMaterial(seed,x,y,z);
+                chunk.setMaterial(x&15,z,y&15,material);
+                if (bottom || !volume) return;
+                const a=(x&15)>>2,b=(y&15)>>2;
+                if (chunk.is3DBiomesSupported()) chunk.set3DBiome(a,z>>2,b,biome);
+                else if (chunk.isNamedBiomesSupported()) {
+                    name ??= modernBiome(biome) ?? Array.from(d.getCustomBiomes() ?? []).find(v=>v.getId()===biome)?.getName();
+                    if (name==null) throw new Error("Unregistered tunnel biome "+biome);
+                    chunk.setNamedBiome(a,z>>2,b,name);
+                } else throw new Error("Chunk does not support 3D biomes");
+            }
+        });
+        return null;
+    };
+    function tunnelLevels(helper,x,y,h,min,max) {
+        let floor=helper.calculateFloorLevel(x,y,h,min,max);
+        let roof=helper.calculateRoofLevel(x,y,h,min,max,floor);
+        if (roof<=floor) return null;
+        const lower=helper.calculateBottomLedgeHeight(x,y), upper=helper.calculateTopLedgeHeight(x,y);
+        floor+=lower;
+        roof-=upper;
+        return roof>floor ? {floor,roof,lower:lower>0,upper:upper>0} : null;
+    }
+    // Incidental exporters query neighbouring heights as well as the painted column.
+    function tunnelSurface({dimension:d,layer,helper},ceiling) {
+        const min=d.getMinHeight(),max=d.getMaxHeight(),bed=min+(d.isBottomless()?0:1);
+        const view=Object.create(d);
+        function levels(x,y,h) {
+            return d.getBitLayerValueAt(layer,x,y) && tunnelLevels(helper,x,y,Math.round(h),bed,max-1);
+        }
+        view.getHeightAt=function(x,y) {
+            if (typeof x==="object") return view.getHeightAt(x.x,x.y);
+            const h=d.getHeightAt(x,y), c=levels(x,y,h);
+            if (ceiling) return Math.fround(min+max-1-(c ? c.roof+1 : h));
+            return c ? c.floor : h;
+        };
+        view.getIntHeightAt=function(x,y,missing=-2147483648) {
+            const h=view.getHeightAt(x,y);
+            return h===Math.fround(-3.4028234663852886e38) ? missing : Math.min(2147483647,Math.max(-2147483648,Math.round(h)));
+        };
+        view.getWaterLevelAt=function(x,y) {
+            if (ceiling) return min;
+            if (typeof x==="object") return view.getWaterLevelAt(x.x,x.y);
+            if (!levels(x,y,d.getHeightAt(x,y))) return d.getWaterLevelAt(x,y);
+            const flood=layer.getFloodLevel();
+            return flood===-2147483648 ? min : flood;
+        };
+        view.getTile=function(...args) {
+            const t=d.getTile(...args);
+            if (!t) return null;
+            const tile=Object.create(t),ox=t.getX()<<7,oy=t.getY()<<7;
+            tile.getHeight=(x,y)=>view.getHeightAt(ox+x,oy+y);
+            tile.getIntHeight=(x,y)=>view.getIntHeightAt(ox+x,oy+y);
+            return tile;
+        };
+        return view;
+    }
+    function invertedTunnelWorld(world,platform) {
+        const min=world.getMinHeight(),max=world.getMaxHeight(),mirror=min+max-1;
+        return {
+            getMinHeight:()=>min,getMaxHeight:()=>max,
+            isChunkPresent:(x,y)=>world.isChunkPresent(x,y),
+            getMaterialAt(x,y,z) {
+                return z<min || z>=max ? Material.AIR : world.getMaterialAt(x,y,mirror-z).invert(platform);
+            },
+            setMaterialAt(x,y,z,m) {
+                if (z>=min && z<max) world.setMaterialAt(x,y,mirror-z,m.invert(platform));
+            },
+            getHighestNonAirBlock(x,y) {
+                const top=world.getHighestNonAirBlock(x,y);
+                if (top<0) return -2147483648;
+                for (let z=min;z<top;z++) if (world.getMaterialAt(x,y,z)!==Material.AIR) return mirror-z;
+                return mirror-top;
+            },
+            addEntity(x,y,z,entity) {
+                const copy=entity.clone(),pos=copy.getPos();
+                pos[1]=mirror-pos[1];
+                copy.setPos(pos);
+                world.addEntity(x,y,mirror-z,copy);
+            },
+            addTileEntity(x,y,z,tile) {
+                if (z>mirror) return;
+                const copy=tile.clone();
+                copy.setY(mirror-copy.getY());
+                world.addTileEntity(x,y,mirror-z,copy);
+            }
+        };
+    }
+    tunnelBase.prototype.addFeatures=function(area,exportedArea,world) {
+        const {dimension:d,platform,layer}=this,fixups=new ArrayList(),{min,max}=coverLimits(this);
+        const Point=types.get("javax.vecmath.Point3i"), Noise=types.get(root+"heightMaps.NoiseHeightMap");
+        const custom=layer.getFloorMode()===Tunnel.Mode.CUSTOM_DIMENSION && layer.getFloorDimensionId()!=null && layer.floorDimension(d);
+        if (custom) {
+            const layers=[...custom.getAllLayers(false),...custom.getMinimumLayers()].sort((a,b)=>a.compareTo(b));
+            for (const l of layers) {
+                if (!implementsPass(l.getExporterType(),"second")) continue;
+                const e=l.getExporter(custom,platform,custom.getLayerSettings(l));
+                if (!e.getStages().contains(ADD_FEATURES)) continue;
+                const pending=e.addFeatures(area,exportedArea,world);
+                if (pending) fixups.addAll(pending);
+            }
+        }
+        for (const ceiling of [false,true]) {
+            if (!ceiling && custom) continue;
+            const settings=ceiling ? layer.getRoofLayers() : layer.getFloorLayers();
+            if (!settings?.length) continue;
+            const exporters=Array.from(settings,(s,i)=>{
+                const e=s.getLayer().getExporter(tunnelSurface(this,ceiling),platform,null);
+                const noise=s.getVariation() ? new Noise(s.getVariation(),i) : null;
+                noise?.setSeed(d.getSeed());
+                return {s,e,noise};
+            });
+            const target=ceiling ? invertedTunnelWorld(world,platform) : world;
+            visitTunnel(this,area,world,(_chunk,_tile,x,y,_h,floor,roof)=>{
+                const z=ceiling ? roof : floor+1, location=new Point(x,y,ceiling ? max+min-1-z : z);
+                for (const {s,e,noise} of exporters) {
+                    if (z<s.getMinLevel() || z>s.getMaxLevel()) continue;
+                    let intensity=s.getIntensity();
+                    if (noise) intensity=Math.max(0,Math.min(100,Math.round(intensity+noise.getValue(x,y,z)-noise.getHeight()/2)));
+                    if (intensity<=0) continue;
+                    const pending=e.apply(location,intensity,exportedArea,target);
+                    // WPCore discards inverted fixups.
+                    if (!ceiling && pending) fixups.add(pending);
+                }
+            });
+        }
+        return fixups.length ? fixups : null;
+    };
     const floating=bind(null,"tunnel.FloatingLayerExporter",tunnelBase,["first","second"],features,true);
     Tunnel.prototype.getExporterType=function() {return this.getLayerMode()===Tunnel.LayerMode.CAVE ? cave : floating;};
     Tunnel.prototype.getExporter=function(d,p) {
         const type=this.getExporterType();
-        return new type(type===floating ? this.floorDimension(d) : d,p,this);
+        return new type(d,p,this,this.getHelper(d));
     };
     function unsupported() { throw new Error("UnsupportedOperationException"); }
     const combined=exporter("CombinedLayer$CombinedLayerExporter",class {

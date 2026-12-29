@@ -1,6 +1,54 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
 const MATERIAL_SEED: i64 = 0x688b2af137c77e0c;
+impl Column {
+    /// Visit the two vertical faces first, then the four neighbours in WPCore order.
+    /// Keep even out-of-range samples here because mixed materials can consume RNG.
+    pub fn lining<E>(
+        self,
+        walls: bool,
+        mut start: impl FnMut(i32, i32) -> std::result::Result<i32, E>,
+        mut set: impl FnMut(i32, i32, i32, usize) -> std::result::Result<(), E>,
+    ) -> std::result::Result<(), E> {
+        let Self {
+            x,
+            y,
+            floor,
+            roof,
+            lower,
+            upper,
+        } = self;
+        for z in (floor + 1..=roof.min(start(x, y)?)).rev() {
+            set(x, y, z - 1, usize::from(lower))?;
+            set(x, y, z + 1, if upper { 1 } else { 2 })?;
+        }
+        if walls {
+            for (a, b) in [(x - 1, y), (x, y - 1), (x + 1, y), (x, y + 1)] {
+                for z in (floor + 1..=roof.min(start(a, b)?)).rev() {
+                    set(a, b, z, 1)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn excavate<E>(
+        self,
+        start: i32,
+        min: i32,
+        flood: i32,
+        mut set: impl FnMut(i32, bool, bool) -> std::result::Result<(), E>,
+    ) -> std::result::Result<(), E> {
+        for z in (self.floor + 1..=self.roof.min(start)).rev() {
+            set(z, z <= flood, false)?;
+        }
+        if self.floor == min {
+            set(min, flood > min, true)?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Carve {
     floor: Option<MixedMaterial>,
@@ -70,73 +118,46 @@ impl Carve {
                 .and_then(|v| v.try_into().ok()),
         })
     }
-    fn start(&self, d: &Dimension, x: i32, y: i32, roof: i32) -> i32 {
+    fn start(d: &Dimension, x: i32, y: i32, remove: bool) -> i32 {
         let h = d.int_height_at(x, y).unwrap_or(i32::MIN);
-        roof.min(if self.remove {
+        if remove {
             h.max(d.water_at(x, y).unwrap_or(h))
         } else {
             h
-        })
+        }
     }
     fn line(&mut self, c: Column, d: &Dimension, r: &mut Region, p: &NamedPalette) {
-        let Column {
-            x,
-            y,
-            floor,
-            roof,
-            lower,
-            upper,
-        } = c;
         let (min, max) = d.build_limits();
         let remove = self.remove;
-        let mut set = |x, y, z, mat: &mut Option<MixedMaterial>| {
-            let Some(m) = mat else { return };
-            let block = m.sample(x, y, z as f32);
-            if z < min + i32::from(!d.bottomless) || z >= max {
-                return;
-            }
-            if !remove
-                && d.int_height_at(x, y).is_some_and(|a| z > a)
-                && d.water_at(x, y).is_some_and(|a| z <= a)
-            {
-                return;
-            }
-            if let Some(id) = r.block(x, y, z) {
-                let props = p.properties(id);
-                if !props.empty && !props.insubstantial {
-                    r.set_block(x, y, z, p.stored(block));
+        let walls = self.wall.is_some();
+        let mut materials = [&mut self.floor, &mut self.wall, &mut self.roof];
+        let result: std::result::Result<(), std::convert::Infallible> = c.lining(
+            walls,
+            |x, y| Ok(Self::start(d, x, y, remove)),
+            |x, y, z, face| {
+                let Some(m) = materials[face].as_mut() else {
+                    return Ok(());
+                };
+                let block = m.sample(x, y, z as f32);
+                if z < min + i32::from(!d.bottomless) || z >= max {
+                    return Ok(());
                 }
-            }
-        };
-        for z in (floor + 1..=self.start(d, x, y, roof)).rev() {
-            set(
-                x,
-                y,
-                z - 1,
-                if lower {
-                    &mut self.wall
-                } else {
-                    &mut self.floor
-                },
-            );
-            set(
-                x,
-                y,
-                z + 1,
-                if upper {
-                    &mut self.wall
-                } else {
-                    &mut self.roof
-                },
-            );
-        }
-        if self.wall.is_some() {
-            for (a, b) in [(x - 1, y), (x, y - 1), (x + 1, y), (x, y + 1)] {
-                for z in (floor + 1..=self.start(d, a, b, roof)).rev() {
-                    set(a, b, z, &mut self.wall);
+                if !remove
+                    && d.int_height_at(x, y).is_some_and(|a| z > a)
+                    && d.water_at(x, y).is_some_and(|a| z <= a)
+                {
+                    return Ok(());
                 }
-            }
-        }
+                if let Some(id) = r.block(x, y, z) {
+                    let props = p.properties(id);
+                    if !props.empty && !props.insubstantial {
+                        r.set_block(x, y, z, p.stored(block));
+                    }
+                }
+                Ok(())
+            },
+        );
+        result.unwrap();
     }
     fn dig(
         &mut self,
@@ -146,9 +167,7 @@ impl Carve {
         r: &mut Region,
         p: &NamedPalette,
     ) -> Result<()> {
-        let Column {
-            x, y, floor, roof, ..
-        } = c;
+        let Column { x, y, .. } = c;
         let (water, lava, id) = if let Some(f) = &shape.custom {
             (
                 f.water_at(x, y).unwrap_or(i32::MIN),
@@ -169,35 +188,32 @@ impl Carve {
         };
         let chunk = r.chunks.get_mut(&(x >> 4, y >> 4)).unwrap();
         let idx = ((x & 15) + 16 * (y & 15)) as usize;
-        for z in (floor + 1..=self.start(d, x, y, roof)).rev() {
-            let block = if z <= water {
-                self.flowing[usize::from(lava)]
-            } else {
-                self.fill.sample(x, y, z as f32)
-            };
-            if z < chunk.write_limit() {
-                chunk.nbt.replace_block(
-                    chunk.min,
-                    z,
-                    &mut chunk.columns[idx][(z - chunk.min) as usize],
-                    p.stored(block),
-                );
-            }
-            if let Some(b) = id {
-                shape.set_biome(chunk, x, y, z, b)?;
-            }
-        }
-        if floor == chunk.min {
-            let block = if water > floor {
-                stationary
-            } else {
-                p.stored(self.fill.sample(x, y, floor as f32))
-            };
-            chunk
-                .nbt
-                .replace_block(chunk.min, floor, &mut chunk.columns[idx][0], block);
-        }
-        Ok(())
+        c.excavate(
+            Self::start(d, x, y, self.remove),
+            chunk.min,
+            water,
+            |z, wet, bottom| {
+                let block = if !wet {
+                    p.stored(self.fill.sample(x, y, z as f32))
+                } else if bottom {
+                    stationary
+                } else {
+                    p.stored(self.flowing[usize::from(lava)])
+                };
+                if bottom || z < chunk.write_limit() {
+                    chunk.nbt.replace_block(
+                        chunk.min,
+                        z,
+                        &mut chunk.columns[idx][(z - chunk.min) as usize],
+                        block,
+                    );
+                }
+                if let Some(b) = id.filter(|_| !bottom) {
+                    shape.set_biome(chunk, x, y, z, b)?;
+                }
+                Ok(())
+            },
+        )
     }
     pub fn apply(
         &mut self,
