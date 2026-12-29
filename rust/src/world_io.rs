@@ -308,7 +308,7 @@ fn read_dimension(
         .transpose()?;
     let sub = s
         .string_field(h, "subsurfaceMaterial")
-        .unwrap_or("STONE_MIX");
+        .unwrap_or(if old_world { "STONE" } else { "STONE_MIX" });
     let sub = if version < 1 && sub == "RESOURCES" {
         "STONE"
     } else {
@@ -432,7 +432,11 @@ impl World2 {
             .unwrap_or("Generated World")
             .into();
         let pos = s.reference(source, "spawnPoint");
-        let spawn = [s.int(pos, "x", 0), s.int(pos, "y", 0)];
+        let spawn = if old_world && pos == Handle::default() {
+            [15, 0]
+        } else {
+            [s.int(pos, "x", 0), s.int(pos, "y", 0)]
+        };
         let mut layers = HashMap::new();
         let mut dimensions = BTreeMap::new();
         let mut map = s.reference(source, "dimensionsByAnchor");

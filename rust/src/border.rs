@@ -58,7 +58,13 @@ impl Border {
         Ok(Self {
             kind,
             size,
-            level: s.int(h, "borderLevel", 62),
+            // WorldIO.migrate copies the border type and wall, leaving the
+            // newly constructed dimension at DEFAULT_WATER_LEVEL.
+            level: if s.legacy_world(h) {
+                62
+            } else {
+                s.int(h, "borderLevel", 62)
+            },
             wall,
             endless,
         })
