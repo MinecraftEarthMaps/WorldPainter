@@ -261,4 +261,5 @@ impl Object {
         Ok(())
     }
 }
+pub mod render;
 pub mod transform;

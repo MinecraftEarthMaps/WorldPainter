@@ -1,0 +1,274 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! WPObjectExporter and WPObjectUtils.
+use super::{transform::Transform, Object, Point};
+use crate::{
+    anvil::Result,
+    chunk_factory::{MaterialId, TerrainPalette},
+    dimension::Dimension,
+    export::Region,
+    materials::NamedPalette,
+    random::Random,
+};
+use fastnbt::Value;
+use std::collections::HashMap;
+
+const SIDES: [(i32, i32, &str, &str); 4] = [
+    (-1, 0, "west", "east"),
+    (0, -1, "north", "south"),
+    (1, 0, "east", "west"),
+    (0, 1, "south", "north"),
+];
+fn connecting(name: &str) -> bool {
+    name.ends_with("_fence") || name.ends_with("glass_pane") || name == "iron_bars"
+}
+fn connects(p: &NamedPalette, a: MaterialId, b: MaterialId) -> bool {
+    let (first, second) = (p.properties(a), p.properties(b));
+    if first.very_insubstantial || second.very_insubstantial {
+        return false;
+    }
+    let (a, b) = (p.name(a), p.name(b));
+    (connecting(a) || connecting(b) || a == "cobblestone_wall" || b == "cobblestone_wall")
+        && (a == b || first.opacity == 15 || second.opacity == 15)
+}
+fn water(p: &NamedPalette, id: MaterialId) -> bool {
+    let state = p.state(id);
+    p.properties(id).watery
+        || state.contains("waterlogged=true")
+        || (p.name(id) == "water" && (!state.contains("level=") || state.contains("level=0")))
+}
+
+#[derive(Clone, Copy)]
+pub struct Placement {
+    pub anchor: Point,
+    pub floating: bool,
+    pub transform: Transform,
+}
+pub struct Renderer<'a> {
+    pub d: &'a Dimension,
+    pub region: &'a mut Region,
+    pub p: &'a mut NamedPalette,
+    pub wet_leaves: bool,
+    pub cache: &'a mut HashMap<(MaterialId, Transform), MaterialId>,
+}
+impl Renderer<'_> {
+    pub fn id(&self, [x, y, z]: Point) -> MaterialId {
+        self.region.block(x, y, z).unwrap_or(self.p.materials().air)
+    }
+    pub fn fits_region(&self, o: &Object, place: Placement) -> bool {
+        [[0; 3], o.size.map(|v| v - 1)].into_iter().all(|local| {
+            place
+                .transform
+                .block(local, o.offset, place.anchor)
+                .is_some_and(|[x, y, _]| self.region.owns(x >> 4, y >> 4))
+        })
+    }
+    pub fn room(&self, o: &Object, place: Placement) -> bool {
+        let (min, max) = self.d.build_limits();
+        let floor = min + i32::from(!self.d.bottomless);
+        let top = i64::from(place.anchor[2]) + i64::from(o.offset[2]) + i64::from(o.size[2]) - 1;
+        if top >= max as i64 || top < min as i64 {
+            return false;
+        }
+        let mode = o.attr("collisionMode", 2);
+        if !place.floating && mode == 3 {
+            return true;
+        }
+        let collide_floor = !o.flag("spawnOnWater.noCollide", false);
+        for b in &o.blocks {
+            if self.p.properties(b.material).very_insubstantial {
+                continue;
+            }
+            let Some([x, y, z]) = place.transform.block(b.pos, o.offset, place.anchor) else {
+                return false;
+            };
+            if z < floor || z >= max {
+                return false;
+            }
+            if z <= self.d.int_height_at(x, y).unwrap_or(i32::MIN) {
+                if place.floating && collide_floor {
+                    return false;
+                }
+                continue;
+            }
+            if mode == 3 {
+                continue;
+            }
+            let old = self.id([x, y, z]);
+            let props = self.p.properties(old);
+            if if mode == 1 {
+                !matches!(self.p.name(old), "water" | "lava" | "air")
+                    && (place.floating || !props.empty)
+            } else {
+                !props.very_insubstantial
+            } {
+                return false;
+            }
+            if SIDES.iter().any(|&(dx, dy, _, _)| {
+                connects(
+                    self.p,
+                    b.material,
+                    self.id([x.wrapping_add(dx), y.wrapping_add(dy), z]),
+                )
+            }) {
+                return false;
+            }
+        }
+        true
+    }
+    fn write(&mut self, o: &Object, [x, y, z]: Point, mut id: MaterialId) -> Result<()> {
+        let old = self.id([x, y, z]);
+        let wet = water(self.p, old);
+        let leaf = self.p.properties(id).leaf;
+        if leaf && o.attr("leafDecay", 1) != 1 {
+            id = self.p.with_property(
+                id,
+                "persistent",
+                if o.attr("leafDecay", 1) == 2 {
+                    "false"
+                } else {
+                    "true"
+                },
+            )?;
+        }
+        if o.flag("manageWaterlogged", true)
+            && (self.p.properties(old).opacity < 15 || self.p.state(old).contains("waterlogged="))
+            && (if leaf {
+                self.wet_leaves
+            } else {
+                self.p.state(id).contains("waterlogged=")
+            })
+        {
+            id = self
+                .p
+                .with_property(id, "waterlogged", if wet { "true" } else { "false" })?;
+        }
+        let props = self.p.properties(id);
+        if props.very_insubstantial && wet && !water(self.p, id) && !props.empty {
+            return Ok(());
+        }
+        let connector = connecting(self.p.name(id));
+        if o.flag("connectBlocks", false)
+            && (connector || (!props.very_insubstantial && props.opacity == 15))
+        {
+            for (dx, dy, side, reverse) in SIDES {
+                let (u, v) = (x.wrapping_add(dx), y.wrapping_add(dy));
+                let other = self.id([u, v, z]);
+                if connects(self.p, id, other) {
+                    if connector {
+                        id = self.p.with_property(id, side, "true")?;
+                    }
+                    if connecting(self.p.name(other)) {
+                        let updated = self.p.with_property(other, reverse, "true")?;
+                        self.region.set_block(u, v, z, updated);
+                    }
+                }
+            }
+        }
+        self.region.set_block(x, y, z, id);
+        Ok(())
+    }
+    pub fn render(&mut self, o: &Object, place: Placement, random: &mut Random) -> Result<()> {
+        let (min, max) = self.d.build_limits();
+        let floor = min + i32::from(!self.d.bottomless);
+        let underground = o.attr("undergroundMode", 1);
+        let extend = o.flag("extendFoundation", false);
+        let t = place.transform;
+        let mut blocks = Vec::with_capacity(o.blocks.len());
+        for b in &o.blocks {
+            let Some(pos) = t.block(b.pos, o.offset, place.anchor) else {
+                return Err("object coordinate overflow".into());
+            };
+            blocks.push((pos, b));
+        }
+        blocks.sort_unstable_by_key(|(pos, _)| *pos);
+        for ([x, y, z], b) in blocks {
+            if z < floor || z >= max {
+                continue;
+            }
+            let raw = b
+                .choices
+                .iter()
+                .find(|(_, chance)| *chance >= 100 || random.bounded(100) < *chance)
+                .map_or(b.material, |v| v.0);
+            let mut id = if let Some(&id) = self.cache.get(&(raw, t)) {
+                id
+            } else {
+                let state = t.state(self.p.state(raw));
+                let id = self.p.intern(&state)?;
+                self.cache.insert((raw, t), id);
+                id
+            };
+            if o.replace == Some(id) {
+                id = self.p.materials().air;
+            }
+            let Some(terrain) = self.d.int_height_at(x, y) else {
+                continue;
+            };
+            let solid = !self.p.properties(id).very_insubstantial;
+            let soft = self.p.properties(self.id([x, y, z])).very_insubstantial;
+            if if z <= terrain {
+                match underground {
+                    1 => true,
+                    2 => solid,
+                    _ => soft,
+                }
+            } else {
+                soft
+            } {
+                self.write(o, [x, y, z], id)?;
+            }
+            if extend && b.pos[2] == 0 && z > terrain && solid {
+                for h in (min..z).rev() {
+                    if !self.p.properties(self.id([x, y, h])).very_insubstantial {
+                        break;
+                    }
+                    self.write(o, [x, y, h], id)?;
+                }
+            }
+        }
+        for (local, tag) in &o.tile_entities {
+            let Some([x, y, z]) = t.block(*local, o.offset, place.anchor) else {
+                continue;
+            };
+            if !(min..max).contains(&z) {
+                continue;
+            }
+            if let Some(c) = self.region.chunks.get_mut(&(x >> 4, y >> 4)) {
+                let Value::Compound(mut fields) = tag.clone() else {
+                    continue;
+                };
+                for (key, n) in [("x", x), ("y", z), ("z", y)] {
+                    fields.insert(key.into(), Value::Int(n));
+                }
+                c.nbt.block_entities.push(Value::Compound(fields));
+            }
+        }
+        for (local, tag) in &o.entities {
+            let [x, y, z] = t.position(*local, o.offset, place.anchor);
+            if !(min as f64..max as f64).contains(&z) {
+                continue;
+            }
+            if let Some(c) = self
+                .region
+                .chunks
+                .get_mut(&((x.floor() as i32) >> 4, (y.floor() as i32) >> 4))
+            {
+                let mut tag = tag.clone();
+                t.entity(&mut tag);
+                let Value::Compound(fields) = &mut tag else {
+                    continue;
+                };
+                fields.insert(
+                    "Pos".into(),
+                    Value::List([x, z, y].map(Value::Double).to_vec()),
+                );
+                let (most, least) = uuid::Uuid::new_v4().as_u64_pair();
+                fields.remove("UUID");
+                fields.insert("UUIDMost".into(), Value::Long(most as i64));
+                fields.insert("UUIDLeast".into(), Value::Long(least as i64));
+                c.nbt.entities.push(tag);
+            }
+        }
+        Ok(())
+    }
+}
