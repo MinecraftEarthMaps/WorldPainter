@@ -248,7 +248,10 @@ fn read_dimension(
             id: s.int(a, "id", 0),
         }
     };
-    if anchor.role == "MASTER" {
+    if matches!(
+        anchor.role.as_str(),
+        "MASTER" | "CAVE_FLOOR" | "FLOATING_FLOOR"
+    ) {
         let theme = s.reference(s.reference(h, "tileFactory"), "theme");
         let snow = s.reference(theme, "snowLayer");
         if snow != Handle::default() {

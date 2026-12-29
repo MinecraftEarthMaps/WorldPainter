@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! HeightMapTileFactory and SimpleTheme defaults for ScalingHelper.createScaledTile.
+//! HeightMapTileFactory and SimpleTheme defaults for new and scaled tiles.
 use super::*;
 use crate::{object_stream::Node, random::Random, terrain::Terrain};
 
@@ -64,9 +64,7 @@ impl Theme {
                     })
                     .collect();
             } else if ranges.is_empty() {
-                pending.insert(
-                    "missing master terrain theme uses bare grass at uncovered edges".into(),
-                );
+                pending.insert("missing tile factory terrain theme uses bare grass".into());
                 terrain = vec![Terrain::BARE_GRASS; n];
             } else {
                 let first = *ranges.first_key_value().unwrap().1;
@@ -81,11 +79,24 @@ impl Theme {
             let &(layer, _) = w
                 .layers
                 .get(s.layer_id(key)?)
-                .ok_or("unregistered master theme layer")?;
+                .ok_or("unregistered tile factory theme layer")?;
             // SimpleTheme.readObject rebuilds these levels per filter. Multiple
             // height bands can target the same layer, so a lookup by layer
             // alone can silently reuse the wrong band's values.
-            let values = if s
+            let discrete = discrete
+                .iter()
+                .find(|&&(k, _)| k == key || s.layer_id(k).ok() == s.layer_id(key).ok())
+                .map(|&(_, v)| s.int(v, "value", 0) as u8);
+            // The floor dialogs store Filter.EVERYWHERE as a serialized
+            // lambda. Recognise only Filter's own identity implementation.
+            let everywhere = s.class_name(filter) == Some("java.lang.invoke.SerializedLambda")
+                && s.string_field(filter, "implClass")
+                    == Some("org/pepsoft/worldpainter/themes/Filter")
+                && s.string_field(filter, "functionalInterfaceMethodName") == Some("getLevel")
+                && s.string_field(filter, "implMethodSignature") == Some("(IIII)I");
+            let values = if everywhere {
+                vec![discrete.unwrap_or(15); n]
+            } else if s
                 .class_name(filter)
                 .is_some_and(|c| c.ends_with(".HeightFilter"))
             {
@@ -93,10 +104,6 @@ impl Theme {
                 let full_start = s.int(filter, "fullStart", start);
                 let end = s.int(filter, "end", max - 1);
                 let full_end = s.int(filter, "fullEnd", end);
-                let discrete = discrete
-                    .iter()
-                    .find(|&&(k, _)| k == key || s.layer_id(k).ok() == s.layer_id(key).ok())
-                    .map(|&(_, v)| s.int(v, "value", 0) as u8);
                 (min..max)
                     .map(|z| {
                         let strength = if z < start || z > end {
@@ -139,7 +146,7 @@ impl Theme {
                     continue;
                 }
                 pending.insert(format!(
-                    "uncached master theme filter {:?}",
+                    "uncached tile factory theme filter {:?}",
                     s.class_name(filter)
                 ));
                 continue;
