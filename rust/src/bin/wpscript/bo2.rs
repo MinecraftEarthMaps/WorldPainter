@@ -4,7 +4,7 @@
 use rquickjs::{function::Func, BigInt, Exception, Function, Object, Result};
 use wp_slope::{
     objects::{
-        layer::{anchor_height, displace},
+        layer::{anchor_height, displace, on_grid, placement_draw},
         transform::{Mirror, Transform},
     },
     random::Random,
@@ -26,7 +26,7 @@ impl Provider<'_> {
             obj.get("offset")?,
             obj.get("variation")?,
         )
-        .ok_or_else(|| Exception::throw_range(obj.ctx(), "Invalid object variation"))?;
+        .ok_or_else(|| Exception::throw_range(obj.ctx(), "bound must be positive"))?;
         if !(self.min..self.max).contains(&z) {
             return Ok(());
         }
@@ -63,20 +63,11 @@ fn export(api: Object<'_>) -> Result<()> {
     let seed = api.get::<_, BigInt>("seed")?.to_i64()?;
     let reset: Function = api.get("reset")?;
     let density: i32 = api.get("density")?;
-    let bound = |n| {
-        if n > 0 {
-            Ok(n)
-        } else {
-            Err(Exception::throw_range(api.ctx(), "bound must be positive"))
-        }
-    };
+    let range_error = |message: &'static str| Exception::throw_range(api.ctx(), message);
     if let Some(point) = api.get::<_, Option<Object>>("point")? {
         let intensity: i32 = api.get("intensity")?;
         let mut rng = Random::new(seed);
-        if intensity > 0
-            && rng.bounded(bound(density.wrapping_mul(20))?)
-                <= intensity.wrapping_mul(intensity) / 225
-        {
+        if placement_draw(&mut rng, density, intensity, true).map_err(range_error)? {
             reset.call::<_, ()>((seed.wrapping_add(1).to_string(),))?;
             provider.candidate(&mut rng, point.get("x")?, point.get("y")?)?;
         }
@@ -92,9 +83,6 @@ fn export(api: Object<'_>) -> Result<()> {
     let radius: i32 = api.get("radius")?;
     let present: Function = api.get("present")?;
     let value: Function = api.get("value")?;
-    if gx == 0 || gy == 0 {
-        return Err(Exception::throw_range(api.ctx(), "Invalid object grid"));
-    }
     for cx in (x..x.wrapping_add(width)).step_by(16) {
         for cy in (y..y.wrapping_add(height)).step_by(16) {
             if !present.call::<_, bool>((cx >> 7, cy >> 7))? {
@@ -104,18 +92,15 @@ fn export(api: Object<'_>) -> Result<()> {
             let mut rng = Random::new(chunk);
             reset.call::<_, ()>((chunk.to_string(),))?;
             for xx in cx..cx.wrapping_add(16) {
-                if xx.wrapping_rem(gx) != 0 {
+                if !on_grid(xx, gx).map_err(range_error)? {
                     continue;
                 }
                 for yy in cy..cy.wrapping_add(16) {
-                    if yy.wrapping_rem(gy) != 0 {
+                    if !on_grid(yy, gy).map_err(range_error)? {
                         continue;
                     }
                     let strength: i32 = value.call((xx, yy))?;
-                    if strength <= 0
-                        || rng.bounded(bound(density.wrapping_mul(64))?)
-                            > strength.wrapping_mul(strength)
-                    {
+                    if !placement_draw(&mut rng, density, strength, false).map_err(range_error)? {
                         continue;
                     }
                     let (px, py) = if radius > 0 {

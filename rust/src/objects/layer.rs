@@ -21,6 +21,34 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
+/// Bo2LayerExporter performs Java int arithmetic and asks Random for a
+/// draw only at painted locations. Incidental placements use their own scale.
+pub fn placement_draw(
+    rng: &mut Random,
+    density: i32,
+    strength: i32,
+    incidental: bool,
+) -> std::result::Result<bool, &'static str> {
+    if strength <= 0 {
+        return Ok(false);
+    }
+    let bound = density.wrapping_mul(if incidental { 20 } else { 64 });
+    if bound <= 0 {
+        return Err("bound must be positive");
+    }
+    let threshold = strength.wrapping_mul(strength) / if incidental { 225 } else { 1 };
+    Ok(rng.bounded(bound) <= threshold)
+}
+
+/// The Java remainder operator accepts negative spacing, including -1.
+pub fn on_grid(coordinate: i32, spacing: i32) -> std::result::Result<bool, &'static str> {
+    match spacing {
+        0 => Err("/ by zero"),
+        1 | -1 => Ok(true),
+        _ => Ok(coordinate.wrapping_rem(spacing) == 0),
+    }
+}
+
 /// Java rounds to a long before narrowing the displaced coordinates to int.
 pub fn displace(rng: &mut Random, xx: i32, yy: i32, radius: i32) -> (i32, i32) {
     let angle = rng.fraction() * std::f64::consts::TAU;
@@ -210,20 +238,9 @@ impl Bo2LayerExporter {
         } else {
             vec![provider]
         };
-        let density = match s.int(h, "density", 20) {
-            0 => 20,
-            n => n,
-        }
-        .checked_mul(64)
-        .ok_or("object density overflow")?;
-        let grid = match s.int(h, "gridX", 1) {
-            0 => [1, 1],
-            gx => [gx, s.int(h, "gridY", 1)],
-        };
+        let density = s.int(h, "density", 20);
+        let grid = [s.int(h, "gridX", 1), s.int(h, "gridY", 1)];
         let displacement = s.int(h, "randomDisplacement", 0);
-        if density <= 0 || grid.iter().any(|&v| v <= 0) || displacement < 0 {
-            return Err("invalid object grid or density".into());
-        }
         let mut objects = Vec::with_capacity(handles.len());
         let mut prepared = HashMap::<_, Arc<PreparedObject>>::new();
         for item in handles {
@@ -286,9 +303,7 @@ impl Bo2LayerExporter {
         seed: i64,
     ) -> Result<()> {
         let mut rng = Random::new(seed);
-        if intensity <= 0
-            || rng.bounded(self.density / 64 * 20) > intensity.wrapping_mul(intensity) / 225
-        {
+        if !placement_draw(&mut rng, self.density, intensity, true)? {
             return Ok(());
         }
         let index = Self::pick(self.picker.as_ref(), &mut Random::new(seed.wrapping_add(1)))?;
@@ -299,7 +314,7 @@ impl Bo2LayerExporter {
             o.attr("verticalOffset", 0),
             o.attr("yVariation", 0),
         )
-        .ok_or("invalid object variation")?;
+        .ok_or("bound must be positive")?;
         let (min, max) = d.base().build_limits();
         if !(min..max).contains(&height) {
             return Ok(());
@@ -334,19 +349,27 @@ impl Bo2LayerExporter {
         }
         Ok(())
     }
-    fn placement(w: &Renderer, o: &Object, x: i32, y: i32, rng: &mut Random) -> Option<Placement> {
-        let ground = w.d.int_height_at(x, y)?;
-        let water = w.d.water_at(x, y)?;
+    fn placement(
+        w: &Renderer,
+        o: &Object,
+        x: i32,
+        y: i32,
+        rng: &mut Random,
+    ) -> Result<Option<Placement>> {
+        let (Some(ground), Some(water)) = (w.d.int_height_at(x, y), w.d.water_at(x, y)) else {
+            return Ok(None);
+        };
         let relative = o.attr("heightMode", 1) == 1;
         let mut z = anchor_height(
             rng,
             if relative { ground.wrapping_add(1) } else { 0 },
             o.attr("verticalOffset", 0),
             o.attr("yVariation", 0),
-        )?;
+        )
+        .ok_or("bound must be positive")?;
         let (min, max) = w.d.base().build_limits();
         if !(min..max).contains(&z) {
-            return None;
+            return Ok(None);
         }
         let flooded = (relative || z > ground) && water >= z;
         let floating = if flooded {
@@ -355,7 +378,7 @@ impl Bo2LayerExporter {
             let on = o.flag(if lava { "spawnOnLava" } else { "spawnOnWater" }, false);
             match (under, on) {
                 (true, true) => rng.next(1) == 0,
-                (false, false) => return None,
+                (false, false) => return Ok(None),
                 _ => on,
             }
         } else {
@@ -365,20 +388,20 @@ impl Bo2LayerExporter {
             } else {
                 !o.flag("spawnOnLand", true)
             } {
-                return None;
+                return Ok(None);
             }
             false
         };
         let transform = Transform::pick(o, rng);
         if floating {
-            z = water.checked_add(1)?;
+            z = water.wrapping_add(1);
         }
         let anchor = [x, y, z];
-        Some(Placement {
+        Ok(Some(Placement {
             anchor,
             floating,
             transform,
-        })
+        }))
     }
 }
 impl SecondPassLayerExporter for Bo2LayerExporter {
@@ -420,25 +443,27 @@ impl SecondPassLayerExporter for Bo2LayerExporter {
             let Some(tile) = d.tile(cx >> 3, cy >> 3) else {
                 continue;
             };
-            let Some(read) = tile.layer_reader(self.layer) else {
+            let read = tile.layer_reader(self.layer);
+            if read.is_none() && !self.grid.contains(&0) {
                 continue;
-            };
+            }
             let seed = d.seed().wrapping_add(cx as i64 * 65537 + cy as i64 * 4099);
             let mut rng = Random::new(seed);
             let mut provider = Random::new(seed);
             for dx in 0..16 {
                 let xx = (cx << 4) + dx;
-                if self.grid[0] != 1 && xx % self.grid[0] != 0 {
+                if !on_grid(xx, self.grid[0])? {
                     continue;
                 }
                 for dy in 0..16 {
                     let yy = (cy << 4) + dy;
-                    if self.grid[1] != 1 && yy % self.grid[1] != 0 {
+                    if !on_grid(yy, self.grid[1])? {
                         continue;
                     }
                     // Only the displaced point can fall outside this tile.
+                    let Some(read) = &read else { continue };
                     let strength = read((xx & 127) as usize, (yy & 127) as usize) as i32;
-                    if strength == 0 || rng.bounded(self.density) > strength * strength {
+                    if !placement_draw(&mut rng, self.density, strength, false)? {
                         continue;
                     }
                     let (x, y) = if self.displacement > 0 {
@@ -452,7 +477,7 @@ impl SecondPassLayerExporter for Bo2LayerExporter {
                     };
                     let index = Self::pick(self.picker.as_ref(), &mut provider)?;
                     let o = &self.objects[index];
-                    let Some(place) = Self::placement(&w, o, x, y, &mut rng) else {
+                    let Some(place) = Self::placement(&w, o, x, y, &mut rng)? else {
                         continue;
                     };
                     if !o.room(&mut w, place)? {

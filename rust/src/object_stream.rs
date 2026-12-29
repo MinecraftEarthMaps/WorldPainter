@@ -625,6 +625,9 @@ impl<R: Read> Parser<R> {
                 ends.push(annotations.len());
             }
         }
+        if self.descriptor(class)?.name == crate::world_io::script_objects::CLASS {
+            crate::world_io::script_objects::restore_layer(&mut fields);
+        }
         Ok(Node::Object {
             class,
             fields,

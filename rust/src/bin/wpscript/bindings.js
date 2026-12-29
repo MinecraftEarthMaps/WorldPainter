@@ -4572,22 +4572,57 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     Plant.prototype.getAttribute = function(key) { return key.defaultValue; };
     Plant.prototype.hasAttribute = function() { return false; };
     Plant.prototype.guestimateOffset = function() { return this.getOffset(); };
-    const objectExtensions = ["bo2","bo3","schematic","nbt","schem"];
-    class CustomObjectManager {
-        static getInstance() { return objectManager; }
-        getAllSupportedExtensions() { return new ArrayList(objectExtensions); }
-        loadObject(file) { return new Model(file); }
-        getFileFilter() {
-            return {
-                accept(file,name) {
-                    if (name == null && file.isDirectory()) return true;
-                    const suffix = (name ?? file.getName()).split(".").pop().toLowerCase();
-                    return objectExtensions.includes(suffix);
-                },
-                getDescription: () => "Custom Object Files("+objectExtensions.map(ext => "*."+ext).join(", ")+")"
-            };
+    // DefaultCustomObjectProvider publishes keys and extensions in different orders.
+    const objectTypes=readOnlyList([Bo2Object,Bo3Object,Structure,Schematic,Schem].map(type=>type.getName()));
+    const objectExtensions=readOnlyList(["bo2","bo3","schematic","nbt","schem"]);
+    function objectSuffix(name) {
+        return name.substring(name.lastIndexOf(".")+1).toLowerCase();
+    }
+    class CustomObjectProvider {
+        getClass() { return this.constructor; }
+    }
+    class DefaultCustomObjectProvider extends CustomObjectProvider {
+        getName() { return "DefaultCustomObjects"; }
+        getVersion() { return __version; }
+        getUUIDs() { return null; }
+        getMinimumWorldPainterVersion() { return null; }
+        getProperties() { return new Properties([["name",this.getName()],["version",this.getVersion()]]); }
+        init() {}
+        getKeys() { return objectTypes; }
+        getSupportedExtensions() { return objectExtensions; }
+        loadObject(file) {
+            const name=file.getName(), suffix=objectSuffix(name);
+            // The manager trims a lookup key, but the provider checks the
+            // original filename including the dot before opening the file.
+            if (!name.includes(".") || !objectExtensions.includes(suffix))
+                throw new Error('Not a supported filename extension: "'+name+'"');
+            return Model.from(...inputs.load(suffix,null,file));
         }
     }
+    const defaultObjects=new DefaultCustomObjectProvider();
+    class UniversalFileFilter {
+        getClass() { return UniversalFileFilter; }
+        accept(file,name) {
+            if (arguments.length===1) {
+                if (file.isDirectory()) return true;
+                name=file.getName();
+            }
+            return objectExtensions.includes(objectSuffix(name));
+        }
+        getDescription() { return "Custom Object Files("+objectExtensions.map(ext=>"*."+ext).join(", ")+")"; }
+    }
+    class CustomObjectManager {
+        static getInstance() { return objectManager; }
+        getClass() { return CustomObjectManager; }
+        getAllSupportedExtensions() { return new ArrayList(defaultObjects.getSupportedExtensions()); }
+        loadObject(file) {
+            const ext=objectSuffix(file.getName()).replace(/^[\x00-\x20]+|[\x00-\x20]+$/g,"");
+            if (!objectExtensions.includes(ext)) throw new Error("Extension "+ext+" not supported");
+            return defaultObjects.loadObject(file);
+        }
+        getFileFilter() { return new UniversalFileFilter(); }
+    }
+    CustomObjectManager.UniversalFileFilter=UniversalFileFilter;
     const objectManager = new CustomObjectManager();
     class Bo2ObjectProvider {
         static getName() { return "org.pepsoft.worldpainter.layers.bo2.Bo2ObjectProvider"; }
@@ -4621,7 +4656,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             if (files instanceof File) files = files.listFiles(objectManager.getFileFilter());
             if (files) files = Array.from(files);
             if (!files?.length) throw new Error("Cannot create an object tube with no objects");
-            return new Bo2ObjectTube(name,Array.from(files,file => new Model(file)));
+            return new Bo2ObjectTube(name,Array.from(files,file => objectManager.loadObject(file)));
         }
         getName() { return this.name; }
         getAllObjects() { return this.objects; }
@@ -5152,6 +5187,9 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         ["org.pepsoft.worldpainter.layers.bo2.Schem", Schem],
         ["org.pepsoft.worldpainter.layers.bo2.Structure", Structure],
         ["org.pepsoft.worldpainter.plugins.CustomObjectManager", CustomObjectManager],
+        ["org.pepsoft.worldpainter.plugins.CustomObjectManager$UniversalFileFilter", UniversalFileFilter],
+        ["org.pepsoft.worldpainter.plugins.CustomObjectProvider", CustomObjectProvider],
+        ["org.pepsoft.worldpainter.DefaultCustomObjectProvider", DefaultCustomObjectProvider],
         ["org.pepsoft.worldpainter.Terrain", Terrain],
         ["org.pepsoft.worldpainter.util.MaterialUtils",MaterialUtils],
         ["org.pepsoft.worldpainter.CustomTerrainHelper",CustomTerrainHelper],
@@ -5369,7 +5407,8 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     }
     for (const [name,type] of types) {
         if (type===Layer || type?.prototype instanceof Layer || type===Filter ||
-            type?.prototype instanceof Filter || type===FilterBuilder || type===LayerValue || type===CustomTerrainHelper || type===MaterialUtils) {
+            type?.prototype instanceof Filter || type===FilterBuilder || type===LayerValue || type===CustomTerrainHelper || type===MaterialUtils ||
+            type===CustomObjectManager || type===UniversalFileFilter || type===CustomObjectProvider || type===DefaultCustomObjectProvider) {
             Object.defineProperties(type,{
                 getName:{value:()=>name},
                 getSimpleName:{value:()=>name.split(/[.$]/).pop()},

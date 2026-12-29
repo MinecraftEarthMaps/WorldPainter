@@ -131,7 +131,10 @@ and script exceptions expose `getMessage()` and `getCause()`.
 
 The static loaders on `Bo2Object`, `Bo3Object`, `Schematic`, `Schem` and
 `Structure` select their own decoder. `CustomObjectManager` selects by file
-extension. For streams, use `load(name, stream)` on `Bo2Object`, `Schematic`
+extension. Its file filter supports both file and directory/name calls.
+Scripts can also query `DefaultCustomObjectProvider` for supported class
+names and extensions or load a file through the provider directly.
+For streams, use `load(name, stream)` on `Bo2Object`, `Schematic`
 and `Structure`, or `Schem.load(stream, fallbackName)`. Supported inputs
 include `FileInputStream`, `ByteArrayInputStream` and buffered wrappers
 around those streams. BO3 requires a file to resolve relative NBT paths.
@@ -143,6 +146,9 @@ Its selector snapshots object frequencies at construction and rebuilds them
 when a saved project is loaded. Script calls and exports share the same
 cumulative weight lookup. Repeated references to one model keep their
 individual selection entries and share decoded blocks during export.
+Legacy density and grid defaults are restored when a layer is read.
+Later script edits use Java integer arithmetic and the same random draws
+for scripted and native object placement.
 
 Scripts can construct `GenericObject` from a name, dimensions and a material
 array, optionally passing entities, tile entities and an attribute map.

@@ -19,6 +19,20 @@ const GENERIC: &str = "org.pepsoft.worldpainter.objects.GenericObject";
 const TUBE: &str = "org.pepsoft.worldpainter.layers.bo2.Bo2ObjectTube";
 const PAINT: &str = "org.pepsoft.worldpainter.layers.CustomLayer#colour";
 
+/// Bo2Layer.readObject repairs legacy fields only on deserialization.
+/// A later script setter can deliberately assign zero to either field.
+pub(crate) fn restore_layer(
+    fields: &mut std::collections::BTreeMap<std::sync::Arc<str>, crate::object_stream::Field>,
+) {
+    if matches!(fields.get("density"), None | Some(Number(0))) {
+        fields.insert("density".into(), Number(20));
+    }
+    if matches!(fields.get("gridX"), None | Some(Number(0))) {
+        fields.insert("gridX".into(), Number(1));
+        fields.insert("gridY".into(), Number(1));
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ObjectLayer {
@@ -42,10 +56,6 @@ impl Stream {
         } else {
             legacy | 0xff000000u32 as i32
         };
-        let (grid_x, grid_y) = match self.int(h, "gridX", 1) {
-            0 => (1, 1),
-            x => (x, self.int(h, "gridY", 1)),
-        };
         let files = self
             .list(self.reference(h, "files"))
             .unwrap_or_default()
@@ -56,12 +66,9 @@ impl Stream {
             files,
             id: self.string_field(h, "id").map(str::to_owned),
             custom,
-            density: match self.int(h, "density", 20) {
-                0 => 20,
-                n => n,
-            },
-            grid_x,
-            grid_y,
+            density: self.int(h, "density", 20),
+            grid_x: self.int(h, "gridX", 1),
+            grid_y: self.int(h, "gridY", 1),
             random_displacement: self.int(h, "randomDisplacement", 0),
         }
     }
