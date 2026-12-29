@@ -36,6 +36,10 @@ pub trait TerrainPalette {
     fn properties(&self, id: MaterialId) -> crate::block_properties::Properties;
     fn with_property(&mut self, id: MaterialId, key: &str, value: &str) -> Result<MaterialId>;
     fn material(&mut self, point: Sample) -> Result<MaterialId>;
+    /// Floors and the parent dimension share block IDs but can have different terrain seeds.
+    fn material_at_seed(&mut self, _seed: i64, point: Sample) -> Result<MaterialId> {
+        self.material(point)
+    }
     fn solid(&self, id: MaterialId) -> bool;
     fn supports_cane(&self, id: MaterialId) -> bool;
     fn surface_object(
@@ -294,12 +298,15 @@ impl<'a> WorldPainterChunkFactory<'a> {
         let top = offset(terrain, self.top_relative);
         if !only_solid {
             for z in base..=boundary.min(max - 1) {
-                col[(z - min) as usize] = palette.material(Sample {
-                    terrain: d.subsurface,
-                    z: (z + sub) as f32,
-                    surface: h + sub,
-                    ..point
-                })?;
+                col[(z - min) as usize] = palette.material_at_seed(
+                    d.seed(),
+                    Sample {
+                        terrain: d.subsurface,
+                        z: (z + sub) as f32,
+                        surface: h + sub,
+                        ..point
+                    },
+                )?;
             }
         }
         for z in base.max(boundary + 1)..=h.max(water).min(max - 1) {
@@ -314,11 +321,14 @@ impl<'a> WorldPainterChunkFactory<'a> {
                 }
             } else {
                 let precise = z == h && top == 0;
-                let id = palette.material(Sample {
-                    z: if precise { point.z } else { (z + top) as f32 },
-                    surface: h + top,
-                    ..point
-                })?;
+                let id = palette.material_at_seed(
+                    d.seed(),
+                    Sample {
+                        z: if precise { point.z } else { (z + top) as f32 },
+                        surface: h + top,
+                        ..point
+                    },
+                )?;
                 if z == h && !flooded && point.z > h as f32 {
                     palette.double_slab(id)
                 } else {

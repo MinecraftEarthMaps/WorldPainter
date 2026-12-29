@@ -19,8 +19,9 @@ pub struct NamedPalette {
     ids: HashMap<String, MaterialId>,
     basic: Materials,
     noise: HashMap<i64, PerlinNoise>,
+    stone_seed: i64,
     stone_rng: Random,
-    mesa: [&'static str; 64],
+    mesa: HashMap<i64, [&'static str; 64]>,
     custom: HashMap<Terrain, crate::mixed_material::MixedMaterial>,
 }
 
@@ -54,13 +55,16 @@ const FLOWERS: [&str; 16] = [
 ];
 
 impl NamedPalette {
-    pub fn new(seed: i64) -> Self {
+    fn mesa_layers(seed: i64) -> [&'static str; 64] {
         let mut rng = Random::new(seed);
         let mut mesa = ["terracotta"; 64];
         for _ in 0..32 {
             let i = rng.bounded(63) as usize;
             mesa[i..=i + 1].fill(MESA[rng.bounded(8) as usize]);
         }
+        mesa
+    }
+    pub fn new(seed: i64) -> Self {
         let states: Vec<_> = [
             "air",
             "bedrock",
@@ -90,8 +94,9 @@ impl NamedPalette {
                 sugar_cane: 4,
             },
             noise: HashMap::new(),
+            stone_seed: seed,
             stone_rng: Random::new(seed),
-            mesa,
+            mesa: HashMap::new(),
             custom: HashMap::new(),
         }
     }
@@ -203,16 +208,22 @@ impl NamedPalette {
         }
         Ok(())
     }
-    fn field(&mut self, offset: i64) -> &PerlinNoise {
+    fn field(&mut self, seed: i64, offset: i64) -> &PerlinNoise {
         self.noise
-            .entry(offset)
-            .or_insert_with(|| PerlinNoise::new(self.seed.wrapping_add(offset)))
+            .entry(seed.wrapping_add(offset))
+            .or_insert_with_key(|&key| PerlinNoise::new(key))
     }
-    fn stone(&mut self, x: i32, y: i32, z: i32) -> &'static str {
+    fn stone(&mut self, seed: i64, x: i32, y: i32, z: i32) -> &'static str {
+        // Terrain.STONE_MIX resets its transition RNG when this particular
+        // terrain is sampled with a different seed, even within a chunk.
+        if self.stone_seed != seed {
+            self.stone_seed = seed;
+            self.stone_rng = Random::new(seed);
+        }
         let upper = z >= 0 || (z >= -4 && z >= -self.stone_rng.bounded(5));
         let variety = [145827825, 59606124, 87772192]
             .iter()
-            .position(|&offset| self.field(offset).sample(x, y, z) > 0.22964191)
+            .position(|&offset| self.field(seed, offset).sample(x, y, z) > 0.22964191)
             .unwrap_or(3);
         if upper {
             ["granite", "diorite", "andesite", "stone"][variety]
@@ -225,18 +236,21 @@ impl NamedPalette {
             ][variety]
         }
     }
-    fn mesa(&mut self, p: Sample) -> &'static str {
-        let n = self.field(110335839);
+    fn mesa(&mut self, seed: i64, p: Sample) -> &'static str {
+        let n = self.field(seed, 110335839);
         let field = |scale: f32| n.at_2d(p.x as f32 / scale, p.y as f32 / scale);
         let offset =
             field(524.309) * 4. + field(131.101) + field(65.537) + field(16.411) / 4. + 3.125;
-        self.mesa[((p.z + offset * 8.) as i32).rem_euclid(64) as usize]
+        self.mesa
+            .entry(seed)
+            .or_insert_with(|| Self::mesa_layers(seed))
+            [((p.z + offset * 8.) as i32).rem_euclid(64) as usize]
     }
-    fn beaches(&mut self, x: i32, y: i32, z: i32) -> &'static str {
-        if self.field(161603308).sample(x, y, z) >= 0.23568356 {
+    fn beaches(&mut self, seed: i64, x: i32, y: i32, z: i32) -> &'static str {
+        if self.field(seed, 161603308).sample(x, y, z) >= 0.23568356 {
             return "clay";
         }
-        let sand = self.field(26796036);
+        let sand = self.field(seed, 26796036);
         let n = sand.scaled(x, y, z, 131.101, 16.411) + sand.sample(x, y, z) * 0.5;
         if n >= 0.036789298 * 1.5 {
             "sand"
@@ -246,7 +260,7 @@ impl NamedPalette {
             "grass_block[snowy=false]"
         }
     }
-    fn resources(&mut self, x: i32, y: i32, z: i32) -> &'static str {
+    fn resources(&mut self, seed: i64, x: i32, y: i32, z: i32) -> &'static str {
         // Terrain.RESOURCES predates the independently paintable Resources layer.
         for (name, offset, max, threshold) in [
             ("coal_ore", 81779663, i32::MAX, 0.2963676),
@@ -273,7 +287,7 @@ impl NamedPalette {
             } else {
                 4.099
             };
-            if self.field(offset).scaled(x, y, z, scale, scale) >= threshold {
+            if self.field(seed, offset).scaled(x, y, z, scale, scale) >= threshold {
                 return name;
             }
         }
@@ -314,6 +328,9 @@ impl TerrainPalette for NamedPalette {
         self.custom.get(&t).and_then(|p| p.pattern_height())
     }
     fn material(&mut self, p: Sample) -> Result<MaterialId> {
+        self.material_at_seed(self.seed, p)
+    }
+    fn material_at_seed(&mut self, seed: i64, p: Sample) -> Result<MaterialId> {
         let (x, y, z) = (p.x, p.y, (p.z + 0.5).floor() as i32);
         if let Some(mix) = self.custom.get_mut(&p.terrain) {
             return Ok(if p.z - p.surface as f32 >= 0.5 {
@@ -327,22 +344,22 @@ impl TerrainPalette for NamedPalette {
         }
         let state = match p.terrain {
             Terrain::ROCK | Terrain::SNOW => {
-                if self.field(188434540).scaled(x, y, z, 4.099, 4.099) > 0. {
+                if self.field(seed, 188434540).scaled(x, y, z, 4.099, 4.099) > 0. {
                     "stone"
                 } else {
                     "cobblestone"
                 }
             }
-            Terrain::STONE_MIX => self.stone(x, y, z),
-            Terrain::BEACHES | Terrain::BARE_BEACHES => self.beaches(x, y, z),
-            Terrain::MESA => self.mesa(p),
-            Terrain::RESOURCES => self.resources(x, y, z),
+            Terrain::STONE_MIX => self.stone(seed, x, y, z),
+            Terrain::BEACHES | Terrain::BARE_BEACHES => self.beaches(seed, x, y, z),
+            Terrain::MESA => self.mesa(seed, p),
+            Terrain::RESOURCES => self.resources(seed, x, y, z),
             Terrain::NETHERLIKE => {
-                if self.field(57861047).sample(x, y, z) > 0.4 {
+                if self.field(seed, 57861047).sample(x, y, z) > 0.4 {
                     "glowstone"
-                } else if self.field(81867522).sample(x, y, z) > 0.4 {
+                } else if self.field(seed, 81867522).sample(x, y, z) > 0.4 {
                     "soul_sand"
-                } else if self.field(189831882).sample(x, y, z) > 0.4 {
+                } else if self.field(seed, 189831882).sample(x, y, z) > 0.4 {
                     "lava[level=0]"
                 } else {
                     "netherrack"
@@ -467,24 +484,26 @@ impl TerrainPalette for NamedPalette {
                     return Ok(vec![]);
                 }
                 if p.terrain == Terrain::GRASS && rng.bounded(10) == 0 && depth == 0 {
-                    if self.field(145351781).sample(x, y, 1) > 0.2927792
-                        || self.field(28286488).sample(x, y, 1) > 0.2927792
+                    if self.field(self.seed, 145351781).sample(x, y, 1) > 0.2927792
+                        || self.field(self.seed, 28286488).sample(x, y, 1) > 0.2927792
                     {
                         let mut flower = 0;
                         for j in 0..4 {
                             flower = flower * 2
-                                + usize::from(self.field(65226710 + j).sample(x, y, 0) > 0.);
+                                + usize::from(
+                                    self.field(self.seed, 65226710 + j).sample(x, y, 0) > 0.,
+                                );
                         }
                         return self.plant(FLOWERS[flower]);
                     }
                     return Ok(vec![]);
                 }
-                let amount = self.field(169191195).sample(x, y, 1)
+                let amount = self.field(self.seed, 169191195).sample(x, y, 1)
                     + (rng.next(24) as f32 / 16777216. * 0.3 - 0.15);
                 if amount <= 0.17834687 {
                     return Ok(vec![]);
                 }
-                let tall = self.field(31695680).sample(x, y, 1) > 0.;
+                let tall = self.field(self.seed, 31695680).sample(x, y, 1) > 0.;
                 if depth > 0 {
                     if tall && amount > 0.22391343 {
                         let h = rng.bounded(depth.min(26)) as usize;
