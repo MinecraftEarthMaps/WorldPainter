@@ -106,7 +106,23 @@ globalThis.__exporterBindings=function({call,types,enumType,HashMap,fixedSet,wra
     }
     for (const type of [WorldExporter,AbstractWorldExporter,JavaWorldExporter])
         types.set("org.pepsoft.worldpainter.exporting."+type.name,type);
-    types.set("org.pepsoft.minecraft.ChunkFactory",{Stage,Stats});
+    class ChunkCreationResult {
+        constructor() {
+            this.chunk=null;
+            this.stats=new Stats();
+            this.errors=this.warnings=null;
+        }
+        getClass() {return ChunkCreationResult;}
+    }
+    class ChunkFactory {
+        static [Symbol.hasInstance](value) {
+            return value instanceof (types.get("org.pepsoft.worldpainter.exporting.WorldPainterChunkFactory"));
+        }
+        static isInstance(value) {return value instanceof ChunkFactory;}
+    }
+    Object.assign(ChunkFactory,{Stage,Stats,ChunkCreationResult});
+    types.set("org.pepsoft.minecraft.ChunkFactory",ChunkFactory);
+    types.set("org.pepsoft.minecraft.ChunkFactory$ChunkCreationResult",ChunkCreationResult);
     types.set("org.pepsoft.minecraft.ChunkFactory$Stage",Stage);
     types.set("org.pepsoft.minecraft.ChunkFactory$Stats",Stats);
     types.set("java.util.concurrent.atomic.AtomicLong",AtomicLong);
@@ -118,6 +134,15 @@ globalThis.__exporterBindings=function({call,types,enumType,HashMap,fixedSet,wra
     const v118=new Version(1,18), v261=new Version(26,1);
     const regions=fixedSet(DataType.REGION), withEntities=fixedSet(DataType.REGION,DataType.ENTITIES);
     class JavaPlatformProvider {
+        createChunk(platform,x,z,min,max) {
+            const chunk=name=>types.get("org.pepsoft.minecraft."+name);
+            if (platform.getAttribute(plugin.ATTRIBUTE_MC_VERSION).isAtLeast(v118))
+                return new (chunk("MC118AnvilChunk"))(x,z,min,max);
+            if (min!==0) throw new RangeError("minHeight "+min);
+            const type=platform===plugin.JAVA_MCREGION ? "MCRegionChunk"
+                : platform===plugin.JAVA_ANVIL ? "MC12AnvilChunk" : "MC115AnvilChunk";
+            return new (chunk(type))(x,z,max);
+        }
         getDataTypes(platform) {
             return platform.getAttribute(plugin.ATTRIBUTE_MC_VERSION).isAtLeast(v118) ? withEntities : regions;
         }

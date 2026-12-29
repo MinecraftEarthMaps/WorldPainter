@@ -377,6 +377,7 @@ fn run(args: Vec<String>, dir: String) -> Result<()> {
             ctx.eval::<(), _>(include_str!("materials.js"))?;
             ctx.eval::<(), _>(include_str!("object_exporter.js"))?;
             ctx.eval::<(), _>(include_str!("layer_exporters.js"))?;
+            ctx.eval::<(), _>(include_str!("chunks.js"))?;
             ctx.eval::<(), _>(include_str!("volume.js"))?;
             ctx.eval::<(), _>(include_str!("progress.js"))?;
             ctx.eval::<(), _>(include_str!("exporter.js"))?;

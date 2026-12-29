@@ -2909,7 +2909,10 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         if (String(key)==="") throw new Error("IllegalArgumentException: empty property key");
         return String(key);
     }
+    const nanoTime=globalThis.__nanoTime;
+    delete globalThis.__nanoTime;
     const System = {
+        nanoTime:()=>BigInt(nanoTime()),
         exit,
         getenv: key => call("getenv", key), gc: () => __gc(),
         getProperties() { return systemProperties ??= new Properties(Object.entries(call("systemProperties"))); },

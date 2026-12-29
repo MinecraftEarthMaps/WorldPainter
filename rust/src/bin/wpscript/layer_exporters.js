@@ -218,6 +218,8 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
     const tunnelColumn=globalThis.__tunnelColumn,modernBiome=globalThis.__modernBiome;
     delete globalThis.__tunnelColumn;
     delete globalThis.__modernBiome;
+    const createTerrain=globalThis.__createTerrain;
+    delete globalThis.__createTerrain;
     const terrainColumn=globalThis.__terrainColumn;
     delete globalThis.__terrainColumn;
     function subsurfaceBoundary(d,x,y,h,steep) {
@@ -245,9 +247,98 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
             this.sub=d.getSubsurfaceMaterial();
             this.subPattern=d.getSubsurfaceLayerAnchor()===anchor ? patternHeight(this.sub) : null;
             this.relative=d.getTopLayerAnchor()===anchor;
+            this.minimumLayers=d.getMinimumLayers();
+            this.underground=d.getUndergroundBiome();
+            const roof=d.getRoofType(),T=types.get(root+"Terrain");
+            this.roof=roof==null ? null : roof.name()==="BEDROCK" ? Material.BEDROCK : Material.BARRIER;
+            this.caneTerrains=[T.GRASS,T.DESERT,T.RED_DESERT,T.BEACHES];
+            this.cane=caneField(this.seed);
         }
         getMinHeight() {return this.min;}
         getMaxHeight() {return this.max;}
+        getClass() {return WorldPainterChunkFactory;}
+        createChunk(tile,cx,cy) {
+            const {dimension:d,platform,seed,min,max,roof}=this;
+            if (arguments.length===2) {
+                cy=cx;
+                cx=tile;
+                tile=d.getTile(cx>>3,cy>>3);
+                if (!tile) return null;
+            }
+            const ox=(cx&7)<<4,oy=(cy&7)<<4;
+            if (tile.getBitLayerValue(builtins.get("ReadOnly"),ox,oy)
+                || tile.getBitLayerValue(builtins.get("NotPresent"),ox,oy)) return null;
+            const {Stage,ChunkCreationResult}=types.get("org.pepsoft.minecraft.ChunkFactory");
+            const AtomicLong=types.get("java.util.concurrent.atomic.AtomicLong"),clock=types.get("java.lang.System").nanoTime;
+            const result=new ChunkCreationResult(),stats=result.stats;
+            const random=new Random(seed+BigInt(ox*3+oy*5)),caps=platform.capabilities;
+            const populate=caps.contains(Capability.POPULATE) && (d.isPopulate() || tile.getBitLayerValue(builtins.get("Populate"),ox,oy));
+            const copy=!d.getAnchor().invert,columns=copy && caps.contains(Capability.BIOMES);
+            const volume=copy && (caps.contains(Capability.BIOMES_3D) || caps.contains(Capability.NAMED_BIOMES));
+            const fallback=[1,8,9][d.getAnchor().dim],writeBiome=volumeWriter(d);
+            const provider=types.get(root+"plugins.PlatformManager").getInstance().getPlatformProvider(platform);
+            const start=clock(),chunk=provider.createChunk(platform,cx,cy,min,max);
+            result.chunk=chunk;
+            const [land,water]=createTerrain({
+                min,max,ox,oy,x0:(tile.getX()<<7)|ox,y0:(tile.getY()<<7)|oy,volume,roof:roof!=null,
+                underground:this.underground,
+                boundary(x,y) {
+                    const h=d.getIntHeightAt(x,y);
+                    return (h-d.getTopLayerDepth(x,y,h))|0;
+                },
+                prevalent:(x,y)=>d.getMostPrevalentBiome(x,y,fallback),
+                biome:(i,j,z,id)=>writeBiome(chunk,i,j,z,id),
+                sample:(i,j,u,v,x,y)=>{
+                    if (columns) {
+                        let id=d.getLayerValueAt(builtins.get("Biome"),x,y);
+                        if (id===255) {
+                            id=d.getAutoBiome(tile,u,v);
+                            if (id<0 || id>255) id=fallback;
+                        }
+                        if (chunk.isBiomesSupported()) chunk.setBiome(i,j,id);
+                        else for (let z=min;z<max;z+=4) writeBiome(chunk,i,j,z,id);
+                    }
+                    const h=tile.getIntHeight(u,v),water=tile.getWaterLevel(u,v);
+                    if (tile.getBitLayerValue(builtins.get("Void"),u,v)) return null;
+                    if (this.base>min) chunk.setMaterial(i,min,j,Material.BEDROCK);
+                    this.renderColumn(tile,chunk,u,v,x,y,h,water,min,random);
+                    return [h,water];
+                },
+                finish(i,j,h) {
+                    if (roof!=null) chunk.setMaterial(i,max-1,j,roof);
+                    chunk.setHeight(i,j,h);
+                }
+            });
+            chunk.setTerrainPopulated(!populate);
+            stats.timings.set(Stage.TERRAIN_GENERATION,new AtomicLong(clock()-start));
+            stats.landArea=land;
+            stats.waterArea=water;
+            for (const layer of tile.getLayers(this.minimumLayers)) {
+                const e=this.exporters.get(layer);
+                if (!(e instanceof First)) continue;
+                const before=clock();
+                e.render(tile,chunk);
+                stats.timings.set(layer,new AtomicLong(clock()-before));
+            }
+            stats.surfaceArea=256;
+            return result;
+        }
+        renderColumn(tile,chunk,u,v,x,y,h,water,bottom,random) {
+            const {platform,seed}=this,i=u&15,j=v&15,terrain=tile.getTerrain(u,v);
+            this.applySubSurface(tile,chunk,u,v,bottom);
+            this.applyTopLayer(tile,chunk,u,v,bottom,false);
+            if (water>h && tile.getBitLayerValue(builtins.get("FloodWithLava"),u,v)) return;
+            let object=null;
+            if (water<=h && this.caneTerrains.includes(terrain) && this.cane(x,y)
+                && (this.isAdjacentWater(tile,h,u-1,v) || this.isAdjacentWater(tile,h,u+1,v)
+                    || this.isAdjacentWater(tile,h,u,v-1) || this.isAdjacentWater(tile,h,u,v+1))) {
+                const block=chunk.getBlockType(i,h,j);
+                if (random.nextInt(5)>0 && [2,3,12,83].includes(block))
+                    object=types.get(layers+"plants.Plants").SUGAR_CANE.realise(random.nextInt(3)+1,platform);
+            }
+            object ??= terrain.getSurfaceObject(platform,seed,x,y,Math.max(0,water-h));
+            if (object) this.renderObject(chunk,object,i,h+1,j);
+        }
         isAdjacentWater(tile,height,x,y) {
             return x>=0 && x<128 && y>=0 && y<128 && tile.getWaterLevel(x,y)===height
                 && !tile.getBitLayerValue(builtins.get("FloodWithLava"),x,y)
@@ -553,7 +644,6 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
         const {layer,dimension:d,platform,helper,outer}=e,{min,max}=coverLimits(e);
         e.factory=new WorldPainterChunkFactory(d,null,platform,outer.getMaxHeight());
         e.cache=new Map();
-        e.cane=caneField(d.getSeed());
         e.minimum={
             getRange:()=>[min,max-1],
             getHeight(x,y) {
@@ -581,27 +671,12 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
         const below=layer.isApplyBiomesBelowGround(),underground=d.getUndergroundBiome() ?? -1;
         const volume=(chunk.is3DBiomesSupported() || chunk.isNamedBiomesSupported()) && (above>0 || below);
         const biomeAt=volumeWriter(d),fallback=[1,8,9][d.getAnchor().dim];
-        const T=types.get(root+"Terrain"),caneTerrains=[T.GRASS,T.DESERT,T.RED_DESERT,T.BEACHES];
         for (let i=0;i<16;i++) for (let j=0;j<16;j++) {
             const u=ox+i,v=oy+j,x=cx*16+i,y=cy*16+j;
             if (!surface.getBitLayerValue(layer,u,v) || tile.getBitLayerValue(builtins.get("Void"),u,v)) continue;
             const h=tile.getIntHeight(u,v),floor=helper.calculateFloorLevel(x,y,h,bed,max-1);
             const bottom=helper.calculateBottomLevel(x,y,bed,max-1,floor,helper.getDistanceToWall(x,y));
-            const water=tile.getWaterLevel(u,v),terrain=tile.getTerrain(u,v);
-            factory.applySubSurface(tile,chunk,u,v,bottom);
-            factory.applyTopLayer(tile,chunk,u,v,bottom,false);
-            if (water<=h || !tile.getBitLayerValue(builtins.get("FloodWithLava"),u,v)) {
-                let object=null;
-                if (water<=h && caneTerrains.includes(terrain) && this.cane(x,y)
-                    && (factory.isAdjacentWater(tile,h,u-1,v) || factory.isAdjacentWater(tile,h,u+1,v)
-                        || factory.isAdjacentWater(tile,h,u,v-1) || factory.isAdjacentWater(tile,h,u,v+1))) {
-                    const block=chunk.getBlockType(i,h,j);
-                    if (random.nextInt(5)>0 && [2,3,12,83].includes(block))
-                        object=types.get(layers+"plants.Plants").SUGAR_CANE.realise(random.nextInt(3)+1,platform);
-                }
-                object ??= terrain.getSurfaceObject(platform,seed,x,y,Math.max(0,water-h));
-                if (object) factory.renderObject(chunk,object,i,h+1,j);
-            }
+            factory.renderColumn(tile,chunk,u,v,x,y,h,tile.getWaterLevel(u,v),bottom,random);
             if (!volume) continue;
             // FloatingLayerExporter.applyBiomes samples at chunk-local coordinates.
             const height=d.getIntHeightAt(i,j),start=(height-d.getTopLayerDepth(i,j,height))|0;

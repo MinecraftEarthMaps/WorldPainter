@@ -118,9 +118,12 @@ pub fn register(globals: &Object, host: Rc<RefCell<Host>>) -> rquickjs::Result<(
                         data.set(x, y, z, value);
                     }
                 }),
-                // WPCore checks for null, so an explicit AIR cell counts.
-                Func::from(move |x: i32, y: i32| {
-                    scan.borrow().column(x, y).iter().rposition(|&id| id != 0)
+                // MinecraftWorldObject counts explicit AIR. Chunk ignores it.
+                Func::from(move |x: i32, y: i32, skip_air: bool| {
+                    scan.borrow()
+                        .column(x, y)
+                        .iter()
+                        .rposition(|&id| id > u32::from(skip_air))
                 }),
                 Func::from(move |ctx: Ctx, metadata: String| {
                     sync(&snapshot.borrow(), &mut host.borrow_mut(), &metadata)

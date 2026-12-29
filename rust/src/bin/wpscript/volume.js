@@ -84,6 +84,8 @@ globalThis.__volumeBindings=function({types,Point3i,Rectangle,Material,WPObject,
         for (const suffix of ["Supported","Available"]) Chunk.prototype["is"+kind+"Biomes"+suffix]=()=>false;
         for (const op of ["get","set"]) Chunk.prototype[op+kind+"Biome"]=unsupported;
     }
+    __chunkBindings({types,Material,Chunk,MinecraftCoords,createBlocks,ArrayList:types.get("java.util.ArrayList"),HashMap:types.get("java.util.HashMap")});
+    delete globalThis.__chunkBindings;
     class VirtualChunk extends Chunk {
         constructor(world,x,z) {
             super();
@@ -214,7 +216,7 @@ globalThis.__volumeBindings=function({types,Point3i,Rectangle,Material,WPObject,
             const h=this.volume.getHeight();
             if (h===this.size[2] && h>0) {
                 this.check(x-this.dx,y-this.dy,0);
-                const top=this.blocks.highest(x-this.dx,y-this.dy);
+                const top=this.blocks.highest(x-this.dx,y-this.dy,false);
                 return top==null ? -2147483648 : top+this.dz|0;
             }
             for (let z=h-1;z>=0;z--) if (this.getMask(x-this.dx,y-this.dy,z)) return z+this.dz|0;
