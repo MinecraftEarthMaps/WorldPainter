@@ -16,9 +16,13 @@ use std::{
 
 const CLASS: &str = "org.pepsoft.worldpainter.layers.CombinedLayer";
 impl Stream {
+    // Subclasses can declare their own version field. CustomLayer.readObject
+    // always migrates biome, palette and export using the base class version.
+    pub(crate) fn custom_layer_version(&self, h: Handle) -> i32 {
+        self.int(h, "org.pepsoft.worldpainter.layers.CustomLayer#version", 0)
+    }
     pub fn exports_custom_layer(&self, h: Handle) -> bool {
-        self.int(h, "org.pepsoft.worldpainter.layers.CustomLayer#version", 0) < 3
-            || self.int(h, "export", 1) != 0
+        self.custom_layer_version(h) < 3 || self.int(h, "export", 1) != 0
     }
     pub(crate) fn layer_id(&self, h: Handle) -> Result<&str> {
         self.string_field(h, "id")
@@ -94,7 +98,7 @@ impl Combined {
         } else {
             None
         };
-        let biome = if paint && s.int(h, "version", 0) >= 1 {
+        let biome = if paint && s.custom_layer_version(h) >= 1 {
             s.number(h, "biome").and_then(|v| v.try_into().ok())
         } else {
             None

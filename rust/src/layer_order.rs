@@ -16,7 +16,7 @@ pub struct LayerOrder<S> {
 
 impl LayerOrder<String> {
     pub(crate) fn load(s: &Stream, h: Handle, priority: i32) -> Self {
-        let palette = if s.int(h, "org.pepsoft.worldpainter.layers.CustomLayer#version", 0) < 2 {
+        let palette = if s.custom_layer_version(h) < 2 {
             Some("Custom Layers")
         } else {
             s.string_field(h, "palette")
