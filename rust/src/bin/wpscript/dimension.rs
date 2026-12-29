@@ -105,19 +105,10 @@ pub fn cell(d: &mut Dimension, method: &str, a: &Value) -> Result<Value> {
         "getTopLayerDepth" => json!(d.top_layer.depth(x, y, int(arg)?)),
         "isBorderTile" => json!(d.border.is_border_tile(d, x, y)),
         "tileTerrains" => terrain_set(d.tile(x, y).into_iter()),
-        "getMostPrevalentBiome" => {
-            let missing = int(arg)?;
-            if d.tile(x >> 5, y >> 5).is_none() {
-                json!(missing)
-            } else {
-                let b = d.most_prevalent_biome(x, y, u8::try_from(missing).unwrap_or(255));
-                json!(if b == 255 { missing } else { i32::from(b) })
-            }
-        }
-        "getAutoBiome" => {
-            let b = d.auto_biome(x, y, 255);
-            json!(if b == 255 { int(arg)? } else { i32::from(b) })
-        }
+        "getMostPrevalentBiome" => json!(d
+            .prevalent_biome_id(x, y, int(arg)?)
+            .map_err(|id| format!("ArrayIndexOutOfBoundsException: biome {id}"))?),
+        "getAutoBiome" => json!(d.auto_biome_id(x, y, int(arg)?)),
         "getFloodedCount" => json!(d.flooded_count(x, y, int(arg)?, flag(&a[7])?)),
         "tileLimits" => json!(d.tile(x, y).ok_or("missing tile")?.build_limits()),
         "tileSetLimits" => {

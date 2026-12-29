@@ -9,7 +9,11 @@ use std::sync::{
 };
 use wp_slope::Heights;
 use wp_slope::{
-    anvil::Result, dimension::Dimension, script_filter::ScriptFilter, terrain::Terrain, tile::*,
+    anvil::Result,
+    dimension::Dimension,
+    script_filter::{FilterSource, MappingContext, ScriptFilter},
+    terrain::Terrain,
+    tile::*,
     world_io::Anchor,
 };
 
@@ -270,7 +274,7 @@ impl Plan {
         let Some(value) = self.sample(x, y)? else {
             return Ok(None);
         };
-        let strength = filter.strength(Some(d), x, y, 1.0);
+        let strength = filter.strength(Some(FilterSource::Dimension(d)), x, y, 1.0);
         let Some(out) = ScriptFilter::scale_value(strength, value, self.grey, self.layer) else {
             return Ok(None);
         };
@@ -289,8 +293,12 @@ impl Plan {
         let bounds = self.bounds;
         // Keep fallible colour reads and invalid constants on the ordered
         // path so a failure leaves the same partial edits as MappingOp.go().
-        if !filter.reads_target() && self.parallel_safe {
+        if self.parallel_safe {
+            // Every mutable filter input is tile-local. Keep the original
+            // x-major traversal within a tile, including chunk-sized masks.
+            let context = MappingContext::new(d, bounds, filter.needs_target_slopes());
             d.edit_tiles_in_parallel(bounds, |tile| -> std::result::Result<(), String> {
+                let local = context.tile(tile.x, tile.y);
                 let mut changes = None;
                 let left = i64::from(tile.x) * 128;
                 let top = i64::from(tile.y) * 128;
@@ -303,7 +311,7 @@ impl Plan {
                             continue;
                         };
                         let Some(out) = ScriptFilter::scale_value(
-                            filter.strength(None, x, y, 1.0),
+                            filter.strength(Some(FilterSource::Tile(tile, local)), x, y, 1.0),
                             value,
                             self.grey,
                             self.layer,

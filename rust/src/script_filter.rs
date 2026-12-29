@@ -4,13 +4,162 @@
 //! dimension when it runs, and later mappings observe earlier tile edits.
 use crate::{
     anvil::Result,
-    dimension::Dimension,
+    dimension::{slope, Dimension, Realm},
     terrain::Terrain,
     tile::{
-        round_height, DataSize, Layer, ANNOTATIONS, BIOME, FLOOD_WITH_LAVA, SELECTION_BLOCK,
+        round_height, DataSize, Layer, Tile, ANNOTATIONS, BIOME, FLOOD_WITH_LAVA, SELECTION_BLOCK,
         SELECTION_CHUNK,
     },
 };
+
+use std::collections::HashMap;
+
+// MappingOp writes terrain or a layer, never elevations. The only filter
+// reading outside the current cell is slope, and its radius is one block.
+// Copy just those neighbour heights before granting parallel mutable access.
+struct Border {
+    north: [f32; 130],
+    south: [f32; 130],
+    west: [f32; 128],
+    east: [f32; 128],
+}
+impl Border {
+    fn new(d: &Dimension, tx: i32, ty: i32) -> Self {
+        let mut border = Self {
+            north: [f32::MIN; 130],
+            south: [f32::MIN; 130],
+            west: [f32::MIN; 128],
+            east: [f32::MIN; 128],
+        };
+        for (offset, row, y) in [(-1, &mut border.north, 127), (1, &mut border.south, 0)] {
+            let ny = ty.wrapping_add(offset);
+            d.sample_tile(tx, ny, |t| {
+                for x in 0..128 {
+                    row[x + 1] = t.height(x, y);
+                }
+            });
+            d.sample_tile(tx.wrapping_sub(1), ny, |t| row[0] = t.height(127, y));
+            d.sample_tile(tx.wrapping_add(1), ny, |t| row[129] = t.height(0, y));
+        }
+        for (offset, column, x) in [(-1, &mut border.west, 127), (1, &mut border.east, 0)] {
+            d.sample_tile(tx.wrapping_add(offset), ty, |t| {
+                for (y, h) in column.iter_mut().enumerate() {
+                    *h = t.height(x, y);
+                }
+            });
+        }
+        border
+    }
+    fn height(&self, x: i32, y: i32) -> f32 {
+        match (x, y) {
+            (_, -1) => self.north[(x + 1) as usize],
+            (_, 128) => self.south[(x + 1) as usize],
+            (-1, _) => self.west[y as usize],
+            (128, _) => self.east[y as usize],
+            _ => unreachable!("expected a neighbour of the tile"),
+        }
+    }
+}
+
+pub struct MappingContext {
+    realm: Realm,
+    biomes: [Option<u8>; 256],
+    borders: HashMap<(i32, i32), Box<Border>>,
+}
+impl MappingContext {
+    pub fn new(d: &Dimension, bounds: Option<[i64; 4]>, slopes: bool) -> Self {
+        use rayon::prelude::*;
+        let borders = if slopes {
+            let tiles = d
+                .tiles()
+                .filter_map(|tile| {
+                    let x = i64::from(tile.x) * 128;
+                    let y = i64::from(tile.y) * 128;
+                    bounds
+                        .is_none_or(|[l, t, r, b]| x < r && y < b && x + 128 > l && y + 128 > t)
+                        .then_some((tile.x, tile.y))
+                })
+                .collect::<Vec<_>>();
+            tiles
+                .into_par_iter()
+                .map(|(x, y)| ((x, y), Box::new(Border::new(d, x, y))))
+                .collect()
+        } else {
+            HashMap::new()
+        };
+        Self {
+            realm: d.realm,
+            biomes: d.terrain_biomes,
+            borders,
+        }
+    }
+    pub fn tile(&self, x: i32, y: i32) -> TileContext<'_> {
+        TileContext {
+            context: self,
+            border: self.borders.get(&(x, y)).map(Box::as_ref),
+        }
+    }
+}
+#[derive(Clone, Copy)]
+pub struct TileContext<'a> {
+    context: &'a MappingContext,
+    border: Option<&'a Border>,
+}
+
+#[derive(Clone, Copy)]
+pub enum FilterSource<'a> {
+    Dimension(&'a Dimension),
+    Tile(&'a Tile, TileContext<'a>),
+}
+impl FilterSource<'_> {
+    fn sample<T>(self, x: i32, y: i32, f: impl FnOnce(&Tile, usize, usize) -> T) -> Option<T> {
+        match self {
+            Self::Dimension(d) => d.sample_cell(x, y, f),
+            Self::Tile(tile, _) => Some(f(tile, (x & 127) as usize, (y & 127) as usize)),
+        }
+    }
+    fn terrain_at(self, x: i32, y: i32) -> Option<Terrain> {
+        self.sample(x, y, Tile::terrain).map(Terrain)
+    }
+    fn value(self, l: Layer, x: i32, y: i32) -> u8 {
+        self.sample(x, y, |t, u, v| t.value(l, u, v))
+            .unwrap_or(l.default)
+    }
+    fn water_at(self, x: i32, y: i32) -> Option<i32> {
+        self.sample(x, y, Tile::water_level)
+    }
+    fn int_height_at(self, x: i32, y: i32) -> Option<i32> {
+        self.sample(x, y, Tile::int_height)
+    }
+    fn auto_biome(self, x: i32, y: i32, default: i32) -> i32 {
+        match self {
+            Self::Dimension(d) => d.auto_biome_id(x, y, default),
+            Self::Tile(t, ctx) => Dimension::classify_biome(
+                ctx.context.realm,
+                &ctx.context.biomes,
+                t,
+                (x & 127) as usize,
+                (y & 127) as usize,
+                default,
+            ),
+        }
+    }
+    fn slope(self, x: i32, y: i32) -> f32 {
+        match self {
+            Self::Dimension(d) => d.slope(x, y),
+            Self::Tile(t, ctx) => slope(|dx, dy| {
+                let (u, v) = ((x & 127) + dx, (y & 127) + dy);
+                if (u as usize) < 128 && (v as usize) < 128 {
+                    t.height(u as usize, v as usize)
+                } else {
+                    ctx.border
+                        .expect("slope filter requires neighbour heights")
+                        .height(u, v)
+                }
+            }),
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 enum Target {
@@ -41,7 +190,7 @@ impl Target {
         Ok(Self::Value(layer, value))
     }
 
-    fn accepts(self, d: &Dimension, x: i32, y: i32, except: bool) -> bool {
+    fn accepts(self, d: FilterSource<'_>, x: i32, y: i32, except: bool) -> bool {
         let matches = match self {
             Self::Terrain(t) => d.terrain_at(x, y) == Some(t),
             Self::Layer(l) => d.value(l, x, y) != 0,
@@ -50,7 +199,7 @@ impl Target {
             // ExceptOn always compares the inferred biome. A zero ID is
             // treated as a painted ocean, since Java's -0 is 0.
             Self::Value(BIOME, id) if id < 0 => {
-                (except || d.value(BIOME, x, y) == 255) && i32::from(d.auto_biome(x, y, 0)) == -id
+                (except || d.value(BIOME, x, y) == 255) && d.auto_biome(x, y, -1) == -id
             }
             Self::Value(layer @ (BIOME | ANNOTATIONS), value) => {
                 i32::from(d.value(layer, x, y)) == value
@@ -192,7 +341,15 @@ impl ScriptFilter {
         Ok(())
     }
 
+    pub fn needs_slope(&self) -> bool {
+        self.slope.is_some()
+    }
+
     pub fn modify_strength(&self, d: &Dimension, x: i32, y: i32, strength: f32) -> f32 {
+        self.modify_at(FilterSource::Dimension(d), x, y, strength)
+    }
+
+    pub fn modify_at(&self, d: FilterSource<'_>, x: i32, y: i32, strength: f32) -> f32 {
         if strength <= 0.0 || strength.is_nan() {
             return 0.0;
         }

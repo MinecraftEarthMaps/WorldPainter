@@ -97,7 +97,7 @@ pub struct Dimension {
     // Region views enumerate only nearby tiles, but FlatteningDimension
     // permits coordinate queries anywhere in the original dimension.
     source: Option<Arc<Dimension>>,
-    terrain_biomes: [Option<u8>; 256],
+    pub(crate) terrain_biomes: [Option<u8>; 256],
 }
 impl Dimension {
     pub fn new(realm: Realm, seed: i64, min: i32, max: i32) -> Self {
@@ -459,6 +459,11 @@ impl Dimension {
         edge_distance(max, |a, b| self.value(layer, x + a, y + b) != 0)
     }
     pub fn auto_biome(&self, x: i32, y: i32, default: u8) -> u8 {
+        self.auto_biome_id(x, y, i32::from(default)) as u8
+    }
+    /// Java accepts arbitrary integer fallbacks, including -1. Apply the
+    /// fallback before evaluating the forest exclusions.
+    pub fn auto_biome_id(&self, x: i32, y: i32, default: i32) -> i32 {
         self.sample_cell(x, y, |t, u, v| self.tile_biome(t, u, v, default))
             .unwrap_or(match self.realm {
                 Realm::Nether => 8,
@@ -466,8 +471,18 @@ impl Dimension {
                 Realm::Normal => default,
             })
     }
-    fn tile_biome(&self, t: &Tile, u: usize, v: usize, default: u8) -> u8 {
-        match self.realm {
+    fn tile_biome(&self, t: &Tile, u: usize, v: usize, default: i32) -> i32 {
+        Self::classify_biome(self.realm, &self.terrain_biomes, t, u, v, default)
+    }
+    pub(crate) fn classify_biome(
+        realm: Realm,
+        terrain_biomes: &[Option<u8>; 256],
+        t: &Tile,
+        u: usize,
+        v: usize,
+        default: i32,
+    ) -> i32 {
+        match realm {
             Realm::Nether => return 8,
             Realm::End => return 9,
             Realm::Normal => (),
@@ -505,7 +520,7 @@ impl Dimension {
         } else if depth > 0 {
             7
         } else {
-            let base = self.terrain_biomes[terrain.0 as usize].unwrap_or(default);
+            let base = terrain_biomes[terrain.0 as usize].map_or(default, i32::from);
             if forest && !matches!(base,2|17|37..=39|130|165..=167) {
                 4
             } else {
@@ -515,24 +530,32 @@ impl Dimension {
     }
     /// Coordinates are in 4 x 4 biome cells.
     pub fn most_prevalent_biome(&self, x: i32, y: i32, default: u8) -> u8 {
+        self.prevalent_biome_id(x, y, i32::from(default))
+            .unwrap_or(i32::from(default)) as u8
+    }
+    pub fn prevalent_biome_id(&self, x: i32, y: i32, default: i32) -> Result<i32, i32> {
         self.sample_tile(x >> 5, y >> 5, |tile| {
-            prevalent((0..16).map(|i| {
-                let a = x * 4 + i / 4;
-                let b = y * 4 + i % 4;
-                let (u, v) = ((a & 127) as usize, (b & 127) as usize);
-                match tile.value(BIOME, u, v) {
-                    // Dimension.getMostPrevalentBiome accepts only IDs 0..254
-                    // from automatic terrain selection. A custom material may
-                    // itself return the automatic sentinel.
-                    255 => match self.tile_biome(tile, u, v, default) {
-                        255 => default as u16,
-                        biome => biome as u16,
+            // WPCore calls getAutoBiome(tile, x, y) with -1, then substitutes
+            // the histogram fallback only for unresolved or invalid IDs.
+            try_prevalent((0..16).map(|i| {
+                let u = ((x & 31) * 4 + i / 4) as usize;
+                let v = ((y & 31) * 4 + i % 4) as usize;
+                let id = match tile.value(BIOME, u, v) {
+                    255 => match self.tile_biome(tile, u, v, -1) {
+                        id @ 0..=254 => id,
+                        _ => default,
                     },
-                    id => id as u16,
+                    id => i32::from(id),
+                };
+                if (0..255).contains(&id) {
+                    Ok(id as u16)
+                } else {
+                    Err(id)
                 }
-            })) as u8
+            }))
+            .map(i32::from)
         })
-        .unwrap_or(default)
+        .unwrap_or(Ok(default))
     }
 }
 
@@ -580,19 +603,24 @@ pub fn slope(height: impl Fn(i32, i32) -> f32) -> f32 {
 }
 
 pub fn prevalent(ids: impl Iterator<Item = u16>) -> u16 {
+    try_prevalent(ids.map(Ok::<_, std::convert::Infallible>)).unwrap()
+}
+
+fn try_prevalent<E>(ids: impl Iterator<Item = Result<u16, E>>) -> Result<u16, E> {
     let mut counts = [0u8; 256];
     let mut best = 0;
     for id in ids {
+        let id = id?;
         let i = id as usize;
         counts[i] += 1;
         if counts[i] == 8 {
-            return id;
+            return Ok(id);
         }
         if counts[i] > counts[best] || (counts[i] == counts[best] && i < best) {
             best = i
         }
     }
-    best as u16
+    Ok(best as u16)
 }
 
 impl Dimension {

@@ -95,7 +95,18 @@ direct cell edits, layer clears, tile additions and removals, and transforms.
 Nested tile inhibition delays notifications until the outermost release.
 Mapping operations with active tile listeners run in WorldPainter's X-major
 order so a callback can affect later cells. Deferred notifications are grouped
-by tile. Without live listeners, independent tile mappings can run in parallel.
+by tile. For greyscale and constant mappings without live listeners, Rust
+can process tiles in parallel even when filters read the destination. Each
+worker reads current layer and terrain values in X-major order within its
+tile. Slope filters also read a one-block border of neighbouring elevations
+captured before the mapping starts. Colour mappings stay ordered so errors
+leave earlier writes in place.
+
+Automatic biome selection uses the caller's integer fallback. For a 4×4
+biome cell, WorldPainter resolves each unpainted block with a fallback of
+`-1` first, then substitutes the cell default for unresolved IDs before
+counting. The first ID to reach eight votes wins, including an 8–8 tie.
+
 World, dimension and overlay settings support JavaBeans property listeners.
 World change numbers include attached dimensions and border settings. Scripts
 can add and remove overlays, edit their file placement, and observe changes to

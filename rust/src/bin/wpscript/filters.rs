@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use wp_slope::{
     anvil::Result,
     dimension::Dimension,
-    script_filter::ScriptFilter,
+    script_filter::{FilterSource, ScriptFilter},
     world_io::{Anchor, World2},
 };
 
@@ -120,11 +120,19 @@ impl<'a> Chain<'a> {
         Ok((Self(stages), destination))
     }
 
-    pub fn reads_target(&self) -> bool {
-        self.0.iter().any(|s| matches!(s, Stage::Default(_, None)))
+    pub fn needs_target_slopes(&self) -> bool {
+        self.0
+            .iter()
+            .any(|s| matches!(s, Stage::Default(f, None) if f.needs_slope()))
     }
 
-    pub fn strength(&self, target: Option<&Dimension>, x: i32, y: i32, mut strength: f32) -> f32 {
+    pub fn strength(
+        &self,
+        target: Option<FilterSource<'_>>,
+        x: i32,
+        y: i32,
+        mut strength: f32,
+    ) -> f32 {
         if strength <= 0.0 {
             return 0.0;
         }
@@ -140,10 +148,10 @@ impl<'a> Chain<'a> {
                     }
                 }
                 Stage::Default(filter, d) => {
-                    let Some(source) = d.or(target) else {
+                    let Some(source) = d.map(FilterSource::Dimension).or(target) else {
                         return 0.0;
                     };
-                    strength = filter.modify_strength(source, x, y, strength);
+                    strength = filter.modify_at(source, x, y, strength);
                     if strength <= 0.0 {
                         return 0.0;
                     }
