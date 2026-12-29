@@ -51,6 +51,7 @@ impl TopLayer {
 
 #[derive(Clone)]
 pub struct Dimension {
+    pub(crate) master: Option<Arc<crate::master::Master>>,
     pub realm: Realm,
     pub border: crate::border::Border,
     pub top_layer: TopLayer,
@@ -69,6 +70,7 @@ impl Dimension {
         assert!((1..=65536).contains(&(i64::from(max) - i64::from(min))));
         Self {
             realm,
+            master: None,
             border: Default::default(),
             seed,
             min,
@@ -90,6 +92,69 @@ impl Dimension {
     }
     pub fn set_terrain_biome(&mut self, terrain: Terrain, biome: Option<u8>) {
         self.terrain_biomes[terrain.0 as usize] = biome;
+    }
+    pub(crate) fn has_layer(&self, l: Layer) -> bool {
+        self.tiles().any(|t| t.layers().any(|v| v == l))
+            || self.master.as_ref().is_some_and(|m| m.has_layer(l))
+    }
+    pub(crate) fn present(&self, x: i32, y: i32) -> bool {
+        self.tiles.contains_key(&(x, y))
+            || self
+                .master
+                .as_ref()
+                .is_some_and(|m| m.source.tile(x >> 4, y >> 4).is_some())
+    }
+    pub(crate) fn coords(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
+        self.tiles.keys().copied().chain(
+            self.master
+                .iter()
+                .flat_map(|m| m.source.tiles())
+                .flat_map(|t| {
+                    (0..16).flat_map(move |x| (0..16).map(move |y| (t.x * 16 + x, t.y * 16 + y)))
+                })
+                .filter(|pos| !self.tiles.contains_key(pos)),
+        )
+    }
+    pub(crate) fn region_view(
+        &self,
+        [x0, y0]: [i32; 2],
+        [x1, y1]: [i32; 2],
+    ) -> std::borrow::Cow<'_, Self> {
+        let Some(master) = &self.master else {
+            return std::borrow::Cow::Borrowed(self);
+        };
+        let mut view = Self {
+            realm: self.realm,
+            master: None,
+            top_layer: self.top_layer.clone(),
+            bottomless: self.bottomless,
+            populate: self.populate,
+            border: self.border.clone(),
+            subsurface: self.subsurface,
+            underground_biome: self.underground_biome,
+            seed: self.seed,
+            min: self.min,
+            max: self.max,
+            tiles: BTreeMap::new(),
+            terrain_biomes: self.terrain_biomes,
+        };
+        // CavesExporter scans whole tiles up to 132 blocks outside the region.
+        for x in (x0 >> 3) - 2..=(x1 >> 3) + 2 {
+            for y in (y0 >> 3) - 2..=(y1 >> 3) + 2 {
+                let detail = self.tiles.get(&(x, y));
+                if master.source.tile(x >> 4, y >> 4).is_some()
+                    && detail.is_none_or(|t| t.layers().any(|l| l == NOT_PRESENT))
+                {
+                    view.tiles.insert(
+                        (x, y),
+                        Arc::new(master.flatten(x, y, detail.map(Arc::as_ref))),
+                    );
+                } else if let Some(t) = detail {
+                    view.tiles.insert((x, y), t.clone());
+                }
+            }
+        }
+        std::borrow::Cow::Owned(view)
     }
     pub fn tiles(&self) -> impl Iterator<Item = &Tile> {
         self.tiles.values().map(Arc::as_ref)

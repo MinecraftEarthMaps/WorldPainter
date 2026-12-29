@@ -55,6 +55,7 @@ mod geometry;
 pub mod ground_cover;
 pub mod jnbt;
 pub mod lighting;
+mod master;
 pub mod materials;
 pub mod mc118;
 pub mod mixed_material;

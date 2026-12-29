@@ -24,7 +24,7 @@ impl Tunnels {
             .map(|&(_, v)| v)
             .unwrap_or_default();
         let everywhere = s.int(h, "cavesEverywhereLevel", 0).clamp(0, 15) as u8;
-        if everywhere == 0 && !d.tiles().any(|t| t.layers().any(|l| l == CAVES)) {
+        if everywhere == 0 && !d.has_layer(CAVES) {
             return Ok(None);
         }
         let (min, max) = d.build_limits();

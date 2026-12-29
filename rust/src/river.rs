@@ -23,7 +23,7 @@ pub(crate) struct River {
 }
 impl River {
     pub fn load(d: &Dimension, p: &mut NamedPalette) -> Result<Option<Self>> {
-        if !d.tiles().any(|t| t.layers().any(|l| l == RIVER)) {
+        if !d.has_layer(RIVER) {
             return Ok(None);
         }
         Ok(Some(Self {

@@ -25,7 +25,7 @@ impl FrostExporter {
             .map(|(_, v)| v)
             .unwrap_or_default();
         let everywhere = s.int(setting, "frostEverywhere", 0) != 0;
-        if !everywhere && !d.tiles().any(|t| t.layers().any(|l| l == FROST)) {
+        if !everywhere && !d.has_layer(FROST) {
             return Ok(None);
         }
         Ok(Some(Self {

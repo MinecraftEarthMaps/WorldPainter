@@ -47,7 +47,7 @@ impl Carver {
                 .map(|&(_, v)| v)
                 .unwrap_or_default();
             let everywhere = s.int(setting, field, 0).clamp(0, 15) as u8;
-            if everywhere == 0 && !d.tiles().any(|t| t.layers().any(|l| l == layer)) {
+            if everywhere == 0 && !d.has_layer(layer) {
                 continue;
             }
             let (min, max) = d.build_limits();

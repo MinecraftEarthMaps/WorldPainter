@@ -49,7 +49,7 @@ impl GroundCover {
                 s.class_name(h)
                     == Some("org.pepsoft.worldpainter.layers.groundcover.GroundCoverLayer")
                     && s.exports_custom_layer(h)
-                    && d.tiles().any(|t| t.layers().any(|v| v == l))
+                    && d.has_layer(l)
             })
             .collect();
         // Layer.compareTo breaks priority ties by absolute thickness, then palette and name.

@@ -101,10 +101,10 @@ fn region_order(
     walls: &BTreeSet<Coordinates>,
 ) -> Vec<Coordinates> {
     let mut regions = d
-        .tiles()
-        .chain(ceiling.into_iter().flat_map(|c| c.tiles()))
-        .filter(|t| selection.is_none_or(|s| s.contains(&(t.x, t.y))))
-        .map(|t| (t.x >> 2, t.y >> 2))
+        .coords()
+        .chain(ceiling.into_iter().flat_map(|c| c.coords()))
+        .filter(|t| selection.is_none_or(|s| s.contains(t)))
+        .map(|(x, y)| (x >> 2, y >> 2))
         .chain(
             edges
                 .tiles
@@ -189,13 +189,15 @@ pub fn export_with_ceiling(
         let z0 = oz.saturating_sub(margin);
         let x1 = (ox + 31).saturating_add(margin);
         let z1 = (oz + 31).saturating_add(margin);
+        let view = factory.dimension.region_view([x0, z0], [x1, z1]);
+        let dimension = view.as_ref();
         let extra = |set: &BTreeSet<Coordinates>| {
             set.range((x0 >> 3, i32::MIN)..=(x1 >> 3, i32::MAX))
                 .copied()
                 .filter(|&(_, y)| (z0 >> 3..=z1 >> 3).contains(&y))
                 .collect::<Vec<_>>()
         };
-        for (a, b) in std::iter::once(factory.dimension)
+        for (a, b) in std::iter::once(dimension)
             .chain(upper)
             .flat_map(|d| d.tiles_in([x0 >> 3, z0 >> 3], [x1 >> 3, z1 >> 3]))
             .map(|t| (t.x, t.y))
@@ -215,9 +217,9 @@ pub fn export_with_ceiling(
         candidates.sort_unstable();
         candidates.dedup();
         for &(x, z) in &candidates {
-            let chunk = match factory.create_chunk(x, z, palette)? {
+            let chunk = match factory.create_chunk_in(dimension, x, z, palette)? {
                 Some(c) => Some(c),
-                None => edges.create(factory, x, z, palette)?,
+                None => edges.create(factory, dimension, x, z, palette)?,
             };
             if let Some(chunk) = chunk {
                 if region.owns(x, z) {
@@ -235,7 +237,7 @@ pub fn export_with_ceiling(
                     if region.owns(x, z) && !region.chunks.contains_key(&(x, z)) {
                         stats.chunks += 1;
                     }
-                    c.merge(&mut region, palette, chunk, factory.dimension.bottomless)?;
+                    c.merge(&mut region, palette, chunk, dimension.bottomless)?;
                 }
             }
         }
@@ -244,18 +246,18 @@ pub fn export_with_ceiling(
         }
         for stage in [Stage::Carve, Stage::AddFeatures] {
             for layer in layers.iter_mut().filter(|l| l.supports(stage)) {
-                layer.render(stage, factory.dimension, &mut region, palette)?;
+                layer.render(stage, dimension, &mut region, palette)?;
             }
         }
         if let Some(c) = ceiling.as_mut() {
             c.features(&mut region, palette)?;
         }
         for layer in layers.iter_mut() {
-            layer.finish(factory.dimension, &mut region, palette)?;
+            layer.finish(dimension, &mut region, palette)?;
         }
         if !region.object_fixups.is_empty() {
             for layer in layers.iter_mut() {
-                layer.after_fixups(factory.dimension, &mut region, palette)?;
+                layer.after_fixups(dimension, &mut region, palette)?;
             }
         }
         if margin > 1 {

@@ -72,11 +72,11 @@ impl Edges {
         let wall = full && !b.endless && b.wall.is_some();
         let mut tiles = BTreeSet::new();
         if full && b.size > 0 {
-            for t in d.tiles() {
+            for (tx, ty) in d.coords() {
                 for dx in -b.size..=b.size {
                     for dy in -b.size..=b.size {
-                        let p = (t.x + dx, t.y + dy);
-                        if d.tile(p.0, p.1).is_none() {
+                        let p = (tx + dx, ty + dy);
+                        if !d.present(p.0, p.1) {
                             tiles.insert(p);
                         }
                     }
@@ -94,7 +94,7 @@ impl Edges {
         if self.wall {
             let mut add = |(x, y)| {
                 for (a, b) in [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)] {
-                    if d.tile(a, b).is_none() && !self.tiles.contains(&(a, b)) {
+                    if !d.present(a, b) && !self.tiles.contains(&(a, b)) {
                         walls.insert((a, b));
                     }
                 }
@@ -102,8 +102,8 @@ impl Edges {
             if d.border.size > 0 {
                 self.tiles.iter().copied().for_each(add);
             } else {
-                for t in d.tiles() {
-                    add((t.x, t.y));
+                for (tx, ty) in d.coords() {
+                    add((tx, ty));
                 }
             }
         }
@@ -112,11 +112,11 @@ impl Edges {
     pub fn create(
         &self,
         f: &mut WorldPainterChunkFactory<'_>,
+        d: &Dimension,
         x: i32,
         z: i32,
         p: &mut NamedPalette,
     ) -> Result<Option<Chunk>> {
-        let d = f.dimension;
         let b = &d.border;
         let pos = (x >> 3, z >> 3);
         let wall = if let Some(t) = d.tile(pos.0, pos.1) {

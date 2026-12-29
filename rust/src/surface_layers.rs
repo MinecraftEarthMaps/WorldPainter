@@ -28,7 +28,7 @@ pub(crate) fn load(
 ) -> Result<Vec<Box<dyn SecondPassLayerExporter>>> {
     let mut out: Vec<Box<dyn SecondPassLayerExporter>> = Vec::new();
     let s = &w.stream;
-    let present = |layer| d.tiles().any(|t| t.layers().any(|l| l == layer));
+    let present = |layer| d.has_layer(layer);
     if present(VOID) {
         out.push(Box::new(VoidEdge {
             inverted: s.int(s.reference(h, "anchor"), "invert", 0) != 0,

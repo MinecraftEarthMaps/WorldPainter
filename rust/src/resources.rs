@@ -158,7 +158,7 @@ impl ResourcesExporter {
             .map(|(_, v)| v)
             .unwrap_or_default();
         let (minimum, rows) = if settings == Handle::default() {
-            if !d.tiles().any(|t| t.layers().any(|l| l == RESOURCES)) {
+            if !d.has_layer(RESOURCES) {
                 return Ok(None);
             }
             (8, defaults(d)?)

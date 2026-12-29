@@ -49,7 +49,7 @@ impl Bo2LayerExporter {
             .filter(|&(l, h)| {
                 s.class_name(h) == Some("org.pepsoft.worldpainter.layers.Bo2Layer")
                     && s.exports_custom_layer(h)
-                    && d.tiles().any(|t| t.layers().any(|v| v == l))
+                    && d.has_layer(l)
             })
             .collect();
         layers.sort_by_key(|&(_, h)| {

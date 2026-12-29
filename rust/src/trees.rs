@@ -52,7 +52,7 @@ impl TreesExporter {
                 .map(|&(_, v)| v)
                 .unwrap_or_default();
             let minimum = s.int(setting, "minimumLevel", 0);
-            if minimum == 0 && !d.tiles().any(|tile| tile.layers().any(|l| l == layer)) {
+            if minimum == 0 && !d.has_layer(layer) {
                 continue;
             }
             let setting = if s.int(setting, "treeChance", 0) == 0 {

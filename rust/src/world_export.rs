@@ -46,15 +46,16 @@ impl World2 {
         let surface = self.detail(0).ok_or("missing overworld detail dimension")?;
         let [x, z] = self.spawn;
         let spawn_dim = s.reference(w, "spawnPointDimension");
-        let d = self.detail(s.int(spawn_dim, "dim", 0)).unwrap_or(surface);
-        let y = d
-            .dimension
-            .int_height_at(x, z)
-            .into_iter()
-            .chain(d.dimension.water_at(x, z))
-            .max()
-            .unwrap_or(63)
-            + 1;
+        let dim = s.int(spawn_dim, "dim", 0);
+        let d = self.detail(dim).unwrap_or(surface);
+        let mut cell = d.dimension.at(x, z);
+        if cell.is_none_or(|(t, u, v)| t.bit(crate::tile::NOT_PRESENT, u, v)) {
+            cell = self
+                .master(dim)
+                .and_then(|master| master.dimension.at(x >> 4, z >> 4))
+                .or(cell);
+        }
+        let y = cell.map_or(63, |(t, u, v)| t.int_height(u, v).max(t.water_level(u, v))) + 1;
         let mut root = anvil::level(&self.name, [x, y, z], ms);
         let Value::Compound(tags) = &mut root else {
             unreachable!()
@@ -221,7 +222,10 @@ impl World2 {
         let s = &self.stream;
         fs::create_dir(path)?;
         for (a, project) in &self.dimensions {
-            if a.invert && a.role == "DETAIL" && a.id == 0 && self.detail(a.dim).is_some() {
+            if ((a.invert && a.role == "DETAIL") || (!a.invert && a.role == "MASTER"))
+                && a.id == 0
+                && self.detail(a.dim).is_some()
+            {
                 continue;
             }
             if a.role != "DETAIL" || a.invert || a.id != 0 {
@@ -235,7 +239,10 @@ impl World2 {
                 _ => return Err("unsupported realm".into()),
             };
             let h = project.source;
-            let surface = self.expanded_dimension(&project.dimension)?;
+            let mut surface = self.expanded_dimension(&project.dimension)?;
+            if let Some(master) = self.master(a.dim) {
+                self.attach_master(surface.to_mut(), master, &mut pending)?;
+            }
             let (mut factory, mut palette, mut second_pass) = self.passes(project, &surface)?;
             let ceiling_project = self.dimensions.get(&crate::world_io::Anchor {
                 invert: true,

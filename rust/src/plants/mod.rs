@@ -46,7 +46,7 @@ impl PlantLayer {
             .filter(|&(l, h)| {
                 s.class_name(h) == Some("org.pepsoft.worldpainter.layers.plants.PlantLayer")
                     && s.exports_custom_layer(h)
-                    && d.tiles().any(|t| t.layers().any(|v| v == l))
+                    && d.has_layer(l)
             })
             .collect::<Vec<_>>();
         layers.sort_by_key(|&(_, k)| {

@@ -155,8 +155,7 @@ impl<'a> WorldPainterChunkFactory<'a> {
             )
         });
     }
-    fn copy_biomes(&self, c: &mut Chunk) {
-        let d = self.dimension;
+    fn copy_biomes(&self, d: &Dimension, c: &mut Chunk) {
         let default = match d.realm {
             Realm::Normal => 1,
             Realm::Nether => 8,
@@ -196,7 +195,15 @@ impl<'a> WorldPainterChunkFactory<'a> {
         cz: i32,
         palette: &mut dyn TerrainPalette,
     ) -> Result<Option<Chunk>> {
-        let d = self.dimension;
+        self.create_chunk_in(self.dimension, cx, cz, palette)
+    }
+    pub(crate) fn create_chunk_in(
+        &mut self,
+        d: &Dimension,
+        cx: i32,
+        cz: i32,
+        palette: &mut dyn TerrainPalette,
+    ) -> Result<Option<Chunk>> {
         let Some(tile) = d.tile(cx >> 3, cz >> 3) else {
             return Ok(None);
         };
@@ -224,7 +231,7 @@ impl<'a> WorldPainterChunkFactory<'a> {
             land_area: 0,
             water_area: 0,
         };
-        self.copy_biomes(&mut chunk);
+        self.copy_biomes(d, &mut chunk);
         let mut random = Random::new(d.seed().wrapping_add((ox * 3 + oy * 5) as i64));
         for dx in 0..16 {
             for dy in 0..16 {
