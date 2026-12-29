@@ -58,6 +58,29 @@ pub(super) enum RenderMode {
     Obliterate,
 }
 
+// WPObjectExporter reads these once before traversing the object.
+#[derive(Clone, Copy)]
+struct PlacementRules {
+    decay: i32,
+    waterlogged: bool,
+    connect: bool,
+}
+
+#[derive(Default)]
+struct TerrainColumn(Option<([i32; 2], i32)>);
+impl TerrainColumn {
+    fn height(&mut self, dimension: &dyn FeatureDimension, x: i32, y: i32) -> i32 {
+        if let Some((pos, height)) = self.0 {
+            if pos == [x, y] {
+                return height;
+            }
+        }
+        let height = dimension.int_height_at(x, y).unwrap_or(i32::MIN);
+        self.0 = Some(([x, y], height));
+        height
+    }
+}
+
 pub struct Renderer<'a> {
     pub d: &'a dyn FeatureDimension,
     pub region: &'a mut Region,
@@ -133,6 +156,7 @@ impl Renderer<'_> {
         if !place.floating && mode == 3 {
             return Ok(true);
         }
+        let mut column = TerrainColumn::default();
         let collide_floor = !o.flag("spawnOnWater.noCollide", false);
         for b in blocks {
             let material = self.transformed(b.sample(), place.transform)?;
@@ -145,7 +169,7 @@ impl Renderer<'_> {
             if z < floor || z >= max {
                 return Ok(false);
             }
-            if z <= self.d.int_height_at(x, y).unwrap_or(i32::MIN) {
+            if z <= column.height(self.d, x, y) {
                 if place.floating && collide_floor {
                     return Ok(false);
                 }
@@ -176,23 +200,23 @@ impl Renderer<'_> {
         }
         Ok(true)
     }
-    fn write(&mut self, o: &Object, [x, y, z]: Point, mut id: MaterialId) -> Result<()> {
-        let old = self.id([x, y, z]);
+    fn write(
+        &mut self,
+        rules: PlacementRules,
+        [x, y, z]: Point,
+        mut id: MaterialId,
+        old: MaterialId,
+    ) -> Result<()> {
         let wet = self.p.properties(old).contains_water;
         let leaf = self.p.properties(id).leaf;
-        if leaf && o.attr("leafDecay", 1) != 1 {
+        if leaf && rules.decay != 1 {
             id = self.p.with_property(
                 id,
                 "persistent",
-                if o.attr("leafDecay", 1) == 2 {
-                    "false"
-                } else {
-                    "true"
-                },
+                if rules.decay == 2 { "false" } else { "true" },
             )?;
         }
-        if !self.p.numbered()
-            && o.flag("manageWaterlogged", true)
+        if rules.waterlogged
             && (self.p.properties(old).opacity < 15 || self.p.properties(old).waterloggable)
             && (if leaf {
                 self.wet_leaves
@@ -207,10 +231,7 @@ impl Renderer<'_> {
         let props = self.p.properties(id);
         let connector = props.connecting;
         let mut reverse = [false; 4];
-        if !self.p.numbered()
-            && o.flag("connectBlocks", false)
-            && (connector || (!props.very_insubstantial && props.opacity == 15))
-        {
+        if rules.connect && (connector || (!props.very_insubstantial && props.opacity == 15)) {
             for (i, (dx, dy, side, _)) in SIDES.into_iter().enumerate() {
                 let other = self.id([x.wrapping_add(dx), y.wrapping_add(dy), z]);
                 if connects(self.p, id, other) {
@@ -285,6 +306,12 @@ impl Renderer<'_> {
         let underground = o.attr("undergroundMode", 1);
         let extend = !inverted && o.flag("extendFoundation", false);
         let t = place.transform;
+        let mut column = TerrainColumn::default();
+        let rules = PlacementRules {
+            decay: o.attr("leafDecay", 1),
+            waterlogged: !self.p.numbered() && o.flag("manageWaterlogged", true),
+            connect: !self.p.numbered() && o.flag("connectBlocks", false),
+        };
         for b in blocks {
             let [x, y, z] = t
                 .block(b.pos, o.offset, place.anchor)
@@ -309,10 +336,11 @@ impl Renderer<'_> {
             let terrain = if inverted {
                 i32::MIN
             } else {
-                self.d.int_height_at(x, y).unwrap_or(i32::MIN)
+                column.height(self.d, x, y)
             };
             let solid = !self.p.properties(id).very_insubstantial;
-            let soft = self.p.properties(self.id([x, y, z])).very_insubstantial;
+            let old = self.id([x, y, z]);
+            let soft = self.p.properties(old).very_insubstantial;
             let replace = if mode == RenderMode::Obliterate {
                 true
             } else if z > terrain || inverted {
@@ -326,14 +354,15 @@ impl Renderer<'_> {
                 }
             };
             if replace {
-                self.write(o, [x, y, z], id)?;
+                self.write(rules, [x, y, z], id, old)?;
             }
             if extend && b.pos[2] == 0 && terrain != i32::MIN && z > terrain && solid {
                 for h in (min..z).rev() {
-                    if !self.p.properties(self.id([x, y, h])).very_insubstantial {
+                    let old = self.id([x, y, h]);
+                    if !self.p.properties(old).very_insubstantial {
                         break;
                     }
-                    self.write(o, [x, y, h], id)?;
+                    self.write(rules, [x, y, h], id, old)?;
                 }
             }
         }

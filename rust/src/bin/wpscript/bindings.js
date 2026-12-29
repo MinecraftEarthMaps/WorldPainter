@@ -3084,12 +3084,17 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         mirror(axis,platform) {
             return orient(this,{kind:"mirror",y:!!(axis.ordinal()&1),platform:platform.id});
         }
+        static getByCombinedIndex(index) {
+            index|=0;
+            if (index<0) throw new RangeError("Negative material index "+index);
+            const block=index>>4, data=index&15, key=block+":"+data;
+            if (!numberedMaterials.has(key))
+                numberedMaterials.set(key,stateMaterial(call("legacyMaterial",block,data)));
+            return numberedMaterials.get(key);
+        }
         static get(name, properties, ...rest) {
-            if (typeof name === "number") {
-                const data = Number(properties ?? 0);
-                return numberedMaterials.get(name+":"+data) ?? stateMaterial(call("legacyMaterial",name,data));
-            }
-            if (typeof properties === "string") {
+            if (typeof name === "number") return Material.getByCombinedIndex((name<<4)|(properties ?? 0));
+            if (typeof properties === "string" || typeof properties?.fromString==="function") {
                 const pairs = [properties, ...rest];
                 properties = {};
                 if (pairs.length % 2) throw new Error("Missing property value");
@@ -3108,12 +3113,16 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             this.simpleName = this.name.slice(split+1);
             this.namespace = split < 0 ? "minecraft" : this.name.slice(0,split);
             this.modded = this.namespace !== "minecraft";
-            this.blockType = this.data = -1;
         }
         toJSON() { return {name:this.name,properties:this.properties}; }
         getName() { return this.name; }
         getProperties() { return Object.keys(this.properties).length ? stringMap(this.properties) : null; }
-        getProperty(key) { return this.properties[key] ?? null; }
+        getProperty(key,fallback=null) {
+            const typed=typeof key?.fromString==="function";
+            const name=typed ? key.name : key;
+            if (!Object.hasOwn(this.properties,name)) return fallback;
+            return typed ? key.fromString(this.properties[name]) : this.properties[name];
+        }
         isPropertySet(key) { return Object.hasOwn(this.properties,key); }
         withProperty(key,value) { return Material.get(this.name,{...this.properties,[key]:String(value)}); }
         withoutProperty(key) { const props = {...this.properties}; delete props[key]; return Material.get(this.name,props); }
@@ -4731,6 +4740,10 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     generators.register(types);
     heightMaps.register(types);
     themes.register(types);
+    __materialBindings({call,types,enumType,Material,Direction,Integer,fixedMap});
+    delete globalThis.__materialBindings;
+    __objectExporterBindings({types,enumType,Material,WPObject,Capability});
+    delete globalThis.__objectExporterBindings;
     const exportWorldOperation=__exporterBindings({call,types,enumType,HashMap,fixedSet,wrapLayer,File,worlds,syncWorld,
         WorldExportSettings,JavaExportSettings,HistoryEntry,System,Configuration,mcemExports,ScriptException});
     delete globalThis.__exporterBindings;
@@ -4765,7 +4778,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         }
         if (typeof type === "function" && !Object.hasOwn(type,"class")) Object.defineProperty(type,"class",{value:type});
     }
-    globalThis.java = {lang: {System, Integer, reflect: {Array: {
+    globalThis.java = {lang: {System, Integer, Boolean:types.get("java.lang.Boolean"), String:types.get("java.lang.String"), reflect: {Array: {
         newInstance(type, n) {
             if (typeof type === "string") return new (arrayType(type+"[]"))(n);
             for (const [name,cls] of types) if (type === cls) return new (arrayType(name+"[]"))(n);

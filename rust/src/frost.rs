@@ -169,7 +169,7 @@ impl FrostExporter {
         Ok(())
     }
 }
-fn supports_snow(p: &NamedPalette, id: MaterialId) -> bool {
+pub(crate) fn supports_snow(p: &NamedPalette, id: MaterialId) -> bool {
     let info = p.properties(id);
     let name = p.name(id);
     info.snowy.is_some()

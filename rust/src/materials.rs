@@ -51,7 +51,17 @@ impl TerrainState {
 }
 
 #[derive(Clone)]
+struct Variant {
+    key: Box<str>,
+    value: Option<Box<str>>,
+    material: MaterialId,
+}
+
+#[derive(Clone)]
 pub struct NamedPalette {
+    // Material.withProperty caches each variant on the source material.
+    // Keep IDs palette-local, including across worker and ceiling palettes.
+    variants: Vec<Vec<Variant>>,
     pub(crate) terrain_state: Arc<TerrainState>,
     numbers: Option<Vec<Option<u16>>>,
     exact_ids: HashMap<u16, MaterialId>,
@@ -135,6 +145,7 @@ impl NamedPalette {
             legacy_path: false,
             exact_ids: HashMap::new(),
             identity_ids: HashMap::new(),
+            variants: Vec::new(),
             storage: (0..states.len()).map(|i| i as MaterialId).collect(),
             mc_region: false,
             raised: HashMap::new(),
@@ -160,6 +171,7 @@ impl NamedPalette {
     }
     pub(crate) fn set_platform(&mut self, version: i32) {
         // Terrain.GRASS_PATH changed its surface identity after JAVA_ANVIL_1_15.
+        self.variants.clear();
         self.legacy_path = version <= 2230;
         if version > 1343 {
             return;
@@ -847,6 +859,14 @@ impl NamedPalette {
         key: &str,
         value: Option<&str>,
     ) -> Result<MaterialId> {
+        if let Some(variants) = self.variants.get(id as usize) {
+            if let Some(hit) = variants
+                .iter()
+                .find(|v| v.key.as_ref() == key && v.value.as_deref() == value)
+            {
+                return Ok(hit.material);
+            }
+        }
         let (name, props) = self
             .state(id)
             .split_once('[')
@@ -861,6 +881,17 @@ impl NamedPalette {
             fields.push(format!("{key}={value}"));
         }
         let state = named_state(name, fields);
-        self.by_identity(&state)
+        // Even an unchanged property must resolve through Material.get:
+        // several numeric block/data combinations can share a named state.
+        let material = self.by_identity(&state)?;
+        if self.variants.len() <= id as usize {
+            self.variants.resize_with(id as usize + 1, Vec::new);
+        }
+        self.variants[id as usize].push(Variant {
+            key: key.into(),
+            value: value.map(Into::into),
+            material,
+        });
+        Ok(material)
     }
 }

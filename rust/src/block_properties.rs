@@ -35,7 +35,21 @@ pub struct Properties {
     pub snowy: Option<bool>,
     pub zero_layers: bool,
 }
-type Specs = HashMap<&'static str, Vec<(&'static str, Properties)>>;
+pub(crate) struct Spec {
+    selector: &'static str,
+    flags: Properties,
+    pub descriptors: &'static str,
+    pub tile_entity_id: Option<&'static str>,
+    pub colour: Option<i32>,
+}
+type Specs = HashMap<&'static str, Vec<Spec>>;
+pub(crate) fn specification(name: &str, fields: &str) -> Option<&'static Spec> {
+    find_spec(database().specs.get(name)?, fields)
+}
+fn find_spec<'a>(rows: &'a [Spec], fields: &str) -> Option<&'a Spec> {
+    rows.iter()
+        .find(|row| rows.len() == 1 || matches_selector(row.selector, fields))
+}
 #[derive(Default)]
 struct Database {
     specs: Specs,
@@ -92,7 +106,16 @@ fn database() -> &'static Database {
             if !fields[10].is_empty() {
                 db.entities.entry(fields[10]).or_default().push(name);
             }
-            db.specs.entry(name).or_default().push((fields[1], p));
+            db.specs.entry(name).or_default().push(Spec {
+                selector: fields[1],
+                flags: p,
+                descriptors: fields[2],
+                tile_entity_id: (!fields[10].is_empty()).then_some(fields[10]),
+                colour: fields
+                    .get(16)
+                    .and_then(|value| u32::from_str_radix(value, 16).ok())
+                    .map(|c| c as i32),
+            });
         }
         db
     })
@@ -143,12 +166,7 @@ impl Properties {
         let builtin = database().specs.get(name);
         let mut p = custom
             .and_then(|db| db.lookup(name, props, builtin.is_some()))
-            .or_else(|| {
-                let rows = builtin?;
-                rows.iter()
-                    .find(|(selector, _)| rows.len() == 1 || matches_selector(selector, props))
-                    .map(|r| r.1)
-            })
+            .or_else(|| find_spec(builtin?, props).map(|row| row.flags))
             .unwrap_or_else(|| Self::guess(name));
         let has = |value: &str| props.split(',').any(|v| v == value);
         let zero_or_absent = |key: &str| {

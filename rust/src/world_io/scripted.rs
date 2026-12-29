@@ -22,6 +22,48 @@ impl Material {
         )
     }
 
+    /// Use the export palette's Material.findSpec discriminator rules for
+    /// script queries, even for block states without an explicit property.
+    pub fn details(
+        &self,
+        palette: &mut crate::materials::NamedPalette,
+    ) -> Result<serde_json::Value> {
+        let id = palette.by_identity(&self.state())?;
+        let state = palette.state(id);
+        let (name, fields) = state.split_once('[').unwrap_or((state, ""));
+        let spec = crate::block_properties::specification(name, fields.trim_end_matches(']'));
+        let flags = palette.properties(id);
+        let category = if spec.is_none() {
+            6
+        } else if flags.air {
+            0
+        } else if flags.water || flags.lava {
+            1
+        } else if flags.very_insubstantial {
+            2
+        } else if !flags.natural {
+            3
+        } else if flags.resource {
+            4
+        } else {
+            5
+        };
+        Ok(serde_json::json!({
+            "air":flags.air, "empty":flags.empty, "opacity":flags.opacity,
+            "transparent":flags.opacity==0,"translucent":flags.opacity<15,"opaque":flags.opacity==15,
+            "receivesLight":flags.receives_light,"terrain":flags.terrain,"insubstantial":flags.insubstantial,
+            "veryInsubstantial":flags.very_insubstantial,"solid":!flags.very_insubstantial,"resource":flags.resource,
+            "tileEntity":flags.tile_entity,"tileEntityId":spec.and_then(|row|row.tile_entity_id),
+            "treeRelated":flags.tree_related,"vegetation":flags.vegetation,"blockLight":flags.block_light,
+            "lightSource":flags.block_light>0,"natural":flags.natural,"watery":flags.watery,
+            "leafBlock":flags.leaf,"sustainsLeaves":flags.sustains_leaves,"connectingBlock":flags.connecting,
+            "hasPropertySnowy":flags.snowy.is_some(),"canSupportSnow":crate::frost::supports_snow(palette,id),
+            "category":category,"colour":spec.and_then(|row|row.colour).unwrap_or(0xff00ff),
+            "descriptors":spec.map(|row|row.descriptors).unwrap_or(""),
+            "index":crate::numbered::identity_number(state).map(i32::from).unwrap_or(-1)
+        }))
+    }
+
     pub fn horizontal_scheme(
         &self,
         palette: &mut crate::materials::NamedPalette,

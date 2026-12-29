@@ -862,13 +862,15 @@ impl Host {
                 };
                 Ok(self.add_model((m, info)))
             }
-            "horizontalScheme" | "invertMaterial" => {
+            "materialDetails" | "horizontalScheme" | "invertMaterial" => {
                 let material: wp_slope::world_io::scripted::Material =
                     serde_json::from_value(a[1].clone())?;
                 let palette = self
                     .sample_palette
                     .get_or_insert_with(|| wp_slope::materials::NamedPalette::new(0));
-                if op == "horizontalScheme" {
+                if op == "materialDetails" {
+                    material.details(palette)
+                } else if op == "horizontalScheme" {
                     Ok(json!(material.horizontal_scheme(palette)?))
                 } else {
                     Ok(json!(material.invert(

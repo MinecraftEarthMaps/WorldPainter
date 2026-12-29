@@ -127,6 +127,14 @@ constructor follows WPCore's allocation of `width * length * length` slots.
 Copying a model with a masked block at `z >= length` therefore throws.
 Use the material-array constructor to specify all three sizes directly.
 
+Scripts can query block definitions with `Material.hasProperty` and read typed
+state values with `getProperty`. For example, a block can support waterlogging
+without having an explicit waterlogged value. Scripts supplying a
+`MinecraftWorld` callback object can call `WPObjectUtils.placeBlock` and
+`WPObjectExporter` directly, including room checks and inverted placement.
+Ordinary region exports use the Rust renderer and its per-palette block
+state cache.
+
 Scripts can wrap loaded or script-created models with WorldPainter's `RotatedObject`,
 `MirroredObject` and `SkewedObject`. The wrappers preserve the source object
 in saved projects. Material rotation, mirroring and inversion use the native
@@ -337,7 +345,11 @@ taskset -c 3 ./run.sh ../../.local-test/continuous/fresh/cache/terrarium
 
 Omit taskset to run without pinning. Results go to target/. The default fixture includes ramps, fractional heights, cliffs and terrace changes. The second uses zoom 15 Terrarium tiles x=17029–17032 and y=9350–9353, scaled at 10 metres per block above level 62, quantized to 1/256 and bounded to [-64,319]. This is an experimental transform. The cache stays local.
 
-## Migration plan
+## Historical migration proposal
+
+The proposal below predates native scripting. The current target is a JVM-free
+replacement for `wpscript` that accepts unchanged scripts. The proposed Java
+fallback and script translation are outside that scope.
 
 The fork has 721 main Java files and 155,142 lines including comments. WPCore accounts for 464 files, WPGUI for 243 and WPDynmapPreviewer for 14. Treat desktop replacement as its own project. MC Earth Maps already launches ScriptingTool as a subprocess in worldpainter_backend.py, giving a practical way to switch engines per job.
 
