@@ -44,6 +44,7 @@ pub mod random;
 
 pub mod chunk_factory;
 pub mod dimension;
+pub mod export;
 pub mod materials;
 pub mod perlin;
 pub mod terrain;

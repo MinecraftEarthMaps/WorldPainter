@@ -1,0 +1,130 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! AbstractWorldExporter region scheduling and landscape passes.
+use crate::{
+    anvil::{self, Result},
+    chunk_factory::{Chunk, TerrainPalette, WorldPainterChunkFactory},
+    dimension::Dimension,
+};
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::Path,
+};
+
+pub type Coordinates = (i32, i32);
+pub struct Region {
+    pub coords: Coordinates,
+    /// Absolute chunk coordinates including the one-chunk margin for neighbouring features.
+    pub chunks: BTreeMap<Coordinates, Chunk>,
+}
+impl Region {
+    pub fn owns(&self, x: i32, z: i32) -> bool {
+        (x >> 5, z >> 5) == self.coords
+    }
+    pub fn write(
+        &self,
+        dir: &Path,
+        seconds: u32,
+        mut encode: impl FnMut(&Chunk) -> Result<Vec<u8>>,
+    ) -> Result<()> {
+        let (rx, rz) = self.coords;
+        anvil::sparse_region(dir, [rx, rz], seconds, |x, z| {
+            self.chunks.get(&(x, z)).map(&mut encode).transpose()
+        })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    Carve,
+    AddFeatures,
+}
+pub trait SecondPassLayerExporter {
+    fn priority(&self) -> i32;
+    fn supports(&self, stage: Stage) -> bool;
+    fn render(
+        &mut self,
+        stage: Stage,
+        dimension: &Dimension,
+        region: &mut Region,
+        palette: &mut dyn TerrainPalette,
+    ) -> Result<()>;
+}
+
+#[derive(Default)]
+pub struct ExportStats {
+    pub chunks: u64,
+    pub land_area: u64,
+    pub water_area: u64,
+    pub surface_area: u64,
+}
+
+pub fn regions(d: &Dimension, selection: Option<&HashSet<Coordinates>>) -> Vec<Coordinates> {
+    let mut regions = d
+        .tiles()
+        .filter(|t| selection.is_none_or(|s| s.contains(&(t.x, t.y))))
+        .map(|t| (t.x >> 2, t.y >> 2))
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
+    if let Some(first) = regions.iter().map(|p| p.1).min() {
+        // Interleave the first two rows so neighbouring regions are ready for fixups.
+        regions.sort_unstable_by_key(|&(x, z)| {
+            if z <= first + 1 {
+                (first, x, z)
+            } else {
+                (z, x, z)
+            }
+        });
+    }
+    regions
+}
+
+pub fn export_regions<P: TerrainPalette>(
+    factory: &mut WorldPainterChunkFactory<'_>,
+    selection: Option<&HashSet<Coordinates>>,
+    palette: &mut P,
+    layers: &mut [Box<dyn SecondPassLayerExporter + '_>],
+    mut save: impl FnMut(&mut Region, &mut P) -> Result<()>,
+) -> Result<ExportStats> {
+    let mut stats = ExportStats::default();
+    layers.sort_by_key(|l| l.priority());
+    for (rx, rz) in regions(factory.dimension, selection) {
+        let mut region = Region {
+            coords: (rx, rz),
+            chunks: BTreeMap::new(),
+        };
+        let origin = |r: i32| {
+            r.checked_mul(32)
+                .filter(|&v| v > i32::MIN && v <= i32::MAX - 32)
+                .ok_or("region margin overflow")
+        };
+        let (ox, oz) = (origin(rx)?, origin(rz)?);
+        let before = stats.chunks;
+        for x in ox - 1..=ox + 32 {
+            for z in oz - 1..=oz + 32 {
+                if selection.is_some_and(|s| !s.contains(&(x >> 3, z >> 3))) {
+                    continue;
+                }
+                if let Some(chunk) = factory.create_chunk(x, z, palette)? {
+                    if region.owns(x, z) {
+                        stats.chunks += 1;
+                        stats.land_area += u64::from(chunk.land_area);
+                        stats.water_area += u64::from(chunk.water_area);
+                        stats.surface_area += 256;
+                    }
+                    region.chunks.insert((x, z), chunk);
+                }
+            }
+        }
+        if stats.chunks == before {
+            continue;
+        }
+        for stage in [Stage::Carve, Stage::AddFeatures] {
+            for layer in layers.iter_mut().filter(|l| l.supports(stage)) {
+                layer.render(stage, factory.dimension, &mut region, palette)?;
+            }
+        }
+        save(&mut region, palette)?;
+    }
+    Ok(stats)
+}

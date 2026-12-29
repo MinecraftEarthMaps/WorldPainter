@@ -58,6 +58,46 @@ fn level_settings(name: &str, [x, y, z]: [i32; 3], ms: i64, mcem_seed: Option<i6
     tag
 }
 
+/// Write only present chunks. The encoder returns zlib-compressed NBT at absolute chunk coordinates.
+pub fn sparse_region(
+    dir: &Path,
+    [rx, rz]: [i32; 2],
+    seconds: u32,
+    mut encode: impl FnMut(i32, i32) -> Result<Option<Vec<u8>>>,
+) -> Result<()> {
+    let ox = rx.checked_mul(32).ok_or("region overflow")?;
+    let oz = rz.checked_mul(32).ok_or("region overflow")?;
+    let mut file = None;
+    let mut header = [0u8; 8192];
+    let mut offset = 2u32;
+    for z in oz..=oz + 31 {
+        for x in ox..=ox + 31 {
+            let Some(bytes) = encode(x, z)? else { continue };
+            if file.is_none() {
+                let mut out = BufWriter::new(File::create(dir.join(format!("r.{rx}.{rz}.mca")))?);
+                out.write_all(&header)?;
+                file = Some(out);
+            }
+            let out = file.as_mut().unwrap();
+            let sectors = u8::try_from((bytes.len() + 5).div_ceil(4096))?;
+            let i = (x.rem_euclid(32) + 32 * z.rem_euclid(32)) as usize * 4;
+            header[i..i + 4].copy_from_slice(&((offset << 8) | sectors as u32).to_be_bytes());
+            header[4096 + i..4100 + i].copy_from_slice(&seconds.to_be_bytes());
+            out.write_all(&(bytes.len() as u32 + 1).to_be_bytes())?;
+            out.write_all(&[2])?;
+            out.write_all(&bytes)?;
+            out.write_all(&[0; 4096][..sectors as usize * 4096 - bytes.len() - 5])?;
+            offset += sectors as u32;
+        }
+    }
+    if let Some(mut out) = file {
+        out.seek(SeekFrom::Start(0))?;
+        out.write_all(&header)?;
+        out.flush()?;
+    }
+    Ok(())
+}
+
 /// Write a rectangle of chunks, clipping each region to the input window.
 pub fn regions(
     dir: &Path,
@@ -73,28 +113,13 @@ pub fn regions(
     }
     for rz in z0.div_euclid(32)..=(z1 - 1).div_euclid(32) {
         for rx in x0.div_euclid(32)..=(x1 - 1).div_euclid(32) {
-            let mut out = BufWriter::new(File::create(dir.join(format!("r.{rx}.{rz}.mca")))?);
-            let mut header = [0u8; 8192];
-            out.write_all(&header)?;
-            let mut offset = 2u32;
-            for z in (rz * 32).max(z0)..(rz * 32 + 32).min(z1) {
-                for x in (rx * 32).max(x0)..(rx * 32 + 32).min(x1) {
-                    let bytes = chunk((x - x0) as usize, (z - z0) as usize)?;
-                    let sectors = u8::try_from((bytes.len() + 5).div_ceil(4096))?;
-                    let i = (x.rem_euclid(32) + 32 * z.rem_euclid(32)) as usize * 4;
-                    header[i..i + 4]
-                        .copy_from_slice(&((offset << 8) | sectors as u32).to_be_bytes());
-                    header[4096 + i..4100 + i].copy_from_slice(&seconds.to_be_bytes());
-                    out.write_all(&(bytes.len() as u32 + 1).to_be_bytes())?;
-                    out.write_all(&[2])?;
-                    out.write_all(&bytes)?;
-                    out.write_all(&[0; 4096][..sectors as usize * 4096 - bytes.len() - 5])?;
-                    offset += sectors as u32;
+            sparse_region(dir, [rx, rz], seconds, |x, z| {
+                if (x0..x1).contains(&x) && (z0..z1).contains(&z) {
+                    chunk((x - x0) as usize, (z - z0) as usize).map(Some)
+                } else {
+                    Ok(None)
                 }
-            }
-            out.seek(SeekFrom::Start(0))?;
-            out.write_all(&header)?;
-            out.flush()?;
+            })?;
         }
     }
     Ok(())
