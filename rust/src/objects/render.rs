@@ -64,7 +64,19 @@ impl Renderer<'_> {
         let (min, max) = self.d.build_limits();
         let floor = min + i32::from(!self.d.bottomless);
         let top = i64::from(place.anchor[2]) + i64::from(o.offset[2]) + i64::from(o.size[2]) - 1;
-        if top >= max as i64 || top < min as i64 {
+        // WPObjectExporter.isSane checks the complete transformed box, even
+        // for sparse objects and when the collision check is disabled.
+        if top >= max as i64
+            || top < min as i64
+            || place
+                .transform
+                .block([0; 3], o.offset, place.anchor)
+                .is_none()
+            || place
+                .transform
+                .block(o.size.map(|n| n - 1), o.offset, place.anchor)
+                .is_none()
+        {
             return false;
         }
         let mode = o.attr("collisionMode", 2);

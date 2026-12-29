@@ -237,8 +237,6 @@ impl Bo2LayerExporter {
             z = water.checked_add(1)?;
         }
         let anchor = [x, y, z];
-        transform.block([0; 3], o.offset, anchor)?;
-        transform.block(o.size.map(|v| v - 1), o.offset, anchor)?;
         Some(Placement {
             anchor,
             floating,
