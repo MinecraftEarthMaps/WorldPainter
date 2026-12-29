@@ -349,6 +349,21 @@ pub struct ObjectFixup {
     wet_leaves: bool,
 }
 impl ObjectFixup {
+    pub(crate) fn entity_chunks(
+        &self,
+        (min, max): (i32, i32),
+    ) -> std::collections::BTreeSet<(i32, i32)> {
+        let o = &self.object;
+        let entities = o.entities.iter().filter_map(|(local, _)| {
+            let (pos, target) = self.place.entity_target(o, *local, true);
+            (min as f64..max as f64).contains(&pos[2]).then_some(target)
+        });
+        let tiles = o.tile_entities.iter().filter_map(|(local, _)| {
+            let (pos, target) = self.place.tile_target(o, *local)?;
+            (min..max).contains(&pos[2]).then_some(target)
+        });
+        entities.chain(tiles).collect()
+    }
     pub(crate) fn anchor_chunk(&self) -> [i32; 2] {
         [self.place.anchor[0] >> 4, self.place.anchor[1] >> 4]
     }

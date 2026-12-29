@@ -32,6 +32,24 @@ pub struct Placement {
     pub floating: bool,
     pub transform: Transform,
 }
+impl Placement {
+    pub(super) fn entity_target(
+        self,
+        o: &Object,
+        local: [f64; 3],
+        fixup: bool,
+    ) -> ([f64; 3], (i32, i32)) {
+        let pos = self.transform.position(local, o.offset, self.anchor);
+        // CachingMinecraftWorld casts towards zero during fixups.
+        // WorldRegion floors coordinates during initial placement.
+        let chunk = |n: f64| (if fixup { n } else { n.floor() }) as i32 >> 4;
+        (pos, (chunk(pos[0]), chunk(pos[1])))
+    }
+    pub(super) fn tile_target(self, o: &Object, local: Point) -> Option<(Point, (i32, i32))> {
+        let pos = self.transform.block(local, o.offset, self.anchor)?;
+        Some((pos, (pos[0] >> 4, pos[1] >> 4)))
+    }
+}
 pub struct Renderer<'a> {
     pub d: &'a dyn FeatureDimension,
     pub region: &'a mut Region,
@@ -251,13 +269,13 @@ impl Renderer<'_> {
             }
         }
         for (local, tag) in &o.tile_entities {
-            let Some([x, y, z]) = t.block(*local, o.offset, place.anchor) else {
+            let Some(([x, y, z], target)) = place.tile_target(o, *local) else {
                 continue;
             };
             if !(min..max).contains(&z) {
                 continue;
             }
-            if let Some(c) = self.region.chunks.get_mut(&(x >> 4, y >> 4)) {
+            if let Some(c) = self.region.chunks.get_mut(&target) {
                 let Value::Compound(mut fields) = tag.clone() else {
                     continue;
                 };
@@ -268,14 +286,11 @@ impl Renderer<'_> {
             }
         }
         for (local, tag) in &o.entities {
-            let [x, y, z] = t.position(*local, o.offset, place.anchor);
+            let ([x, y, z], target) = place.entity_target(o, *local, fixup);
             if !(min as f64..max as f64).contains(&z) {
                 continue;
             }
-            // CachingMinecraftWorld.addEntity casts towards zero during
-            // fixups. WorldRegion.addEntity floors the initial placement.
-            let chunk = |n: f64| (if fixup { n } else { n.floor() }) as i32 >> 4;
-            if let Some(c) = self.region.chunks.get_mut(&(chunk(x), chunk(y))) {
+            if let Some(c) = self.region.chunks.get_mut(&target) {
                 let mut tag = tag.clone();
                 t.entity(&mut tag);
                 let Value::Compound(fields) = &mut tag else {

@@ -449,6 +449,14 @@ pub(crate) fn export_pipeline(
                         &mut window,
                         [x0 - margin, y0 - margin, x1 + margin, y1 + margin],
                     )?;
+                    // Entities can lie outside the block footprint. Load just their
+                    // destinations without enlarging the lighting or frost passes.
+                    let entity_chunks = job.entity_chunks(factory.dimension.build_limits());
+                    for &(cx, cy) in &entity_chunks {
+                        if !window.chunks.contains_key(&(cx, cy)) {
+                            store.load(&mut window, [cx, cy, cx, cy])?;
+                        }
+                    }
                     let [ax, ay] = job.anchor_chunk();
                     let start = [x0.min(ax), y0.min(ay)];
                     let end = [x1.max(ax), y1.max(ay)];
@@ -469,6 +477,7 @@ pub(crate) fn export_pipeline(
                         &extended
                     };
                     if job.apply(d, &mut window, palette, &mut cache)? {
+                        touched.extend(entity_chunks);
                         for layer in layers.iter_mut() {
                             layer.after_fixups(d, &mut window, palette)?;
                         }
