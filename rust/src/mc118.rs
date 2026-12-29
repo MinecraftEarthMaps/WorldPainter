@@ -89,6 +89,17 @@ pub fn packed(
     min: u32,
     lookup: impl Fn(u16) -> Result<Value>,
 ) -> Result<Value> {
+    pack_cube(ids, min, false, lookup)
+}
+
+// MC118AnvilChunk preserves the data array once a section has expanded
+// into a PackedArrayCube, even when every index is zero.
+fn pack_cube(
+    ids: impl IntoIterator<Item = u16>,
+    min: u32,
+    expanded: bool,
+    lookup: impl Fn(u16) -> Result<Value>,
+) -> Result<Value> {
     let mut palette = vec![];
     let mut indices = Vec::new();
     for id in ids {
@@ -108,7 +119,7 @@ pub fn packed(
         .collect::<Result<Vec<_>>>()?;
     let uniform = values.len() == 1;
     let mut tag = nbt!({"palette":values});
-    if !uniform {
+    if expanded || !uniform {
         let data = Value::LongArray(LongArray::new(
             indices
                 .chunks(64 / bits)
@@ -134,6 +145,7 @@ pub struct ChunkData {
     pub(crate) named_biomes: bool,
     // MC118AnvilChunk never collapses a PackedArrayCube to singleBiome.
     pub(crate) expanded_biomes: Vec<usize>,
+    pub(crate) expanded_blocks: Vec<bool>,
     pub(crate) surface_names: HashMap<u8, String>,
     // Source dimensions may assign different names to the same custom ID.
     // Keys are cell offsets from the chunk bottom, in Y/Z/X order.
@@ -152,7 +164,84 @@ pub struct ChunkData {
     pub inhabited_time: i64,
 }
 
+impl Chunk {
+    fn occupied_section(&self, section: usize) -> bool {
+        let base = section * 16;
+        self.columns
+            .iter()
+            .any(|col| col[base..base + 16].iter().any(|&id| id != 0))
+    }
+
+    // Java saves the region before WPObjectFixup opens it. An omitted
+    // section has neither explicit light nor a default plains biome when
+    // an overhanging object subsequently creates blocks at this height.
+    pub(crate) fn reload_sections(&mut self) {
+        let named = self.nbt.named_biomes;
+        let count = ((self.max - self.min) / 16) as usize;
+        for section in 0..count {
+            let y = (self.min >> 4) + section as i32;
+            let lit = [&self.nbt.sky_light, &self.nbt.block_light]
+                .into_iter()
+                .any(|m| m.get(&y).is_some_and(|a| a.iter().any(|&v| v != 0)));
+            if lit || self.occupied_section(section) {
+                continue;
+            }
+            if named {
+                let has_cells = self.nbt.biome_sections.as_ref().is_none_or(|v| v[section]);
+                if has_cells {
+                    let start = section * 4;
+                    if self.nbt.expanded_biomes.contains(&section)
+                        || self.biomes[start..start + 4]
+                            .iter()
+                            .flatten()
+                            .enumerate()
+                            .any(|(i, &id)| {
+                                self.nbt.biome_name((section * 64 + i) as i32, id)
+                                    != Some("minecraft:plains")
+                            })
+                    {
+                        continue;
+                    }
+                    self.nbt
+                        .biome_sections
+                        .get_or_insert_with(|| vec![true; count])[section] = false;
+                }
+                if let Some(v) = self.nbt.expanded_blocks.get_mut(section) {
+                    *v = false;
+                }
+            }
+            self.nbt.sky_light.remove(&y);
+            self.nbt.block_light.remove(&y);
+        }
+    }
+}
+
 impl ChunkData {
+    // Every generated section starts as singleMaterial=AIR. Non-air
+    // sections are visibly expanded at write time. Only a transition back
+    // to AIR needs to remember that the section once held other blocks.
+    #[inline]
+    pub(crate) fn replace_block(&mut self, min: i32, height: i32, old: &mut u16, new: u16) {
+        if new == 0 && *old != 0 {
+            self.mark_removed_block(min, height);
+        }
+        *old = new;
+    }
+
+    pub(crate) fn mark_removed_block(&mut self, min: i32, height: i32) {
+        if self.named_biomes {
+            let physical = self
+                .ceiling
+                .as_ref()
+                .map_or(height, |view| view.axis - height);
+            let section = ((physical - min) / 16) as usize;
+            if section >= self.expanded_blocks.len() {
+                self.expanded_blocks.resize(section + 1, false);
+            }
+            self.expanded_blocks[section] = true;
+        }
+    }
+
     pub(crate) fn biome_name(&self, cell: i32, id: u8) -> Option<&str> {
         modern_id(id)
             .or_else(|| self.biome_names.get(&cell).map(String::as_str))
@@ -317,13 +406,9 @@ impl AnvilWriter {
                     ids.push(i as u16);
                 }
                 let expanded = extra.expanded_biomes.contains(&(base / 16));
-                let mut biomes = packed(ids, 1, |i| Ok(Value::String(names[i as usize].into())))?;
-                if expanded && names.len() == 1 {
-                    // PackedArrayCube packs 64 zero indices at one bit each.
-                    if let Value::Compound(tags) = &mut biomes {
-                        tags.insert("data".into(), Value::LongArray(LongArray::new(vec![0])));
-                    }
-                }
+                let biomes = pack_cube(ids, 1, expanded, |i| {
+                    Ok(Value::String(names[i as usize].into()))
+                })?;
                 has_biomes = expanded || names.as_slice() != ["minecraft:plains"];
                 fields.insert("biomes".into(), biomes);
             }
@@ -342,15 +427,18 @@ impl AnvilWriter {
             }
             // MC118AnvilChunk.toMultipleNBT drops empty sections whose
             // singleBiome is plains, but keeps all expanded biome cubes.
-            if has_biomes
-                || lit
-                || c.columns
-                    .iter()
-                    .any(|col| col[base..base + 16].iter().any(|&id| id != 0))
-            {
-                let blocks = packed(
+            let occupied = c.occupied_section(base / 16);
+            if has_biomes || lit || occupied {
+                let expanded = occupied
+                    || extra
+                        .expanded_blocks
+                        .get(base / 16)
+                        .copied()
+                        .unwrap_or(false);
+                let blocks = pack_cube(
                     (base..base + 16).flat_map(|h| c.columns.iter().map(move |col| col[h])),
                     4,
+                    expanded,
                     |id| block_state(palette.state(id)),
                 )?;
                 fields.insert("block_states".into(), blocks);

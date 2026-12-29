@@ -46,6 +46,7 @@ struct Record {
     names: Vec<BiomeName>,
     surface_names: Vec<BiomeName>,
     expanded: IntArray,
+    block_cubes: ByteArray,
     coverage: ByteArray,
     named: i8,
     columns: ByteArray,
@@ -89,6 +90,7 @@ impl Record {
                     .collect(),
             ),
             named: c.nbt.named_biomes as i8,
+            block_cubes: ByteArray::new(c.nbt.expanded_blocks.into_iter().map(i8::from).collect()),
             expanded: IntArray::new(
                 c.nbt
                     .expanded_biomes
@@ -165,6 +167,7 @@ impl Record {
                 biome_sections: (!self.coverage.is_empty())
                     .then(|| self.coverage.iter().map(|&v| v != 0).collect()),
                 named_biomes: self.named != 0,
+                expanded_blocks: self.block_cubes.iter().map(|&v| v != 0).collect(),
                 expanded_biomes: self.expanded.iter().map(|&v| v as usize).collect(),
                 surface_names: self
                     .surface_names
@@ -279,7 +282,12 @@ impl Store {
         }
         Ok(CompressedRegion { coords, chunks })
     }
-    pub fn load(&mut self, r: &mut Region, [x0, z0, x1, z1]: [i32; 4]) -> Result<()> {
+    pub fn load(
+        &mut self,
+        r: &mut Region,
+        [x0, z0, x1, z1]: [i32; 4],
+        fixup_palette: Option<&crate::materials::NamedPalette>,
+    ) -> Result<()> {
         for (&key, &(offset, len)) in self.index.range((x0, i32::MIN)..=(x1, i32::MAX)) {
             if key.1 < z0 || key.1 > z1 || r.chunks.contains_key(&key) {
                 continue;
@@ -287,7 +295,14 @@ impl Store {
             self.file.seek(SeekFrom::Start(offset))?;
             let input = DeflateDecoder::new((&mut self.file).take(len));
             let record: Record = fastnbt::from_reader(input)?;
-            r.chunks.insert(key, record.unpack(key)?);
+            let mut chunk = record.unpack(key)?;
+            if let Some(p) = fixup_palette {
+                crate::block_entities::normalise(&mut chunk, p);
+                if !p.numbered() {
+                    chunk.reload_sections();
+                }
+            }
+            r.chunks.insert(key, chunk);
         }
         Ok(())
     }

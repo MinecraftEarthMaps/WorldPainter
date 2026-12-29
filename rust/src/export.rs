@@ -113,10 +113,15 @@ impl Region {
                 if (c.min..c.max).contains(&z)
                     && (c.min..c.write_limit()).contains(&(view.axis - z))
                 {
-                    view.writes.insert([x, y, z], id);
+                    let old = view.writes.insert([x, y, z], id);
+                    if id == 0 && old.is_some_and(|v| v != 0) {
+                        c.nbt.mark_removed_block(c.min, view.axis - z);
+                    }
                 }
             } else if (c.min..c.write_limit()).contains(&z) {
-                c.columns[((x & 15) + 16 * (y & 15)) as usize][(z - c.min) as usize] = id;
+                let block =
+                    &mut c.columns[((x & 15) + 16 * (y & 15)) as usize][(z - c.min) as usize];
+                c.nbt.replace_block(c.min, z, block, id);
             }
         }
     }
@@ -613,13 +618,14 @@ pub(crate) fn export_pipeline(
                         store.load(
                             &mut window,
                             [x0 - margin, y0 - margin, x1 + margin, y1 + margin],
+                            Some(palette),
                         )?;
                         // Entities can lie outside the block footprint. Load just their
                         // destinations without enlarging the lighting or frost passes.
                         let entity_chunks = job.entity_chunks(factory.dimension.build_limits());
                         for &(cx, cy) in &entity_chunks {
                             if !window.chunks.contains_key(&(cx, cy)) {
-                                store.load(&mut window, [cx, cy, cx, cy])?;
+                                store.load(&mut window, [cx, cy, cx, cy], Some(palette))?;
                             }
                         }
                         // Outlying object columns and the frost anchor are
@@ -695,7 +701,7 @@ pub(crate) fn export_pipeline(
             for coords in generated {
                 let mut region = Region::new(coords);
                 let (x, y) = (coords.0 * 32, coords.1 * 32);
-                store.load(&mut region, [x - 1, y - 1, x + 32, y + 32])?;
+                store.load(&mut region, [x - 1, y - 1, x + 32, y + 32], None)?;
                 let start = Instant::now();
                 output.write(&mut region, palette)?;
                 stats.record(ExportStage::DiskWriting, start.elapsed());

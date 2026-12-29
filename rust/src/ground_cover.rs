@@ -264,7 +264,12 @@ impl FirstPassLayerExporter for GroundCover {
                         let z = h - dy;
                         let old = &mut col[(z - c.min) as usize];
                         if !p.properties(*old).empty {
-                            *old = p.stored(self.material.sample(x, y, (z + offset) as f32));
+                            c.nbt.replace_block(
+                                c.min,
+                                z,
+                                old,
+                                p.stored(self.material.sample(x, y, (z + offset) as f32)),
+                            );
                         }
                     }
                 } else {

@@ -205,7 +205,8 @@ impl Ceiling<'_> {
                         !new.very_insubstantial
                     }
                 {
-                    column[i] = id;
+                    dest.nbt
+                        .replace_block(min, min + i as i32, &mut column[i], id);
                     if track_entities && new.tile_entity {
                         // mergeCeilingChunk visits Y, X, Z in that order.
                         moved.insert((

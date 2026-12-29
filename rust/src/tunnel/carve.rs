@@ -176,18 +176,26 @@ impl Carve {
                 self.fill.sample(x, y, z as f32)
             };
             if z < chunk.write_limit() {
-                chunk.columns[idx][(z - chunk.min) as usize] = p.stored(block);
+                chunk.nbt.replace_block(
+                    chunk.min,
+                    z,
+                    &mut chunk.columns[idx][(z - chunk.min) as usize],
+                    p.stored(block),
+                );
             }
             if let Some(b) = id {
                 shape.set_biome(chunk, x, y, z, b)?;
             }
         }
         if floor == chunk.min {
-            chunk.columns[idx][0] = if water > floor {
+            let block = if water > floor {
                 stationary
             } else {
                 p.stored(self.fill.sample(x, y, floor as f32))
             };
+            chunk
+                .nbt
+                .replace_block(chunk.min, floor, &mut chunk.columns[idx][0], block);
         }
         Ok(())
     }

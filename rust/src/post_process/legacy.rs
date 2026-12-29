@@ -85,7 +85,7 @@ impl PostProcessor {
                     };
                     match mode {
                         FloatMode::Drop => {
-                            drop_block(col, i, p);
+                            drop_block(col, i, p, |_| {});
                             below = air;
                             continue;
                         }

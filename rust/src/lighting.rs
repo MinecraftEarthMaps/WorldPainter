@@ -429,6 +429,7 @@ impl BlockPropertiesCalculator {
                         let id = &mut c.columns[i][j];
                         let at = base + j + 1;
                         if self.remove && cells[at] >> 4 == 7 && !persistent(p, *id) {
+                            c.nbt.mark_removed_block(c.min, c.min + j as i32);
                             *id = p.materials().air;
                             let [a, b, c, d] = adjacent[index].map(|n| n * stride + j + 1);
                             let near = [a, b, c, d, at - 1, at + 1];

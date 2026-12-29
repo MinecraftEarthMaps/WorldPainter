@@ -130,9 +130,10 @@ fn valid_plant(p: &NamedPalette, below: MaterialId, id: MaterialId, above: Mater
     }
     true
 }
-fn drop_block(col: &mut [MaterialId], i: usize, p: &NamedPalette) {
+fn drop_block(col: &mut [MaterialId], i: usize, p: &NamedPalette, mut removed: impl FnMut(usize)) {
     let air = p.materials().air;
     if i == 0 {
+        removed(i);
         col[i] = air;
         return;
     }
@@ -140,6 +141,9 @@ fn drop_block(col: &mut [MaterialId], i: usize, p: &NamedPalette) {
     while floor > 0 {
         let id = col[floor];
         if p.properties(id).insubstantial {
+            if id != air {
+                removed(floor);
+            }
             col[floor] = air;
         } else if !matches!(p.name(id), "air" | "water" | "lava") {
             break;
@@ -148,6 +152,7 @@ fn drop_block(col: &mut [MaterialId], i: usize, p: &NamedPalette) {
     }
     if floor + 1 < i {
         col[floor + 1] = col[i];
+        removed(i);
         col[i] = air;
     }
 }
@@ -378,7 +383,7 @@ impl PostProcessor {
     }
     fn column(
         &self,
-        r: &Region,
+        r: &mut Region,
         p: &mut NamedPalette,
         col: &mut [MaterialId],
         x: i32,
@@ -441,7 +446,8 @@ impl PostProcessor {
             };
             if ground.very_insubstantial && float != FloatMode::Leave {
                 if float == FloatMode::Drop {
-                    drop_block(col, i, p);
+                    let c = r.chunks.get_mut(&(x >> 4, y >> 4)).unwrap();
+                    drop_block(col, i, p, |j| c.nbt.mark_removed_block(min, min + j as i32));
                     below = ids.air;
                     continue;
                 }
@@ -475,6 +481,10 @@ impl PostProcessor {
                 } else {
                     ids.air
                 };
+            }
+            if id == ids.air && col[i] != ids.air {
+                let c = r.chunks.get_mut(&(x >> 4, y >> 4)).unwrap();
+                c.nbt.mark_removed_block(min, min + i as i32);
             }
             col[i] = id;
             if p.properties(id).contains_water
