@@ -233,8 +233,15 @@ globalThis.print = (...args) => __print(args.join(" "));
         const finish = (dir,x,y,sediment) => invoke("finish", String(dir), [x,y,Number(sediment)]);
         const invoke = (method, ...args) => call("dimension", world, id, method, ...args);
         if (!invoke("exists")) return null;
+        const settingsCache=new Map();
+        const saveSettings=settings=>invoke("setLayerSettings",settings.layerName,settings.data);
+        function bindSettings(name,settings) {
+            settingsCache.get(name)?.owners.delete(saveSettings);
+            settingsCache.set(name,settings);
+            settings?.owners.add(saveSettings);
+            return settings;
+        }
         const setWater = __waterWriter(world,JSON.stringify(id));
-        id.defaults = name => invoke("defaultSettings",name);
         Object.freeze(id);
         const api = {
             finish,
@@ -263,12 +270,32 @@ globalThis.print = (...args) => __print(args.join(" "));
                 return new HashSet(invoke("getAllLayers",!!expand).map(wrapLayer));
             },
             getLayerSettings(layer) {
-                const name = layer.getName();
-                const data = invoke("getLayerSettings",name);
-                if (!data) return null;
-                return name === "Resources" ? new ResourceSettings(data) : new CaveSettings(data);
+                const name=layer.getName(), entry=settingTypes.get(name);
+                if (!entry || entry.layer!==layer) return null;
+                if (settingsCache.has(name)) return settingsCache.get(name);
+                const data=invoke("getLayerSettings",name);
+                return bindSettings(name,data ? Object.assign(Object.create(entry.type.prototype),{data,layerName:name,owners:new Set()}) : null);
             },
-            setLayerSettings: (layer,settings) => invoke("setLayerSettings",layer.getName(),settings?.data ?? null),
+            setLayerSettings(layer,settings) {
+                const name=layer.getName();
+                if (settings!=null && (!(settings instanceof ExporterSettings) || settings.getLayer()!==layer))
+                    throw new Error("Settings do not match "+name);
+                if (settingTypes.get(name)?.layer!==layer) return;
+                invoke("setLayerSettings",name,settings?.data ?? null);
+                bindSettings(name,settings ?? null);
+            },
+            getAllLayerSettings() {
+                const map=new HashMap();
+                for (const {layer} of settingTypes.values()) {
+                    const settings=api.getLayerSettings(layer);
+                    if (settings) map.set(layer,settings);
+                }
+                return fixedMap(...Array.from(map).flat());
+            },
+            getMinimumLayers() {
+                return new HashSet(Array.from(api.getAllLayerSettings().values())
+                    .filter(settings=>settings.isApplyEverywhere()).map(settings=>settings.getLayer()));
+            },
             getExportSettings() {
                 const settings = invoke("getExportSettings");
                 return settings && new JavaExportSettings(...settings.modes, ...settings.flags);
@@ -1472,42 +1499,162 @@ globalThis.print = (...args) => __print(args.join(" "));
         }
     }
     PlantLayer.PlantSettings = PlantSettings;
-    class CaveSettings {
-        constructor(data) { this.data = data; }
-        clone() { return new CaveSettings({...this.data}); }
-        isFloodWithLava() { return this.data.lava; }
-        setFloodWithLava(value) { this.data.lava = Boolean(value); }
-        getWaterLevel() { return this.data.water; }
-        setWaterLevel(value) { this.data.water = Number(value); }
+    const settingTypes = new Map(), treeDefaults = new Map();
+    class ExporterSettings {
+        constructor(name,data) {
+            this.layerName = name;
+            this.data = data;
+            this.owners = new Set();
+        }
+        getLayer() { return settingTypes.get(this.layerName).layer; }
+        isApplyEverywhere() { return this.data.minimumLevel > 0; }
+        changed() { for (const save of this.owners) save(this); }
+        clone() {
+            return Object.assign(Object.create(Object.getPrototypeOf(this)),this,
+                {data:JSON.parse(JSON.stringify(this.data)),owners:new Set()});
+        }
     }
-    class ResourceSettings {
-        constructor(data) { this.data = data; }
+    function fields(type,names) {
+        for (const key of names) {
+            const suffix = key[0].toUpperCase()+key.slice(1);
+            const flag = ["export","frostEverywhere","snowUnderTrees","surfaceBreaking","leaveWater","glassCeiling","floodWithLava"].includes(key);
+            type.prototype[(flag?"is":"get")+suffix] = function() { return this.data[key]; };
+            type.prototype["set"+suffix] = function(value) {
+                this.data[key] = flag ? Boolean(value) : key==="defaultFont" ? String(value)
+                    : key==="mushroomChance" ? Math.fround(value) : Number(value)|0;
+                this.changed();
+            };
+        }
+    }
+    class FrostSettings extends ExporterSettings {
+        constructor() { super("Frost",{frostEverywhere:false,mode:2,snowUnderTrees:true}); }
+        isApplyEverywhere() { return this.isFrostEverywhere(); }
+    }
+    Object.assign(FrostSettings,{MODE_FLAT:0,MODE_RANDOM:1,MODE_SMOOTH:2,MODE_SMOOTH_AT_ALL_ELEVATIONS:3});
+    fields(FrostSettings,["mode","frostEverywhere","snowUnderTrees"]);
+    class AnnotationsSettings extends ExporterSettings {
+        constructor() { super("Annotations",{export:false,defaultFont:"SansSerif",defaultSize:18}); }
+        isApplyEverywhere() { return false; }
+    }
+    fields(AnnotationsSettings,["export","defaultFont","defaultSize"]);
+    class RiverSettings extends ExporterSettings {
+        constructor() {
+            const bed=new MixedMaterial("Riverbed",[
+                new MaterialRow(Material.GRASS_BLOCK,650,1),new MaterialRow(Material.GRAVEL,200,1),
+                new MaterialRow(Material.CLAY,50,1),new MaterialRow(Material.STONE,100,1)
+            ],7,0x0000ff,3);
+            super("River",{shoreHeight:2,minDepth:4,maxDepth:7,riverConnectionRadius:10,riverBedMaterial:bed});
+        }
+        isApplyEverywhere() { return false; }
+        getRiverBedMaterial() { return mixedMaterial(this.data.riverBedMaterial); }
+        setRiverBedMaterial(value) { this.data.riverBedMaterial=value; this.changed(); }
+        clone() { return Object.assign(Object.create(RiverSettings.prototype),this,{data:{...this.data},owners:new Set()}); }
+    }
+    fields(RiverSettings,["shoreHeight","minDepth","maxDepth","riverConnectionRadius"]);
+    class TreeLayerSettings extends ExporterSettings {
+        constructor(layer) {
+            if (!treeDefaults.has(layer)) throw new Error("Expected a TreeLayer");
+            super(layer.getName(),{...treeDefaults.get(layer)});
+        }
+    }
+    fields(TreeLayerSettings,["minimumLevel","maxWaterDepth","treeChance","mushroomChance","mushroomIncidence","layerStrengthCap"]);
+
+    const Decoration = enumType(["BROWN_MUSHROOM","GLOW_LICHEN","LUSH_CAVE_PATCHES","DRIPSTONE_CAVE_PATCHES"]);
+    class CaveDecorationSettings {
+        constructor(...flags) {
+            if (!flags.length) flags=[true,true,false,false];
+            if (flags.length!==4) throw new Error("Expected four decoration flags");
+            const enabled={},noise={};
+            for (const d of Decoration.values()) if (flags[d.ordinal()]) {
+                enabled[d]=null;
+                if (d.ordinal()>=2) noise[d]={seed:String(d.ordinal()-2),range:500,roughness:1,scale:2.5};
+            }
+            this.data={enabled,noise};
+        }
+        isEnabled(d) { return Object.hasOwn(this.data.enabled,d); }
+        isEnabledAt(d,y) {
+            const limits=this.data.enabled[d];
+            return limits===null || (!!limits && y>=limits[0] && y<=limits[1]);
+        }
+        clone() { return Object.assign(new CaveDecorationSettings(),{data:this.data}); }
+        equals(other) {
+            return other instanceof CaveDecorationSettings && Decoration.values().every(d =>
+                this.data.enabled[d]===other.data.enabled[d]);
+        }
+    }
+    CaveDecorationSettings.Decoration=Decoration;
+    class CaveSettings extends ExporterSettings {
+        constructor(name) {
+            super(name,{minimumLevel:-2147483648,maximumLevel:2147483647,waterLevel:-2147483648,
+                floodWithLava:false,leaveWater:true,surfaceBreaking:name==="Caves",
+                decorationSettings:new CaveDecorationSettings().data,[name.toLowerCase()+"EverywhereLevel"]:0});
+            if (name!=="Caves") this.data.glassCeiling=false;
+        }
+        isApplyEverywhere() { return this.data[this.layerName.toLowerCase()+"EverywhereLevel"]>0; }
+        getCaveDecorationSettings() {
+            if (!this.data.decorationSettings) return null;
+            if (this.decorations?.data!==this.data.decorationSettings)
+                this.decorations=Object.assign(new CaveDecorationSettings(),{data:this.data.decorationSettings});
+            return this.decorations;
+        }
+        setCaveDecorationSettings(value) {
+            this.decorations=value;
+            this.data.decorationSettings=value?.data ?? null;
+            this.changed();
+        }
+    }
+    fields(CaveSettings,["waterLevel","minimumLevel","maximumLevel","floodWithLava","leaveWater","surfaceBreaking"]);
+    class ResourceSettings extends ExporterSettings {
+        constructor(data) { super("Resources",data); }
+        isApplyEverywhere() { return this.data.minimum>0; }
         static defaultSettings(platform,anchor,min,max) {
-            return new ResourceSettings(anchor.defaults("Resources"));
+            return new ResourceSettings(call("resourceDefaults",anchor,Number(min),Number(max),platforms.findIndex(p=>p.id===platform.id)));
         }
         clone() {
             return new ResourceSettings({...this.data, rows:this.data.rows.map(row => ({...row}))});
         }
         getMaterials() {
-            const rows = this.data.rows;
-            return {size: () => rows.length, [Symbol.iterator]: () => rows.values(), iterator() {
-                let i=0;
-                return {hasNext: () => i<rows.length, next: () => rows[i++]};
-            }};
+            const settings=this;
+            class Keys extends HashSet {
+                remove(material) {
+                    if (!super.remove(material)) return false;
+                    settings.data.rows=settings.data.rows.filter(r=>stateMaterial(r.state)!==material);
+                    settings.changed();
+                    return true;
+                }
+                clear() { super.clear(); settings.data.rows=[]; settings.changed(); }
+            }
+            const keys=new Keys(this.data.rows.map(r=>stateMaterial(r.state)));
+            keys.add=keys.addAll=()=>{throw new Error("UnsupportedOperationException");};
+            return keys;
+        }
+        setMinMaxHeight(oldMin,newMin,oldMax,newMax,transform) {
+            for (const r of this.data.rows) {
+                if (r.max===oldMax-1) r.max=newMax-1;
+                else if (r.max>1) r.max=Math.max(newMin,Math.min(newMax-1,transform.transformHeight(r.max)));
+            }
+            this.changed();
+        }
+        setPlatform(platform) {
+            const i=platforms.findIndex(p=>p.id===platform.id);
+            if (i<0) throw new Error("Unknown platform");
+            const first={emerald_ore:1,ancient_debris:2,copper_ore:3};
+            for (const r of this.data.rows) if (i<first[stateMaterial(r.state).simpleName]) r.chance=0;
+            this.changed();
         }
         row(material) {
-            const row = this.data.rows.find(r => material.state ? r.state === material.state : r.name === material.name);
+            const row = this.data.rows.find(r => stateMaterial(r.state)===material) ?? this.data.rows.find(r=>r.name===material.name);
             if (!row) throw new Error("Unknown resource material " + material.name);
             return row;
         }
         getMinimumLevel() { return this.data.minimum; }
-        setMinimumLevel(n) { this.data.minimum = Number(n); }
+        setMinimumLevel(n) { this.data.minimum = Number(n)|0; this.changed(); }
         getMinLevel(m) { return this.row(m).min; }
-        setMinLevel(m,n) { this.row(m).min = Number(n); }
+        setMinLevel(m,n) { this.row(m).min = Number(n)|0; this.changed(); }
         getMaxLevel(m) { return this.row(m).max; }
-        setMaxLevel(m,n) { this.row(m).max = Number(n); }
+        setMaxLevel(m,n) { this.row(m).max = Number(n)|0; this.changed(); }
         getChance(m) { return this.row(m).chance; }
-        setChance(m,n) { this.row(m).chance = Number(n); }
+        setChance(m,n) { this.row(m).chance = Number(n)|0; this.changed(); }
         getSeedOffset(m) { return BigInt(this.row(m).offset); }
     }
     class JavaExportSettings {
@@ -2173,6 +2320,40 @@ globalThis.print = (...args) => __print(args.join(" "));
         NotPresent:"Not Present",GardenCategory:"Category"
     })) {
         types.set("org.pepsoft.worldpainter.layers."+name, {INSTANCE:wrapLayer(call("getLayer",null,label,null))});
+    }
+    const exporterPackage="org.pepsoft.worldpainter.layers.exporters.";
+    types.set(exporterPackage+"ExporterSettings",ExporterSettings);
+    types.set(exporterPackage+"CaveSettings",CaveSettings);
+    function nestedExporter(outer,inner,type) {
+        const key=exporterPackage+outer;
+        if (!types.has(key)) types.set(key,{});
+        types.get(key)[inner]=type;
+        types.set(key+"$"+inner,type);
+    }
+    nestedExporter("AbstractCavesExporter","CaveDecorationSettings",CaveDecorationSettings);
+    types.set(exporterPackage+"AbstractCavesExporter$CaveDecorationSettings$Decoration",Decoration);
+    function registerSettings(name,outer,inner,type) {
+        const layer=types.get("org.pepsoft.worldpainter.layers."+name).INSTANCE;
+        nestedExporter(outer,inner,type);
+        settingTypes.set(layer.getName(),{layer,type});
+        return layer;
+    }
+    registerSettings("Resources","ResourcesExporter","ResourcesExporterSettings",ResourceSettings);
+    registerSettings("Frost","FrostExporter","FrostSettings",FrostSettings);
+    registerSettings("River","RiverExporter","RiverSettings",RiverSettings);
+    registerSettings("Annotations","AnnotationsExporter","AnnotationsSettings",AnnotationsSettings);
+    for (const name of ["Caves","Caverns","Chasms"]) {
+        class Settings extends CaveSettings { constructor() { super(name); } }
+        fields(Settings,[name.toLowerCase()+"EverywhereLevel"]);
+        if (name!=="Caves") fields(Settings,["glassCeiling"]);
+        registerSettings(name,name+"Exporter",name+"Settings",Settings);
+    }
+    for (const name of ["PineForest","DeciduousForest","SwampLand","Jungle"]) {
+        const layer=registerSettings(name,"TreesExporter","TreeLayerSettings",TreeLayerSettings);
+        const defaults=call("treeDefaults",layer.getName());
+        treeDefaults.set(layer,defaults);
+        for (const key of Object.keys(defaults)) if (key!=="minimumLevel")
+            layer["getDefault"+key[0].toUpperCase()+key.slice(1)]=()=>defaults[key];
     }
     heightMaps.register(types);
     const arrayTypes = new Map(Object.entries({

@@ -654,6 +654,13 @@ impl Host {
                 };
                 Ok(json!(i))
             }
+            "resourceDefaults" => World2::resource_defaults(
+                &serde_json::from_value(a[1].clone())?,
+                serde_json::from_value(a[2].clone())?,
+                serde_json::from_value(a[3].clone())?,
+                serde_json::from_value(a[4].clone())?,
+            ),
+            "treeDefaults" => World2::tree_defaults(string(&a[1])?),
             "getLayer" => {
                 let world = if a[1].is_null() {
                     None
@@ -1079,6 +1086,14 @@ impl Host {
                 } else {
                     None
                 };
+                let river_bed = if method == "setLayerSettings"
+                    && a[4] == "River"
+                    && !a[5]["riverBedMaterial"].is_null()
+                {
+                    Some(self.material_bytes(&a[5]["riverBedMaterial"])?)
+                } else {
+                    None
+                };
                 let mut additional = vec![];
                 if method == "tileLayers" {
                     for item in a[6].as_array().into_iter().flatten() {
@@ -1140,15 +1155,26 @@ impl Host {
                         world.set_dimension_property(&anchor, string(&a[4])?, &a[5])?;
                         return Ok(Value::Null);
                     }
-                    "getLayerSettings" | "defaultSettings" => {
-                        return world.script_settings(
-                            &anchor,
-                            string(&a[4])?,
-                            a[3] == "defaultSettings",
-                        )
+                    "getLayerSettings" => {
+                        let mut settings = world.script_settings(&anchor, string(&a[4])?)?;
+                        if a[4] == "River" && !settings.is_null() {
+                            let m = world.river_bed(&anchor)?;
+                            if m != Handle::default() {
+                                let mut info = material_info(&world.stream, m);
+                                info["reference"] = json!(self.material_refs.len());
+                                self.material_refs.push((wi, m));
+                                settings["riverBedMaterial"] = info;
+                            }
+                        }
+                        return Ok(settings);
                     }
                     "setLayerSettings" => {
-                        world.set_script_settings(&anchor, string(&a[4])?, &a[5])?;
+                        world.set_script_settings(
+                            &anchor,
+                            string(&a[4])?,
+                            &a[5],
+                            river_bed.as_deref(),
+                        )?;
                         return Ok(Value::Null);
                     }
                     _ => {}

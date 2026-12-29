@@ -33,6 +33,31 @@ pub struct TreesExporter {
     incidence: i32,
     threshold: f32,
 }
+pub(crate) struct TreeDefaults {
+    pub chance: i32,
+    pub incidence: i32,
+    pub depth: i32,
+    pub cap: i32,
+    pub threshold: f32,
+}
+impl TreeDefaults {
+    pub fn new(layer: Layer) -> Self {
+        let swamp = layer == SWAMP;
+        Self {
+            chance: if swamp {
+                7680
+            } else if layer == JUNGLE {
+                640
+            } else {
+                1280
+            },
+            incidence: if swamp { 10 } else { 25 },
+            depth: i32::from(swamp),
+            cap: if layer == JUNGLE { 9 } else { i32::MAX },
+            threshold: level_for_promillage(if swamp { 200. } else { 10. }),
+        }
+    }
+}
 impl TreesExporter {
     pub fn load(
         s: &Stream,
@@ -85,19 +110,9 @@ impl TreesExporter {
         priority: i32,
         minimum: i32,
     ) -> Result<Self> {
-        let swamp = layer == SWAMP;
-        let chance = s.int(
-            setting,
-            "treeChance",
-            if swamp {
-                7680
-            } else if layer == JUNGLE {
-                640
-            } else {
-                1280
-            },
-        );
-        let incidence = s.int(setting, "mushroomIncidence", if swamp { 10 } else { 25 });
+        let defaults = TreeDefaults::new(layer);
+        let chance = s.int(setting, "treeChance", defaults.chance);
+        let incidence = s.int(setting, "mushroomIncidence", defaults.incidence);
         if chance <= 0 || incidence <= 0 || !(0..=15).contains(&minimum) {
             return Err(format!("invalid {id} settings").into());
         }
@@ -111,17 +126,9 @@ impl TreesExporter {
             minimum,
             chance,
             incidence,
-            depth: s.int(setting, "maxWaterDepth", i32::from(swamp)),
-            cap: s.int(
-                setting,
-                "layerStrengthCap",
-                if layer == JUNGLE { 9 } else { i32::MAX },
-            ),
-            threshold: s.real(
-                setting,
-                "mushroomChance",
-                level_for_promillage(if swamp { 200. } else { 10. }) as f64,
-            ) as f32,
+            depth: s.int(setting, "maxWaterDepth", defaults.depth),
+            cap: s.int(setting, "layerStrengthCap", defaults.cap),
+            threshold: s.real(setting, "mushroomChance", defaults.threshold as f64) as f32,
         })
     }
     pub(crate) fn incidental(

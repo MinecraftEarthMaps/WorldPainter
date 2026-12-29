@@ -33,6 +33,9 @@ class WorldSchemas {
                     + "layers.groundcover.GroundCoverLayer layers.groundcover.GroundCoverLayer$LayerAnchor "
                     + "layers.groundcover.GroundCoverLayer$EdgeShape layers.Bo2Layer layers.bo2.Bo2ObjectTube layers.bo2.Schematic "
                     + "layers.bo2.Bo2Object layers.bo2.Bo2BlockSpec layers.bo2.Bo3Object layers.bo2.Bo3BlockSpec "
+                    + "layers.exporters.RiverExporter$RiverSettings layers.exporters.FrostExporter$FrostSettings layers.exporters.AnnotationsExporter$AnnotationsSettings layers.exporters.TreesExporter$TreeLayerSettings "
+                    + "layers.exporters.CavesExporter$CavesSettings layers.exporters.CavernsExporter$CavernsSettings layers.exporters.ChasmsExporter$ChasmsSettings "
+                    + "layers.exporters.AbstractCavesExporter$CaveDecorationSettings "
                     + "layers.exporters.ResourcesExporter$ResourcesExporterSettings layers.exporters.ResourcesExporter$ResourceSettings "
                     + "objects.GenericObject platforms.JavaExportSettings platforms.JavaExportSettings$FloatMode").split(" ")) {
                 emit(WP + name, Class.forName(WP + name));
@@ -56,6 +59,8 @@ class WorldSchemas {
                 var c = Class.forName(WP+"layers."+name);
                 emit("layer."+name, c.getField("INSTANCE").get(null));
             }
+            for (var decoration : org.pepsoft.worldpainter.layers.exporters.AbstractCavesExporter.CaveDecorationSettings.Decoration.values())
+                emit("decoration." + decoration.name(), decoration);
             var frost = new org.pepsoft.worldpainter.layers.exporters.FrostExporter.FrostSettings();
             frost.setMode(org.pepsoft.worldpainter.layers.exporters.FrostExporter.FrostSettings.MODE_FLAT);
             emit("flatSnow",frost);

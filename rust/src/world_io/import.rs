@@ -278,8 +278,8 @@ impl World2 {
         if !settings.iter().any(|&(key, _)| {
             world.stream.class_name(key) == Some("org.pepsoft.worldpainter.layers.Resources")
         }) {
-            let values = world.script_settings(&anchor, "Resources", false)?;
-            world.set_script_settings(&anchor, "Resources", &values)?;
+            let values = world.script_settings(&anchor, "Resources")?;
+            world.set_script_settings(&anchor, "Resources", &values, None)?;
         }
         world.init_history(false)?;
         Ok(world)
