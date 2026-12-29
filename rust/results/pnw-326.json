@@ -1,0 +1,425 @@
+{
+  "project": "PNW 326",
+  "date_utc": "2026-12-29",
+  "rust_commit": "8f03776d07774e5eef718bcf6e2588f7a1b68d12",
+  "binary_sha256": "ab8a996889c5ac4a09d447dab9eb393f822dfb22bc12a4ed8438b873d5a85d6e",
+  "mc_earth_maps_checkout": "097fd98af3ad193b526ac81be701b212104c8799 with pre-existing local edits",
+  "source_manifest_sha256": "cabcbcdaf03fb76b749016dff86569be8c043f92f55ad93202a4328c7287254d",
+  "jar_sha256": {
+    "WPCore.jar": "bc8f0b4be81cd9a16ac98dad48b088d26835f70cb5e058a0f831f5ea43ad06ad",
+    "MCEMSupport.jar": "4be2193b9f16016793bbc5c7768d78015573f32449f6ab885a1c4febe092718e"
+  },
+  "combined_script_sha256": "459774896c8b829a3b6ca200461e1cad742067d04eb84949048e92f646d97bf6",
+  "comparison_script_sha256": "7f5c33f25522f919aac85201521ad8adabe044dfe9660eed5cc50da9ed397fe4",
+  "runtime": "OpenJDK 17.0.21.1 / WPCore 2.26.1-SNAPSHOT and native Rust release with QuickJS",
+  "cpu": "AMD Ryzen 9 9900X, 12 cores, 24 logical CPUs",
+  "generation_order": [
+    "java-A",
+    "rust-A",
+    "rust-B",
+    "java-B"
+  ],
+  "settings": {
+    "name": "PNW 326",
+    "bounds": {
+      "south": 46.643735604876724,
+      "west": -124.59301675142866,
+      "north": 49.12965620184727,
+      "east": -120.93292103809684
+    },
+    "world": {
+      "resolution_m": 326.0,
+      "projection": "web_mercator",
+      "coordinate_mode": "global",
+      "terrain_source": "terrarium",
+      "landcover_source": "auto",
+      "bathymetry": true,
+      "bathymetry_depth": 1.0,
+      "water_depth_blocks": 10,
+      "flat_water_bottom": false,
+      "city_details": false,
+      "buildings": false,
+      "waterways": false,
+      "include_seasonal_lakes": true,
+      "climate_snow": false,
+      "climate_month": "June",
+      "snow_mode": "fixed",
+      "snowline_m": 1500,
+      "biome_mode": "vanilla",
+      "vertical_exaggeration": 10.0,
+      "height_policy": "vanilla",
+      "terrain_fit": "balanced",
+      "reference_vertical_profile": false,
+      "auto_vertical_range": false,
+      "vertical_offset": 0,
+      "river_detail": "major",
+      "river_width_blocks": 1,
+      "major_river_width_blocks": 3,
+      "soften_river_banks": true,
+      "trees": true,
+      "avoid_steep_slope_trees": true,
+      "tree_pack": "global",
+      "tree_pack_path": "",
+      "tree_density": 2.0,
+      "surface_biome_profile": "expanded",
+      "forest_floor": "lush",
+      "forest_floor_density": 2.0,
+      "regional_vegetation": true,
+      "forest_glow_lichen": true,
+      "pale_garden_chernobyl": true,
+      "pale_garden_canada": true,
+      "boundaries": "none",
+      "rotation_degrees": 0.0,
+      "building_style": "detailed"
+    },
+    "minecraft": {
+      "version": "26.2",
+      "underground": "solid_stone",
+      "water_level": 62,
+      "remove_lava_lakes": false,
+      "pregenerate": true,
+      "save_worldpainter": false,
+      "export_qgis": false,
+      "compress_output": false,
+      "skip_world_export": false
+    },
+    "id": "pnw-326",
+    "status": "draft",
+    "created_at": "2026-12-29T19:49:18+00:00",
+    "updated_at": "2026-12-29T19:49:18+00:00"
+  },
+  "coordinate_frame": {
+    "mode": "global",
+    "crs": "EPSG:3857",
+    "resolution_m": 326.0,
+    "origin_x": -43008,
+    "origin_z": -19456,
+    "west_m": -14020771.0,
+    "north_m": 6342819.0,
+    "spawn_x": -41920,
+    "spawn_z": -18683
+  },
+  "pipeline_revision": "2026-10-region-batches-37-desert-water-566ad3bde0dd",
+  "tree_asset_recipe": "3986b15c0cae4f9afaa5c73397c92e033b26d0c333805b69f50a0ab9ecd84b68",
+  "terrain_profile": {
+    "height_policy": "vanilla",
+    "terrain_fit": "balanced",
+    "bathymetry_divisor": 1.0,
+    "overview_clipped_samples": 0,
+    "projection": "EPSG:3857",
+    "vertical_resolution_m": 65.2,
+    "vertical_exaggeration": 5.0,
+    "vertical_offset": 0,
+    "effective_water_level": 62,
+    "build_min_y": -64,
+    "build_max_y": 319,
+    "resampling": "cubic_spline",
+    "elevation_source": "terrarium",
+    "bulk_elevation_inputs": [],
+    "biome_classifier": "earthtomc-reference-vanilla",
+    "surface_biome_profile": "expanded",
+    "tree_pack": "global",
+    "tree_density": 2.0,
+    "forest_floor": "lush",
+    "landcover": "GLC FCS 2023 (automatic 10m/30m/100m)",
+    "climate": "WorldClim 2.1 BIO1/BIO5/BIO6/BIO12",
+    "climate_preparation": "native mosaic; Int8/Int16; GDAL fillnodata 100; cubic warp",
+    "seasonal_inputs": "reference seasonal SST, sea ice, zero-degree height and mapped coral reefs",
+    "aridity": "reference aridity_mask.tif",
+    "layers": "bundled WorldPainter 2.26.1 ordered reference pipeline",
+    "objects": "WorldPainter biome and mapped-tree object layers"
+  },
+  "width_blocks": 2048,
+  "height_blocks": 1536,
+  "input_manifest_sha256": "f8200b746fccf884a6e90b2a0bb248e594266727005fc1b4c0d9f53a1f9374d3",
+  "runs": {
+    "java-A": {
+      "generation_seconds": 50.10036,
+      "composition_export_seconds": 43.093,
+      "engine_user_cpu_seconds": 317.67,
+      "engine_system_cpu_seconds": 2.39,
+      "engine_cpu_percent": 742,
+      "engine_peak_rss_kib": 4745584,
+      "world_bytes": 58868818,
+      "region_bytes": 58859520,
+      "regions": 12,
+      "chunks": 12288,
+      "stages": {
+        "mask_inputs_seconds": 1.34,
+        "tree_inputs_seconds": 1.068,
+        "mask_and_tree_inputs_seconds": 2.408,
+        "mask_write_workers": 4,
+        "mask_files_written": 39,
+        "empty_masks_reused": 36,
+        "compatibility_validation_seconds": 2.177,
+        "compatibility_validation_workers": 3,
+        "worldpainter_composition_export_seconds": 43.093,
+        "worldpainter_seconds": 45.271,
+        "heap_mb": 10528,
+        "export_workers": 12
+      }
+    },
+    "rust-A": {
+      "generation_seconds": 37.6572,
+      "composition_export_seconds": 30.106,
+      "engine_user_cpu_seconds": 92.0,
+      "engine_system_cpu_seconds": 9.04,
+      "engine_cpu_percent": 335,
+      "engine_peak_rss_kib": 5446360,
+      "world_bytes": 60478548,
+      "region_bytes": 60469248,
+      "regions": 12,
+      "chunks": 12288,
+      "stages": {
+        "mask_inputs_seconds": 1.606,
+        "tree_inputs_seconds": 1.233,
+        "mask_and_tree_inputs_seconds": 2.839,
+        "mask_write_workers": 4,
+        "mask_files_written": 39,
+        "empty_masks_reused": 36,
+        "compatibility_validation_seconds": 1.988,
+        "compatibility_validation_workers": 3,
+        "worldpainter_composition_export_seconds": 30.106,
+        "worldpainter_seconds": 32.095,
+        "heap_mb": 10528,
+        "export_workers": 12
+      }
+    },
+    "rust-B": {
+      "generation_seconds": 34.86713,
+      "composition_export_seconds": 27.833,
+      "engine_user_cpu_seconds": 77.25,
+      "engine_system_cpu_seconds": 8.39,
+      "engine_cpu_percent": 307,
+      "engine_peak_rss_kib": 5653876,
+      "world_bytes": 60408918,
+      "region_bytes": 60399616,
+      "regions": 12,
+      "chunks": 12288,
+      "stages": {
+        "mask_inputs_seconds": 1.403,
+        "tree_inputs_seconds": 1.064,
+        "mask_and_tree_inputs_seconds": 2.468,
+        "mask_write_workers": 4,
+        "mask_files_written": 39,
+        "empty_masks_reused": 36,
+        "compatibility_validation_seconds": 2.16,
+        "compatibility_validation_workers": 3,
+        "worldpainter_composition_export_seconds": 27.833,
+        "worldpainter_seconds": 29.994,
+        "heap_mb": 10528,
+        "export_workers": 12
+      }
+    },
+    "java-B": {
+      "generation_seconds": 52.26099,
+      "composition_export_seconds": 45.056,
+      "engine_user_cpu_seconds": 344.98,
+      "engine_system_cpu_seconds": 2.46,
+      "engine_cpu_percent": 771,
+      "engine_peak_rss_kib": 5020632,
+      "world_bytes": 58905683,
+      "region_bytes": 58896384,
+      "regions": 12,
+      "chunks": 12288,
+      "stages": {
+        "mask_inputs_seconds": 1.466,
+        "tree_inputs_seconds": 1.046,
+        "mask_and_tree_inputs_seconds": 2.513,
+        "mask_write_workers": 4,
+        "mask_files_written": 39,
+        "empty_masks_reused": 36,
+        "compatibility_validation_seconds": 1.944,
+        "compatibility_validation_workers": 3,
+        "worldpainter_composition_export_seconds": 45.056,
+        "worldpainter_seconds": 47.0,
+        "heap_mb": 10528,
+        "export_workers": 12
+      }
+    }
+  },
+  "means": {
+    "java": {
+      "generation_seconds": 51.180675,
+      "composition_export_seconds": 44.0745,
+      "engine_user_cpu_seconds": 331.325,
+      "engine_system_cpu_seconds": 2.425,
+      "engine_cpu_percent": 756.5,
+      "engine_peak_rss_kib": 4883108,
+      "world_bytes": 58887250.5,
+      "region_bytes": 58877952
+    },
+    "rust": {
+      "generation_seconds": 36.262165,
+      "composition_export_seconds": 28.9695,
+      "engine_user_cpu_seconds": 84.625,
+      "engine_system_cpu_seconds": 8.715,
+      "engine_cpu_percent": 321,
+      "engine_peak_rss_kib": 5550118,
+      "world_bytes": 60443733,
+      "region_bytes": 60434432
+    }
+  },
+  "speedup": {
+    "generation_seconds": 1.41141,
+    "composition_export_seconds": 1.52141
+  },
+  "comparisons": {
+    "java-A vs rust-A": {
+      "leaf_litter_facing_changes": 29150,
+      "other_block_state_changes": 0,
+      "biome_changes": 0,
+      "counts_and_tick_delays": {
+        "chunk": 12288,
+        "fluid_ticks": 27775,
+        "chunks_with_tick_differences": 2233,
+        "tick_delays_changed": 26828,
+        "block_states": 291562,
+        "biomes": 291562,
+        "section": 291562,
+        "SkyLight": 31058,
+        "BlockLight": 4600
+      },
+      "block_states_compared": 1194237952,
+      "biome_cells_compared": 18659968,
+      "other_chunk_or_section_tag_differences": {},
+      "save_tag_differences": {
+        "level.dat": [
+          "LastPlayed"
+        ],
+        "data/minecraft/world_gen_settings.dat": []
+      },
+      "directions": {
+        "east to north": 2423,
+        "east to south": 2293,
+        "east to west": 2407,
+        "north to east": 2417,
+        "north to south": 2535,
+        "north to west": 2528,
+        "south to east": 2520,
+        "south to north": 2439,
+        "south to west": 2359,
+        "west to east": 2471,
+        "west to north": 2379,
+        "west to south": 2379
+      }
+    },
+    "java-B vs rust-B": {
+      "leaf_litter_facing_changes": 29294,
+      "other_block_state_changes": 0,
+      "biome_changes": 0,
+      "counts_and_tick_delays": {
+        "chunk": 12288,
+        "fluid_ticks": 27775,
+        "chunks_with_tick_differences": 2229,
+        "tick_delays_changed": 26829,
+        "block_states": 291562,
+        "biomes": 291562,
+        "section": 291562,
+        "SkyLight": 31058,
+        "BlockLight": 4600
+      },
+      "block_states_compared": 1194237952,
+      "biome_cells_compared": 18659968,
+      "other_chunk_or_section_tag_differences": {},
+      "save_tag_differences": {
+        "level.dat": [
+          "LastPlayed"
+        ],
+        "data/minecraft/world_gen_settings.dat": []
+      },
+      "directions": {
+        "east to north": 2453,
+        "east to south": 2431,
+        "east to west": 2459,
+        "north to east": 2438,
+        "north to south": 2341,
+        "north to west": 2509,
+        "south to east": 2460,
+        "south to north": 2508,
+        "south to west": 2447,
+        "west to east": 2447,
+        "west to north": 2378,
+        "west to south": 2423
+      }
+    },
+    "java-A vs java-B": {
+      "leaf_litter_facing_changes": 29250,
+      "other_block_state_changes": 0,
+      "biome_changes": 0,
+      "counts_and_tick_delays": {
+        "chunk": 12288,
+        "fluid_ticks": 27775,
+        "chunks_with_tick_differences": 2229,
+        "tick_delays_changed": 26845,
+        "block_states": 291562,
+        "biomes": 291562,
+        "section": 291562,
+        "SkyLight": 31058,
+        "BlockLight": 4600
+      },
+      "block_states_compared": 1194237952,
+      "biome_cells_compared": 18659968,
+      "other_chunk_or_section_tag_differences": {},
+      "save_tag_differences": {
+        "level.dat": [
+          "LastPlayed"
+        ],
+        "data/minecraft/world_gen_settings.dat": []
+      },
+      "directions": {
+        "east to north": 2431,
+        "east to south": 2342,
+        "east to west": 2413,
+        "north to east": 2447,
+        "north to south": 2602,
+        "north to west": 2475,
+        "south to east": 2487,
+        "south to north": 2444,
+        "south to west": 2392,
+        "west to east": 2340,
+        "west to north": 2390,
+        "west to south": 2487
+      }
+    },
+    "rust-A vs rust-B": {
+      "leaf_litter_facing_changes": 29262,
+      "other_block_state_changes": 0,
+      "biome_changes": 0,
+      "counts_and_tick_delays": {
+        "chunk": 12288,
+        "fluid_ticks": 27775,
+        "chunks_with_tick_differences": 2231,
+        "tick_delays_changed": 26868,
+        "block_states": 291562,
+        "biomes": 291562,
+        "section": 291562,
+        "SkyLight": 31058,
+        "BlockLight": 4600
+      },
+      "block_states_compared": 1194237952,
+      "biome_cells_compared": 18659968,
+      "other_chunk_or_section_tag_differences": {},
+      "save_tag_differences": {
+        "level.dat": [
+          "LastPlayed"
+        ],
+        "data/minecraft/world_gen_settings.dat": []
+      },
+      "directions": {
+        "east to north": 2530,
+        "east to south": 2465,
+        "east to west": 2432,
+        "north to east": 2390,
+        "north to south": 2378,
+        "north to west": 2515,
+        "south to east": 2366,
+        "south to north": 2376,
+        "south to west": 2514,
+        "west to east": 2476,
+        "west to north": 2408,
+        "west to south": 2412
+      }
+    }
+  }
+}

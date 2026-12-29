@@ -1,6 +1,12 @@
 # Rust headless WorldPainter
 
-## Native wpscript (in development)
+## Native wpscript
+
+The native executable runs MC Earth Maps' combined WorldPainter script with
+its original JavaScript and assets. The [PNW 1:326 comparison](results/pnw-326.md)
+covers a complete Minecraft 26.2 export, including global trees, regional
+vegetation and forest-floor objects. Script support is limited to registered
+classes and methods. Arbitrary Java plugins require a different runtime.
 
 Build the scripting executable from this directory.
 
@@ -417,8 +423,8 @@ Compatibility is incomplete. Only registered `Java.type` classes are available.
 The reader migrates original pre-0.2 `World` projects into an editable
 MCRegion `World2` with one Surface dimension. Subsequent saves use World2.
 Legacy migration and Java reopening still need runtime verification.
-Some custom layers lack exporters. Script behaviour, saved projects, exported
-blocks and performance still need comparison with Java.
+Some custom layers lack exporters. The PNW run uses direct export from
+memory. It does not exercise reopening editable projects or other presets.
 
 ## Standalone heightmap exporter
 
