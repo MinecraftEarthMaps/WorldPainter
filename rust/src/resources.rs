@@ -141,9 +141,6 @@ fn saved(s: &Stream, h: Handle) -> Result<Vec<Settings>> {
     } else {
         for (key, value) in s.entries(s.reference(h, "settings"))? {
             let chance = s.int(value, "chance", 0);
-            if chance <= 0 {
-                continue;
-            }
             let mut state = s.material_state(key)?;
             if s.int(h, "version", 0) < 3 {
                 match state
@@ -164,6 +161,22 @@ fn saved(s: &Stream, h: Handle) -> Result<Vec<Settings>> {
                 chance,
                 offset: s.number(value, "seedOffset").unwrap_or(0),
             });
+        }
+    }
+    if s.int(h, "version", 0) < 3 {
+        // ResourcesExporterSettings.readObject replaces WATER then LAVA
+        // with stationary entries in a LinkedHashMap. Re-insertion changes
+        // which deposit wins where the noise fields overlap.
+        for name in ["water", "lava"] {
+            let state = format!("{name}[level=0]");
+            if let Some(index) = rows.iter().position(|r| r.state == state) {
+                let fluid = rows.remove(index);
+                if let Some(old) = rows.iter_mut().find(|r| r.state == fluid.state) {
+                    *old = fluid;
+                } else {
+                    rows.push(fluid);
+                }
+            }
         }
     }
     Ok(rows)
