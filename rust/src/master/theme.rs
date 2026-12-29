@@ -73,24 +73,10 @@ impl Theme {
                 .layers
                 .get(s.layer_id(key)?)
                 .ok_or("unregistered master theme layer")?;
-            let mut table = None;
-            for (names, values) in [
-                ("layerCache", "layerLevelCache"),
-                ("bitLayerCache", "bitLayerLevelCache"),
-            ] {
-                if let Some(i) = s.elements(s.reference(h, names)).position(|v| v == key) {
-                    if let Some(Node::PrimitiveArray(b'I', bytes)) =
-                        s.elements(s.reference(h, values)).nth(i).map(|v| s.node(v))
-                    {
-                        if bytes.len() == n * 4 {
-                            table = Some(bytes.chunks_exact(4).map(|b| b[3]).collect::<Vec<_>>());
-                        }
-                    }
-                }
-            }
-            let values = if let Some(values) = table {
-                values
-            } else if s
+            // SimpleTheme.readObject rebuilds these levels per filter. Multiple
+            // height bands can target the same layer, so a lookup by layer
+            // alone can silently reuse the wrong band's values.
+            let values = if s
                 .class_name(filter)
                 .is_some_and(|c| c.ends_with(".HeightFilter"))
             {
@@ -100,7 +86,7 @@ impl Theme {
                 let full_end = s.int(filter, "fullEnd", end);
                 let discrete = discrete
                     .iter()
-                    .find(|&&(k, _)| k == key)
+                    .find(|&&(k, _)| k == key || s.layer_id(k).ok() == s.layer_id(key).ok())
                     .map(|&(_, v)| s.int(v, "value", 0) as u8);
                 (min..max)
                     .map(|z| {
@@ -123,6 +109,26 @@ impl Theme {
                     })
                     .collect()
             } else {
+                let mut table = None;
+                for (names, values) in [
+                    ("layerCache", "layerLevelCache"),
+                    ("bitLayerCache", "bitLayerLevelCache"),
+                ] {
+                    if let Some(i) = s.elements(s.reference(h, names)).position(|v| v == key) {
+                        if let Some(Node::PrimitiveArray(b'I', bytes)) =
+                            s.elements(s.reference(h, values)).nth(i).map(|v| s.node(v))
+                        {
+                            if bytes.len() == n * 4 {
+                                table =
+                                    Some(bytes.chunks_exact(4).map(|b| b[3]).collect::<Vec<_>>());
+                            }
+                        }
+                    }
+                }
+                if let Some(values) = table {
+                    levels.push((layer, values));
+                    continue;
+                }
                 pending.insert(format!(
                     "uncached master theme filter {:?}",
                     s.class_name(filter)
