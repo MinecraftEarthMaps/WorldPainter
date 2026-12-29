@@ -70,5 +70,6 @@ mod surface_layers;
 pub mod terrain;
 pub mod tile;
 pub mod trees;
+mod tunnel;
 pub mod world_export;
 pub mod world_io;

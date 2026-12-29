@@ -108,6 +108,16 @@ pub trait FirstPassLayerExporter {
         None
     }
     fn apply_everywhere(&self) -> bool;
+    fn render_above(
+        &mut self,
+        d: &Dimension,
+        t: &Tile,
+        c: &mut Chunk,
+        p: &mut dyn TerrainPalette,
+        _bottoms: &[i32; 256],
+    ) -> Result<()> {
+        self.render(d, t, c, p)
+    }
     fn render(
         &mut self,
         d: &Dimension,

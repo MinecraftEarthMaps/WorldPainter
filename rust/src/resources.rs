@@ -228,9 +228,19 @@ impl FirstPassLayerExporter for ResourcesExporter {
         d: &Dimension,
         tile: &Tile,
         chunk: &mut Chunk,
-        _: &mut dyn crate::chunk_factory::TerrainPalette,
+        p: &mut dyn crate::chunk_factory::TerrainPalette,
     ) -> Result<()> {
         let min = chunk.min + i32::from(!d.bottomless);
+        self.render_above(d, tile, chunk, p, &[min; 256])
+    }
+    fn render_above(
+        &mut self,
+        d: &Dimension,
+        tile: &Tile,
+        chunk: &mut Chunk,
+        _: &mut dyn crate::chunk_factory::TerrainPalette,
+        bottoms: &[i32; 256],
+    ) -> Result<()> {
         if self.deposits.is_empty() {
             return Ok(());
         }
@@ -250,6 +260,7 @@ impl FirstPassLayerExporter for ResourcesExporter {
                     .subsurface(wx, wy, tile.int_height(u, v), |a, b| d.int_height_at(a, b))
                     .min(chunk.max - 1);
                 let column = &mut chunk.columns[(x + 16 * z) as usize];
+                let min = bottoms[(x + 16 * z) as usize].max(chunk.min);
                 for y in (min..=top).rev() {
                     for deposit in &self.deposits {
                         if y < deposit.min || y > deposit.max {

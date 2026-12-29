@@ -221,6 +221,9 @@ impl World2 {
     fn passes<'a>(
         &self,
         project: &ProjectDimension,
+        anchor: &crate::world_io::Anchor,
+        pending: &mut BTreeSet<String>,
+        used: &mut BTreeSet<crate::world_io::Anchor>,
         d: &'a crate::dimension::Dimension,
     ) -> Result<(
         WorldPainterChunkFactory<'a>,
@@ -243,7 +246,12 @@ impl World2 {
             Some("BARIER") => Some(palette.intern("barrier")?),
             _ => None,
         };
-        let second_pass = self.feature_layers(d, h, &mut palette)?;
+        let mut second_pass = self.feature_layers(d, h, &mut palette)?;
+        let (first, tunnels) = crate::tunnel::load(self, anchor, d, &mut palette, pending, used)?;
+        for layer in first {
+            factory.add_exporter(layer);
+        }
+        second_pass.extend(tunnels);
         Ok((factory, palette, second_pass))
     }
     /// Export into a new directory so a failed export cannot overwrite an existing world.
@@ -254,7 +262,11 @@ impl World2 {
         let level = self.level_tag(time.as_millis().try_into()?, &mut pending)?;
         let s = &self.stream;
         fs::create_dir(path)?;
+        let mut used = BTreeSet::new();
         for (a, project) in &self.dimensions {
+            if matches!(a.role.as_str(), "CAVE_FLOOR" | "FLOATING_FLOOR") {
+                continue;
+            }
             if ((a.invert && a.role == "DETAIL") || (!a.invert && a.role == "MASTER"))
                 && a.id == 0
                 && self.detail(a.dim).is_some()
@@ -276,7 +288,8 @@ impl World2 {
             if let Some(master) = self.master(a.dim) {
                 self.attach_master(surface.to_mut(), master, &mut pending)?;
             }
-            let (mut factory, mut palette, mut second_pass) = self.passes(project, &surface)?;
+            let (mut factory, mut palette, mut second_pass) =
+                self.passes(project, a, &mut pending, &mut used, &surface)?;
             let ceiling_project = self.dimensions.get(&crate::world_io::Anchor {
                 invert: true,
                 ..a.clone()
@@ -286,7 +299,16 @@ impl World2 {
                 .transpose()?;
             let mut ceiling =
                 if let (Some(upper), Some(dim)) = (ceiling_project, upper_dimension.as_deref()) {
-                    let (factory, palette, layers) = self.passes(upper, dim)?;
+                    let (factory, palette, layers) = self.passes(
+                        upper,
+                        &crate::world_io::Anchor {
+                            invert: true,
+                            ..a.clone()
+                        },
+                        &mut pending,
+                        &mut used,
+                        dim,
+                    )?;
                     Some(crate::ceiling::Ceiling {
                         factory,
                         palette,
@@ -314,6 +336,7 @@ impl World2 {
                             | "CombinedLayer"
                             | "GroundCoverLayer"
                             | "PlantLayer"
+                            | "TunnelLayer"
                             | "PineForest"
                             | "DeciduousForest"
                             | "SwampLand"
@@ -347,6 +370,11 @@ impl World2 {
                 },
             )?;
             dimensions.insert(a.dim, stats);
+        }
+        for a in self.dimensions.keys().filter(|a| {
+            matches!(a.role.as_str(), "CAVE_FLOOR" | "FLOATING_FLOOR") && !used.contains(a)
+        }) {
+            pending.insert(format!("unused floor dimension {a:?}"));
         }
         let mut gz = GzEncoder::new(
             File::create(path.join("level.dat"))?,
