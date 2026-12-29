@@ -78,6 +78,8 @@ pub enum LayerEdit {
     Cover(CoverChanges),
     Settings(Settings),
     PocketMaterial(Option<Vec<u8>>),
+    Pattern(Option<Vec<u8>>),
+    Icon(Option<Vec<u8>>),
 }
 
 impl World2 {
@@ -96,6 +98,20 @@ impl World2 {
         let h = self.script_layer_handle(key);
         let s = &mut self.stream;
         match edit {
+            LayerEdit::Pattern(bytes) | LayerEdit::Icon(bytes) => {
+                let img = bytes
+                    .as_ref()
+                    .map(|b| {
+                        s.append_node(Node::PrimitiveArray(b'B', b.clone(), Handle::default()))
+                    })
+                    .unwrap_or_default();
+                if matches!(edit, LayerEdit::Pattern(_)) {
+                    s.set_field(h, "storedPattern", Ref(img))?;
+                    s.set_field(h, "storedIcon", Ref(Handle::default()))?;
+                } else {
+                    s.set_field(h, "storedIcon", Ref(img))?;
+                }
+            }
             LayerEdit::Cover(c) => return self.update_cover(key, c),
             LayerEdit::Settings(settings) => {
                 if s.class_name(h) != Some(settings.kind.class()) {

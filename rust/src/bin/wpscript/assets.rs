@@ -46,6 +46,19 @@ impl LayerAsset {
             tube: Some(tube),
         }
     }
+    pub fn stored_image(&self, worlds: &[World2], field: &str) -> Result<Option<image::RgbaImage>> {
+        match self.source {
+            Source::File(_) => {
+                let s = self.file_stream()?;
+                super::preview::stored_image(&s, *s.roots.first().ok_or("empty layer")?, field)
+            }
+            Source::Project(id, key) => {
+                let w = &worlds[id];
+                super::preview::stored_image(&w.stream, w.script_layer_handle(key), field)
+            }
+            _ => Ok(None),
+        }
+    }
     pub fn provider(&mut self, worlds: &[World2]) -> Result<&Tube> {
         if self.tube.is_none() {
             let tube = match &self.source {

@@ -37,7 +37,10 @@ fn light(rgb: u32, [west, east, north, south]: [i32; 4], origin: &str) -> u32 {
     channels(|s| ((rgb >> s & 255) * amount >> 8).min(255))
 }
 pub(super) fn pattern(s: &Stream, h: Handle) -> Result<Option<image::RgbaImage>> {
-    if let Node::PrimitiveArray(b'B', bytes, _) = s.node(s.reference(h, "storedPattern")) {
+    stored_image(s, h, "storedPattern")
+}
+pub(super) fn stored_image(s: &Stream, h: Handle, key: &str) -> Result<Option<image::RgbaImage>> {
+    if let Node::PrimitiveArray(b'B', bytes, _) = s.node(s.reference(h, key)) {
         return Ok(Some(
             image::load_from_memory_with_format(bytes, image::ImageFormat::Png)?.into_rgba8(),
         ));
@@ -67,10 +70,12 @@ impl Paint {
                 == Some("org.pepsoft.worldpainter.layers.groundcover.GroundCoverLayer")
             {
                 s.script_colour(h)
+            } else if s.class_name(h) == Some(wp_slope::world_io::script_objects::CLASS) {
+                i64::from(s.object_settings(h).custom.colour)
             } else {
                 s.number(h, "colour").unwrap_or(-1)
             } as u32,
-            opacity: s.real(h, "opacity", 1.) as f32,
+            opacity: s.custom_settings(h).opacity,
             pattern: pattern(s, h)?,
             order: (
                 s.number(s.reference(h, "index"), "value")
@@ -111,6 +116,7 @@ pub struct Options {
 }
 pub struct Renderer {
     pub world: usize,
+    pub layer_count: usize,
     anchor: Anchor,
     palette: NamedPalette,
     materials: HashMap<&'static str, u32>,
@@ -137,6 +143,7 @@ impl Renderer {
             annotations: [0; 16],
             trees: Vec::new(),
             paints: BTreeMap::new(),
+            layer_count: 0,
             absent: None,
         };
         let hex = |v: &str| u32::from_str_radix(v, 16);
@@ -162,17 +169,24 @@ impl Renderer {
                 }
             }
         }
+        r.refresh_layers(w)?;
+        Ok(r)
+    }
+    pub fn refresh_layers(&mut self, w: &World2) -> Result<()> {
+        self.paints.clear();
+        self.absent = None;
         let s = &w.stream;
         for &(layer, h) in w.layers.values() {
             if s.class_name(h)
                 .is_some_and(|n| n.ends_with(".NotPresentBlock"))
             {
-                r.absent = Some(layer);
+                self.absent = Some(layer);
             } else if matches!(layer.id, LayerId::Project(_)) {
-                r.paints.insert(layer, Paint::load(s, h)?);
+                self.paints.insert(layer, Paint::load(s, h)?);
             }
         }
-        Ok(r)
+        self.layer_count = w.layers.len();
+        Ok(())
     }
     pub fn update_biomes(
         &mut self,

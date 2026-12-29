@@ -526,10 +526,21 @@ globalThis.print = (...args) => __print(args.join(" "));
             return [file.getPath(), !projectFiles.has(file)];
         });
     }
+    function syncIcons() {
+        for (const [layer,state] of layerIcons) {
+            const revision=state.image.revision ?? 0;
+            if (revision!==state.revision) {
+                call("storedIcon",layer.index,state.image.handle());
+                state.revision=revision;
+            }
+        }
+    }
     function syncWorld(world) {
         worldBiomeSync.get(world)?.();
         worldGeneratorSync.get(world)?.();
         syncCombined(worlds.get(world));
+        flushPaints();
+        syncIcons();
         const packs = packState.get(world);
         if (packs) {
             const entries = packEntries(packs.files);
@@ -799,15 +810,133 @@ globalThis.print = (...args) => __print(args.join(" "));
     }
     const EdgeShape = enumType(["SHEER","LINEAR","SMOOTH","ROUNDED"]);
     const LayerAnchor = enumType(["BEDROCK","TERRAIN","TOP_OF_LAYER"]);
+    // Java keeps a shared BufferedImage, but clones it when cloning the layer.
+    // Send PNG bytes to WorldIO only when an image changes.
+    const patternedLayers=new Map(), layerIcons=new Map();
+    let paintRevision=0;
+    function solidColour(paint) {
+        if (paint instanceof BufferedImage || paint==null) return -1;
+        if (!(paint instanceof Color)) throw new TypeError("Expected Color or BufferedImage");
+        return paint.getRGB();
+    }
+    function withPattern(layer,paint) {
+        if (paint instanceof BufferedImage) layer.setPaint(paint);
+        return layer;
+    }
+    function clonePaint(layer) {
+        const paint=layer.getPaint();
+        return paint instanceof BufferedImage ? BufferedImage.fromCanvas(paint.width,paint.height,call("cloneImage",paint.handle())) : paint;
+    }
+    function flushPaints() {
+        for (const [layer,state] of patternedLayers) {
+            const revision=state.image.revision ?? 0;
+            if (revision!==state.revision) {
+                call("setLayerPattern",layer.index,state.image.handle());
+                state.revision=revision;
+                paintRevision++;
+            }
+        }
+    }
+    class PaintRenderer {
+        constructor(paint,opacity) {
+            this.opacity=Math.fround(opacity);
+            if (this.opacity<0 || this.opacity>1) throw new RangeError("opacity "+this.opacity);
+            if (paint==null) throw new TypeError("paint");
+            this.colour=solidColour(paint);
+            this.w=this.h=-1;
+            this.red=this.green=this.blue=this.alpha=null;
+            if (!(paint instanceof BufferedImage)) return;
+            const w=this.w=paint.getWidth(), h=this.h=paint.getHeight();
+            const size=w*h;
+            this.red=new Int32Array(size);
+            this.green=new Int32Array(size);
+            this.blue=new Int32Array(size);
+            this.alpha=new Float32Array(size);
+            // PaintRenderer exposes these arrays and uses the width as
+            // the stride for its X-major index, including non-square paints.
+            for (let x=0;x<w;x++) for (let y=0;y<h;y++) {
+                const i=x*w+y;
+                if (i>=size) throw new RangeError("PaintRenderer index "+i);
+                const argb=paint.getRGB(x,y);
+                this.red[i]=argb>>>16&255;
+                this.green[i]=argb>>>8&255;
+                this.blue[i]=argb&255;
+                this.alpha[i]=(argb>>>24)/255;
+            }
+        }
+        getPixelColour(x,y,base,value) {
+            const v=typeof value==="boolean" ? (value?15:0) : value|0;
+            if (v<=0) return base;
+            const f=Math.fround;
+            if (this.red) {
+                const mod=(n,d)=>((n%d)+d)%d;
+                const i=mod(x,this.w)*this.w+mod(y,this.h);
+                const a=f(f(f(this.alpha[i]*this.opacity)*v)/15);
+                const blend=(channel,shift)=>Math.round(f(f(a*channel[i])+f(f(1-a)*(base>>>shift&255))));
+                return blend(this.red,16)<<16 | blend(this.green,8)<<8 | blend(this.blue,0);
+            }
+            const weight=this.opacity<1 ? Math.round(f(f(v*this.opacity)*256/15)) : Math.trunc(v*256/15);
+            const mix=shift=>(((this.colour>>>shift&255)*weight+(base>>>shift&255)*(256-weight))>>8);
+            return mix(16)<<16 | mix(8)<<8 | mix(0);
+        }
+    }
+    for (const key of ["w","h","colour","red","green","blue","alpha","opacity"])
+        PaintRenderer.prototype["get"+key[0].toUpperCase()+key.slice(1)]=function(){ return this[key]; };
     class CustomLayer {
+        getActions() { return null; }
+        setMinMaxHeight() {}
+        getRenderer() { return this.renderer ??= new PaintRenderer(this.getPaint(),this.getOpacity()); }
+        getIcon() {
+            if (layerIcons.has(this)) return layerIcons.get(this).image;
+            const stored=this.hasIcon && call("layerIcon",this.index);
+            let image;
+            if (stored) image=BufferedImage.fromCanvas(...stored);
+            else {
+                const paint=this.getPaint();
+                if (paint instanceof BufferedImage) image=paint;
+                else {
+                    image=new BufferedImage(16,16,BufferedImage.TYPE_INT_ARGB);
+                    const g=image.createGraphics();
+                    g.setColor(Color.BLACK);
+                    g.fillRect(1,1,14,14);
+                    g.setColor(paint);
+                    g.fillRect(2,2,12,12);
+                    g.dispose();
+                }
+            }
+            layerIcons.set(this,{image,revision:stored ? 0 : -1});
+            return image;
+        }
         get settings() { return this.cover ?? this.combined ?? this.config; }
-        getPaint() { return new Color(this.settings.colour); }
-        setPaint(paint) { this.update("colour",paint == null ? -1 : paint.getRGB()); }
+        getPaint() {
+            if (this.hasPattern && !patternedLayers.has(this)) {
+                const data=call("layerPattern",this.index);
+                if (data) patternedLayers.set(this,{image:BufferedImage.fromCanvas(...data),revision:0});
+            }
+            return patternedLayers.get(this)?.image ?? new Color(this.settings.colour);
+        }
+        setPaint(paint) {
+            if (paint instanceof BufferedImage) {
+                call("setLayerPattern",this.index,paint.handle());
+                patternedLayers.set(this,{image:paint,revision:paint.revision ?? 0});
+            } else {
+                this.update("colour",solidColour(paint));
+                if (this.hasPattern || patternedLayers.has(this)) call("setLayerPattern",this.index,null);
+                patternedLayers.delete(this);
+            }
+            if (layerIcons.delete(this) || this.hasIcon) call("storedIcon",this.index,null);
+            this.hasIcon=false;
+            this.renderer=null;
+            this.hasPattern=false;
+            paintRevision++;
+        }
         getOpacity() { return this.settings.opacity; }
         setOpacity(n) {
             n = Math.fround(n);
             if (!(n >= 0 && n <= 1)) throw new RangeError("Invalid opacity");
             this.update("opacity",n);
+            this.renderer=null;
+            paintRevision++;
         }
         getBiome() { return this.settings.biome; }
         setBiome(i) { this.update("biome",Number(i)|0); }
@@ -822,6 +951,7 @@ globalThis.print = (...args) => __print(args.join(" "));
         getExportIndex() { return this.settings.exportIndex ?? null; }
         setExportIndex(i) { this.update("exportIndex",i == null ? null : Number(i)|0); }
     }
+    CustomLayer.KEY_DIMENSION="org.pepsoft.worldpainter.dimension";
     // Keep the material separate from the scalar fields. Renaming a pocket
     // must not replace its mixed material or change its noise seed.
     function createCustom(config,material=null) {
@@ -836,9 +966,9 @@ globalThis.print = (...args) => __print(args.join(" "));
     class ScalarLayer extends CustomLayer {
         constructor(name,description,paint,pockets=null,material=null) {
             const kind=new.target.name;
-            return createCustom({kind,name:String(name),description:description ?? null,pockets,
-                colour:paint?.getRGB() ?? -1,biome:-1,opacity:1,hide:false,export:kind!=="CustomAnnotationLayer",
-                palette:"Custom Layers",paletteIndex:null,exportIndex:null},material);
+            return withPattern(createCustom({kind,name:String(name),description:description ?? null,pockets,
+                colour:solidColour(paint),biome:-1,opacity:1,hide:false,export:kind!=="CustomAnnotationLayer",
+                palette:"Custom Layers",paletteIndex:null,exportIndex:null},material),paint);
         }
         getType() { return this.config.kind; }
         update(key,value) {
@@ -852,7 +982,7 @@ globalThis.print = (...args) => __print(args.join(" "));
         setName(name) { this.update("name",String(name)); }
         clone() {
             const pockets=this.config.pockets;
-            return createCustom({...this.config,hide:false,pockets:pockets && {...pockets}},this.material?.clone() ?? null);
+            return withPattern(createCustom({...this.config,hide:false,pockets:pockets && {...pockets}},this.material?.clone() ?? null),clonePaint(this));
         }
     }
     class CliffCarver extends ScalarLayer {}
@@ -908,14 +1038,24 @@ globalThis.print = (...args) => __print(args.join(" "));
         constructor(name,description,paint) {
             name = String(name);
             const {id,index} = call("newCombined",name);
-            const combined = {name,description:description ?? null,colour:paint == null ? -1 : paint.getRGB(),
+            const combined = {name,description:description ?? null,colour:solidColour(paint),
                 biome:-1,opacity:1,hide:false,export:true,exportIndex:null,palette:"Custom Layers",
                 paletteIndex:null,terrain:null,paint:true};
             const layer = wrapLayer({index,id,name,description,combined,priority:55,size:"NIBBLE"});
             layer.members = {layers:readOnlyList([]),factors:fixedMap(),present:false,material:null};
-            return layer;
+            return withPattern(layer,paint);
         }
         getType() { return "Combined Layer"; }
+        getActions() {
+            const layer=this, values=new HashMap([["Name","Apply"]]);
+            return new ArrayList([{
+                getValue:key=>values.get(key),putValue:(key,value)=>values.put(key,value),
+                actionPerformed() {
+                    const dimension=values.get(CustomLayer.KEY_DIMENSION);
+                    if (dimension?.getAllLayers(false).contains(layer)) layer.apply(dimension);
+                }
+            }]);
+        }
         readMembers() {
             if (!this.members) {
                 const data = call("combinedMembers",this.index);
@@ -962,7 +1102,7 @@ globalThis.print = (...args) => __print(args.join(" "));
             return false;
         }
         clone() {
-            const copy = new CombinedLayer(this.name,this.description,this.getPaint());
+            const copy = new CombinedLayer(this.name,this.description,clonePaint(this));
             Object.assign(copy.combined,this.combined,{hide:false});
             const members = this.readMembers();
             copy.members = {...members,layers:new ArrayList(members.layers),factors:new HashMap(members.factors)};
@@ -979,16 +1119,16 @@ globalThis.print = (...args) => __print(args.join(" "));
     class GroundCoverLayer extends CustomLayer {
         constructor(name,material,paint) {
             if (!(material instanceof MixedMaterial)) throw new TypeError("Expected MixedMaterial");
-            const colour = paint == null ? -1 : paint.getRGB();
+            const colour = solidColour(paint);
             const {id,index} = call("newCover",String(name),material,colour);
-            return wrapLayer({name:String(name),id,index,size:"BIT",priority:30,
+            return withPattern(wrapLayer({name:String(name),id,index,size:"BIT",priority:30,
                 description:"a layer of "+material.getName()+" on top of the terrain",
                 cover:{material,colour,biome:-1,opacity:1,hide:false,export:true,palette:"Custom Layers",paletteIndex:null,
-                    anchor:"TERRAIN",shape:"SHEER",smooth:false,noise:null,width:1,thickness:1}});
+                    anchor:"TERRAIN",shape:"SHEER",smooth:false,noise:null,width:1,thickness:1}}),paint);
         }
         getType() { return "Ground Cover"; }
         clone() {
-            const copy = new GroundCoverLayer(this.name,this.getMaterial().clone(),this.getPaint());
+            const copy = new GroundCoverLayer(this.name,this.getMaterial().clone(),clonePaint(this));
             copy.setThickness(this.getThickness());
             copy.setEdgeWidth(this.getEdgeWidth());
             copy.setLayerAnchor(this.getLayerAnchor());
@@ -1632,11 +1772,11 @@ globalThis.print = (...args) => __print(args.join(" "));
             super();
             name = String(name);
             const id = call("newLayerId",name);
-            const plants = {id,name,description:description ?? null,colour:paint?.getRGB() ?? -1,
+            const plants = {id,name,description:description ?? null,colour:solidColour(paint),
                 biome:-1,opacity:1,hide:false,export:true,exportIndex:null,palette:"Custom Layers",paletteIndex:null,
                 onlyOnValidBlocks:true,generateFarmland:true,settings:Array(Plants.ALL_PLANTS.length).fill(null)};
             const index = call("plantLayer",null,plants);
-            return wrapLayer({index,id,name,description,plants,priority:35,size:"BIT"});
+            return withPattern(wrapLayer({index,id,name,description,plants,priority:35,size:"BIT"}),paint);
         }
         sync() { call("plantLayer",this.index,this.config); }
         update(key,value) { this.config[key] = value; this.sync(); }
@@ -1680,7 +1820,7 @@ globalThis.print = (...args) => __print(args.join(" "));
             const id = call("newLayerId",this.name);
             const plants = {...this.config,id,hide:false};
             const index = call("plantLayer",null,plants);
-            return wrapLayer({index,id,name:this.name,description:this.description,plants,priority:35,size:"BIT"});
+            return withPattern(wrapLayer({index,id,name:this.name,description:this.description,plants,priority:35,size:"BIT"}),clonePaint(this));
         }
     }
     PlantLayer.PlantSettings = PlantSettings;
@@ -2174,10 +2314,10 @@ globalThis.print = (...args) => __print(args.join(" "));
         constructor(provider,description,paint) {
             super();
             const name = provider.getName(), id = call("newLayerId",name);
-            const objectLayer = {id,name,description:description ?? null,colour:paint?.getRGB() ?? -1,
+            const objectLayer = {id,name,description:description ?? null,colour:solidColour(paint),
                 biome:-1,opacity:1,hide:false,export:true,exportIndex:null,palette:"Custom Layers",paletteIndex:null,
                 density:20,gridX:1,gridY:1,randomDisplacement:0};
-            return Bo2Layer.create(objectLayer,provider);
+            return withPattern(Bo2Layer.create(objectLayer,provider),paint);
         }
         static create(objectLayer,provider) {
             const {name,id,description} = objectLayer;
@@ -2209,7 +2349,7 @@ globalThis.print = (...args) => __print(args.join(" "));
         setName(name) { this.update("name",this.name = String(name)); }
         setDescription(text) { this.update("description",this.description = text); }
         clone() {
-            return Bo2Layer.create({...this.config,id:call("newLayerId",this.name),hide:false},this.getObjectProvider().clone());
+            return withPattern(Bo2Layer.create({...this.config,id:call("newLayerId",this.name),hide:false},this.getObjectProvider().clone()),clonePaint(this));
         }
     }
     for (const name of ["Density","GridX","GridY","RandomDisplacement"]) {
@@ -2227,6 +2367,9 @@ globalThis.print = (...args) => __print(args.join(" "));
             this.width = Number(width);
             this.height = Number(height);
             this.canvas = __lease(call("newImage",this.width,this.height),1);
+        }
+        static fromCanvas(width,height,index) {
+            return Object.assign(Object.create(BufferedImage.prototype),{width,height,canvas:__lease(index,1)});
         }
         static fromBitmap(bitmap) {
             return Object.assign(Object.create(BufferedImage.prototype),{width:bitmap.width,height:bitmap.height,bitmap});
@@ -2385,7 +2528,7 @@ globalThis.print = (...args) => __print(args.join(" "));
             const biome=Object.assign(Object.create(CustomBiome.prototype),{name,id,colour,pattern:null});
             if (pattern) {
                 const [width,height,index]=pattern;
-                biome.pattern=Object.assign(Object.create(BufferedImage.prototype),{width,height,canvas:__lease(index,1)});
+                biome.pattern=BufferedImage.fromCanvas(width,height,index);
             }
             return biome;
         }
@@ -2512,6 +2655,8 @@ globalThis.print = (...args) => __print(args.join(" "));
             this.manager=manager;
             const state=manager?.renderState();
             this.biomeKey=state?.key;
+            flushPaints();
+            this.paintRevision=paintRevision;
             this.handle=__lease(call("newRenderer",dimensionIds.get(d),state?.rows ?? [],customMaterials),2);
         }
         getPlatform() { return this.dimension.getWorld().getPlatform(); }
@@ -2527,7 +2672,9 @@ globalThis.print = (...args) => __print(args.join(" "));
         renderTile(tile,image,x,y) {
             const state=this.manager?.renderState();
             const changes=state?.key===this.biomeKey ? null : state.rows;
-            call("renderTile",this.handle(),image.handle(),[tile.getX(),tile.getY(),x,y],this.options,changes);
+            flushPaints();
+            call("renderTile",this.handle(),image.handle(),[tile.getX(),tile.getY(),x,y],this.options,changes,this.paintRevision!==paintRevision);
+            this.paintRevision=paintRevision;
             this.biomeKey=state?.key;
             image.changed();
         }
@@ -2576,6 +2723,7 @@ globalThis.print = (...args) => __print(args.join(" "));
         ["java.lang.Integer", Integer],
         ["java.lang.Float",JavaFloat],
         ["org.pepsoft.worldpainter.layers.CustomLayer",CustomLayer],
+        ["org.pepsoft.worldpainter.layers.renderers.PaintRenderer",PaintRenderer],
         ["org.pepsoft.worldpainter.layers.CliffCarver",CliffCarver],
         ["org.pepsoft.worldpainter.layers.CustomAnnotationLayer",CustomAnnotationLayer],
         ["org.pepsoft.worldpainter.layers.pockets.UndergroundPocketsLayer",UndergroundPocketsLayer],

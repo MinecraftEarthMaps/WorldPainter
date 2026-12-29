@@ -90,6 +90,12 @@ pub(super) fn cover_info(s: &Stream, h: Handle, material: Value) -> Value {
 // Ground cover and underground pockets both store a MixedMaterial, but
 // expose different Java methods. Dispatch on the class, including null material.
 pub(super) fn custom_layer_info(info: &mut Value, s: &Stream, h: Handle, material: Value) {
+    if s.reference(h, "storedIcon") != Handle::default() {
+        info["hasIcon"] = json!(true);
+    }
+    if s.reference(h, "storedPattern") != Handle::default() {
+        info["hasPattern"] = json!(true);
+    }
     if let Some(settings) = s.scalar_layer_settings(h) {
         info["custom"] = json!(settings);
         if info["custom"]["pockets"].is_object() {
@@ -473,6 +479,63 @@ impl Host {
                 );
                 Ok(Value::Null)
             }
+            "cloneImage" => {
+                let image = self
+                    .images
+                    .get(index(&a[1])?)
+                    .and_then(Option::as_ref)
+                    .ok_or("missing image")?
+                    .clone();
+                self.images.push(Some(image));
+                Ok(json!(self.images.len() - 1))
+            }
+            "layerPattern" | "layerIcon" => {
+                let asset = self.layers.get(index(&a[1])?).ok_or("unknown layer")?;
+                let Some(image) = asset.stored_image(
+                    &self.worlds,
+                    if op == "layerIcon" {
+                        "storedIcon"
+                    } else {
+                        "storedPattern"
+                    },
+                )?
+                else {
+                    return Ok(Value::Null);
+                };
+                self.images
+                    .push(Some(super::canvas::Canvas::from_rgba(&image)?));
+                Ok(json!([
+                    image.width(),
+                    image.height(),
+                    self.images.len() - 1
+                ]))
+            }
+            "setLayerPattern" | "storedIcon" => {
+                let bytes = if a[2].is_null() {
+                    None
+                } else {
+                    let mut bytes = Vec::new();
+                    self.images
+                        .get(index(&a[2])?)
+                        .and_then(Option::as_ref)
+                        .ok_or("missing layer pattern")?
+                        .encode_png(&mut bytes)?;
+                    Some(bytes)
+                };
+                self.layers
+                    .get_mut(index(&a[1])?)
+                    .ok_or("unknown layer")?
+                    .set(
+                        &mut self.worlds,
+                        op,
+                        if op == "storedIcon" {
+                            LayerEdit::Icon(bytes)
+                        } else {
+                            LayerEdit::Pattern(bytes)
+                        },
+                    )?;
+                Ok(Value::Null)
+            }
             "imageSetPixel" => {
                 let image = self
                     .images
@@ -506,6 +569,10 @@ impl Host {
                     .get_mut(index(&a[1])?)
                     .and_then(Option::as_mut)
                     .ok_or("missing renderer")?;
+                let world = &self.worlds[renderer.world];
+                if a[6].as_bool() == Some(true) || renderer.layer_count != world.layers.len() {
+                    renderer.refresh_layers(world)?;
+                }
                 if !a[5].is_null() {
                     renderer.update_biomes(serde_json::from_value(a[5].clone())?, &self.images)?;
                 }

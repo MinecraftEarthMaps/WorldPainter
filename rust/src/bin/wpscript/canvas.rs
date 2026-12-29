@@ -7,6 +7,7 @@ use std::{
 };
 use wp_slope::anvil::Result;
 
+#[derive(Clone)]
 pub struct Canvas {
     width: usize,
     height: usize,
