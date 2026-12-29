@@ -44,12 +44,14 @@ pub extern "system" fn Java_org_pepsoft_worldpainter_panels_NativeMap_compose(
     heights: JFloatArray,
     below: i32,
     slope: f32,
+    allowed: JIntArray,
 ) -> jintArray {
     let result = (|| -> Result<_, String> {
         let read = |a| ints(&env, a).map_err(|e| e.to_string());
         let samples = read(samples)?;
         let table = read(table)?;
         let sel = read(selector)?;
+        let allowed = read(allowed)?;
         let n = count as usize;
         let mut h = vec![0.; env.get_array_length(&heights).map_err(|e| e.to_string())? as usize];
         env.get_float_array_region(heights, 0, &mut h)
@@ -57,6 +59,7 @@ pub extern "system" fn Java_org_pepsoft_worldpainter_panels_NativeMap_compose(
         if count <= 0
             || width < 3
             || count % width != 0
+            || (!allowed.is_empty() && allowed.len() != n)
             || (!samples.is_empty() && samples.len() != n)
             || (!sel.is_empty() && sel.len() != n)
             || ((below != i32::MIN || slope >= 0.) && h.len() != n)
@@ -74,6 +77,7 @@ pub extern "system" fn Java_org_pepsoft_worldpainter_panels_NativeMap_compose(
                     .ok_or("Mask value outside mapping")?
             };
             if v < 0
+                || (!allowed.is_empty() && allowed[i] == 0)
                 || (!sel.is_empty() && ((sel[i] == required) == (invert != 0)))
                 || (below != i32::MIN && (h[i] + 0.5).floor() > below as f32)
                 || slopes.as_ref().is_some_and(|s| s[i] < slope)
@@ -84,6 +88,63 @@ pub extern "system" fn Java_org_pepsoft_worldpainter_panels_NativeMap_compose(
         }
         let result = env.new_int_array(count).map_err(|e| e.to_string())?;
         env.set_int_array_region(&result, 0, &out)
+            .map_err(|e| e.to_string())?;
+        Ok(result.into_raw())
+    })();
+    result.unwrap_or_else(|msg| {
+        let _ = env.throw_new("java/lang/IllegalArgumentException", msg);
+        std::ptr::null_mut()
+    })
+}
+
+// Surface finish uses the scripting terrain indices, not Java enum ordinals.
+// A signed high byte of -1 leaves existing terrain alone. Low byte selects a water bed.
+#[no_mangle]
+pub extern "system" fn Java_org_pepsoft_worldpainter_panels_NativeMap_route(
+    mut env: JNIEnv,
+    _class: JClass,
+    mode: i32,
+    a: JIntArray,
+    b: JIntArray,
+    c: JIntArray,
+    ground: JIntArray,
+) -> jintArray {
+    let result = (|| -> Result<_, String> {
+        let read = |a| ints(&env, a).map_err(|e| e.to_string());
+        let (mut a, b, c, g) = (read(a)?, read(b)?, read(c)?, read(ground)?);
+        if a.len() != b.len() || (mode == 1 && (c.len() != a.len() || g.len() != a.len())) {
+            return Err("Mismatched surface masks".into());
+        }
+        const SURFACE: [i32; 11] = [-1, 28, 28, 28, 27, 7, 9, 5, 34, 35, 28];
+        for (i, v) in a.iter_mut().enumerate() {
+            *v = match mode {
+                0 => {
+                    let terrain = *SURFACE.get(*v as usize).ok_or("Unknown rock face")?;
+                    let bed = b[i];
+                    if bed != 0 && (!(1..192).contains(&bed) || bed % 64 == 0) {
+                        return Err("Invalid water profile".into());
+                    }
+                    (terrain << 8) | bed
+                }
+                1 => {
+                    if !(0..=6).contains(v) || !(0..=5).contains(&b[i]) || !(0..=15).contains(&c[i])
+                    {
+                        return Err("Invalid forest floor".into());
+                    }
+                    // Terrain enum ordinals for GRASS, DIRT, BARE_GRASS and PODZOL are translated by the adapter.
+                    if g[i] == 1 {
+                        (*v << 16) | (c[i] << 8) | b[i]
+                    } else {
+                        0
+                    }
+                }
+                _ => return Err("Unknown finishing pass".into()),
+            };
+        }
+        let result = env
+            .new_int_array(a.len() as i32)
+            .map_err(|e| e.to_string())?;
+        env.set_int_array_region(&result, 0, &a)
             .map_err(|e| e.to_string())?;
         Ok(result.into_raw())
     })();

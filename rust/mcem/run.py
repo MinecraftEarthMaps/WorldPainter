@@ -22,6 +22,9 @@ def export(root, dest, native):
     env.update(WP_CONFIG_FILE=str(root / 'inputs/worldpainter.config'),
                MCEM_EXPORT_DIRECTORY=str(dest))
     classes = [here / 'target/mcem'] if native else []
+    if native:
+        args[0] = str(classes[0] / "combined.js")
+        env["MCEM_NATIVE_P6"] = str(classes[0] / (Path(recipe["cwd"]).name+".js"))
     cmd = ['java', '-Xmx4G', '-XX:ActiveProcessorCount=1', '-Djava.awt.headless=true',
            '-Dorg.pepsoft.worldpainter.threads=1', f'-Djava.library.path={here}/target/release',
            f'-Duser.home={dest}/home', '-cp', os.pathsep.join(map(str, classes+jars)),

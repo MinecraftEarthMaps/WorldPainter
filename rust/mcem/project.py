@@ -16,11 +16,17 @@ project.world.waterways = False
 project.world.trees = True
 project.world.climate_snow = True
 project.world.tree_pack = "bundled"
+if "--custom" in sys.argv:
+    project.world.tree_pack = "flnb"
+    project.world.avoid_steep_slope_trees = True
+    project.world.surface_biome_profile = "expanded"
+    project.world.forest_floor = "natural"
+    project.world.city_details = True
 project.output.project_folder = str(root / "projects")
 project.output.minecraft_folder = str(root / "saves")
 project.output.keep_datasets = True
 (root / "project.json").write_text(json.dumps(project.to_dict(), indent=2))
-engine = EarthGenerator(root / "cache", batch_regions=1)
+engine = EarthGenerator(root.parent / "earth" / "cache", batch_regions=1)
 backend = engine.worldpainter
 original = backend._run
 

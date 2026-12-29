@@ -30,6 +30,70 @@ mapping = patch('tools/scripts/MappingOp.java', anchor, '''
             return null;
         }
 ''' + anchor)
+def adapt(name, start, stop, body):
+    path = out / name
+    text = (mc / 'tools' / name).read_text()
+    a = text.index(start)
+    b = text.index(stop, a)
+    path.write_text(text[:a] + body + text[b:])
+    return path
+
+
+support = adapt('WorldPainterSupport.java', '        int[] landRow', '    private static GroundCoverLayer profile', """
+        int[] empty = {};
+        int[] decisions = org.pepsoft.worldpainter.panels.NativeMap.route(0,
+            surface.getSamples(0,0,width,surface.getHeight(),0,(int[])null),
+            beds.getSamples(0,0,width,beds.getHeight(),0,(int[])null),empty,empty);
+        for (int i=0;i<decisions.length;i++) {
+            int wx=shiftX+i%width, wz=shiftZ+i/width;
+            int terrain=decisions[i]>>8, code=decisions[i]&255;
+            if(terrain>=0) dimension.setTerrainAt(wx,wz,Terrain.VALUES[terrain]);
+            if(code!=0) {
+                if(profiles[code]==null) profiles[code]=profile(code,sediment);
+                dimension.setBitLayerValueAt(profiles[code],wx,wz,true);
+            }
+        }
+    }
+""")
+s = support.read_text()
+support.write_text(s[:s.index('        return (x, z, strength)')] + """
+        return org.pepsoft.worldpainter.panels.NativeMap.mask(raster,shiftX,shiftZ);
+    }
+""" + s[s.index('    public static Map<Point'):])
+floor = adapt('ForestFloor.java','        int[] pr =','    private static Raster read',"""
+        int[] pr=plants.getSamples(0,0,width,height,0,(int[])null);
+        int[] gr=ground.getSamples(0,0,width,height,0,(int[])null);
+        int[] dr=props.getSamples(0,0,width,height,0,(int[])null);
+        int[] substrate=new int[pr.length];
+        for(int i=0;i<pr.length;i++) {
+            if((pr[i]|gr[i]|dr[i])==0) continue;
+            int x=shiftX+i%width, z=shiftZ+i/width;
+            substrate[i]=dimension.getWaterLevelAt(x,z)>dimension.getIntHeightAt(x,z)
+                ? -1 : switch(dimension.getTerrainAt(x,z).name()) { case "GRASS","BARE_GRASS","DIRT","PODZOL" -> 1; default -> 0; };
+        }
+        int[] decisions=org.pepsoft.worldpainter.panels.NativeMap.route(1,pr,gr,dr,substrate);
+        for(int i=0;i<decisions.length;i++) {
+            int v=decisions[i];
+            if(v==0) continue;
+            int x=shiftX+i%width,z=shiftZ+i/width;
+            if((v&255)!=0) dimension.setBitLayerValueAt(soils[v&255],x,z,true);
+            if((v&65280)!=0) dimension.setLayerValueAt(details,x,z,(v>>8)&255);
+            if((v>>16)!=0) dimension.setBitLayerValueAt(flora[v>>16],x,z,true);
+        }
+    }
+""")
+for mode in ('vanilla','terralith','biomesoplenty'):
+    name = 'worldpainter_p6.js'
+    text = (wp/'scripts'/mode/name).read_text()
+    a = text.index('var _imageField = bathymetryMask')
+    b = text.index('java.lang.System.gc()', text.index('_imageField = null',a))
+    (out / (mode+'.js')).write_text(text[:a] + """
+        Java.type('org.pepsoft.worldpainter.panels.NativeMap').ocean(
+            world.getDimension(0),bathymetryMask,parseInt(shift_x),parseInt(shift_y),parseInt(waterlevel));
+    """ + text[b:])
+script = (wp / 'scripts/common/worldpainter_combined.js').read_text()
+(out / 'combined.js').write_text(script.replace('load("worldpainter_p6.js");',
+    "load(String(java.lang.System.getenv('MCEM_NATIVE_P6')));"))
 subprocess.run(['cargo','build','--release','--lib'], cwd=base, check=True)
 subprocess.run([os.getenv('JAVAC','javac'),'--release','17','-cp',str(wp/'lib/*'),
-                '-d',out,mapping,base/'mcem/NativeMap.java'],check=True)
+                '-d',out,mapping,support,floor,base/'mcem/NativeMap.java'],check=True)
