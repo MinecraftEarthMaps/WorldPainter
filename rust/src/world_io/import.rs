@@ -383,6 +383,13 @@ impl World2 {
         ) {
             return Err("expected a GroundCoverLayer".into());
         }
+        if let Some(n) = thickness {
+            let name = self.stream.string_field(h, "name").unwrap_or_default();
+            let description = self.stream.append_node(Node::Text(format!(
+                "a {n} block layer of {name} on top of the terrain"
+            )));
+            self.stream.set_field(h, "description", Ref(description))?;
+        }
         for (k, n) in [("thickness", thickness), ("edgeWidth", width)] {
             if let Some(v) = n {
                 self.stream.set_field(h, k, Number(v.into()))?;

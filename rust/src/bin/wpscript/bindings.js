@@ -97,6 +97,7 @@ globalThis.print = (...args) => __print(args.join(" "));
         translate(dx,dy) { this.x+=dx; this.y+=dy; }
     }
     const coordinates = (x,y) => typeof x === "object" ? [Number(x.x),Number(x.y)] : [Number(x),Number(y)];
+    const layerHandles = new Map();
     const populate = wrapLayer(call("getLayer", null, "Populate", null));
     function readOnlyList(values) {
         return Object.freeze(ArrayList.from(values));
@@ -117,6 +118,11 @@ globalThis.print = (...args) => __print(args.join(" "));
         getMinHeight() { return this.d.getMinHeight(); }
         getMaxHeight() { return this.d.getMaxHeight(); }
         getHighestWaterLevel() { return this.invoke("tileHighestWater",this.x,this.y); }
+        getLayersAt(x,y) { return this.d.getLayersAt(this.x*128+local(x),this.y*128+local(y)); }
+        getLayers(extra) {
+            const layers = this.invoke("tileLayers",this.x,this.y,extra == null ? [] : Array.from(extra,l => l.index)).map(wrapLayer);
+            return extra == null ? readOnlyList(layers) : new ArrayList(layers);
+        }
         hasLayer(l) { return this.invoke("tileHasLayer",l.index,this.x,this.y); }
         containsOneOf(...layers) { return layers.flat().some(l => this.hasLayer(l)); }
         clearLayerData(l) { this.invoke("tileClearLayer",l.index,this.x,this.y); }
@@ -249,6 +255,11 @@ globalThis.print = (...args) => __print(args.join(" "));
             setBottomless: enabled => invoke("setProperty","bottomless",!!enabled),
             setCeilingHeight: n => invoke("setProperty","ceilingHeight",Number(n)),
             getWorld: () => worldObjects.get(world),
+            getLayersAt(x,y) {
+                const entries = invoke("getLayersAt",...coordinates(x,y));
+                return entries && new HashMap(entries.map(e => [wrapLayer(e),e.value]));
+            },
+            getAllLayers: expand => new HashSet(invoke("getAllLayers",!!expand).map(wrapLayer)),
             getLayerSettings(layer) {
                 const name = layer.getName();
                 const data = invoke("getLayerSettings",name);
@@ -689,11 +700,46 @@ globalThis.print = (...args) => __print(args.join(" "));
         worldObjects.set(index, world);
         return world;
     }
-    function wrapLayer(layer) {
+    const EdgeShape = enumType(["SHEER","LINEAR","SMOOTH","ROUNDED"]);
+    const LayerAnchor = enumType(["BEDROCK","TERRAIN","TOP_OF_LAYER"]);
+    function wrapLayer(data) {
+        let layer = layerHandles.get(data.index);
+        if (layer && (layer instanceof PlantLayer || layer instanceof Bo2Layer)) return layer;
+        if (!layer) {
+            layer = {index:data.index};
+            layerHandles.set(data.index,layer);
+        }
+        const {value,...metadata} = data;
+        Object.assign(layer,metadata);
         layer.getName = () => layer.name;
+        layer.getId = () => layer.id ?? layer.name;
+        layer.getDescription = () => layer.description ?? null;
+        layer.getPriority = () => layer.priority;
+        layer.getDefaultValue = () => layer.default ?? 0;
         layer.getDataSize = () => LayerDataSize.valueOf(layer.size);
-        layer.setThickness = n => call("layerProperty", layer.index, "thickness", Number(n));
-        layer.setEdgeWidth = n => call("layerProperty", layer.index, "edgeWidth", Number(n));
+        layer.toString = () => layer.name;
+        layer.equals = other => other?.getId?.() === layer.getId();
+        if (layer.cover) {
+            const material = mixedMaterial(layer.cover.material);
+            layer.getLayerAnchor = () => LayerAnchor.valueOf(layer.cover.anchor);
+            layer.getEdgeShape = () => EdgeShape.valueOf(layer.cover.shape);
+            layer.isSmooth = () => layer.cover.smooth;
+            layer.getType = () => "Ground Cover";
+            layer.getMaterial = () => material;
+            layer.getThickness = () => layer.cover.thickness;
+            layer.getEdgeWidth = () => layer.cover.width;
+        }
+        layer.setThickness = n => {
+            call("layerProperty",layer.index,"thickness",Number(n));
+            if (layer.cover) {
+                layer.cover.thickness = Number(n);
+                layer.description = "a "+n+" block layer of "+layer.name+" on top of the terrain";
+            }
+        };
+        layer.setEdgeWidth = n => {
+            call("layerProperty",layer.index,"edgeWidth",Number(n));
+            if (layer.cover) layer.cover.width = Number(n);
+        };
         return layer;
     }
     // Filter.and prepends the argument. CombinedFilter.and appends it.
@@ -762,7 +808,7 @@ globalThis.print = (...args) => __print(args.join(" "));
                     const size = String(layer.getDataSize());
                     if (!["NIBBLE","BYTE"].includes(size)) throw new Error("A value may only be specified for continuous or discrete layer types");
                     if (Math.abs(Number(value)) > (size === "NIBBLE" ? 15 : 255)) throw new Error("Invalid layer value " + value);
-                    if (["Biomes","Annotations"].includes(layer.getName())) layers[last] = null;
+                    if (["Biome","Annotations"].includes(layer.getName())) layers[last] = null;
                     valued = true;
                 } else if (key === "orHigher" || key === "orLower") {
                     // LayerValue(layer,value) already has Condition.EQUAL.
@@ -1039,7 +1085,7 @@ globalThis.print = (...args) => __print(args.join(" "));
             this.config = {name, description, colour:paint?.getRGB(), onlyOnValidBlocks:true, generateFarmland:true, settings:[]};
             this.sync();
         }
-        sync() { this.index = call("plantLayer", this.index, this.config); }
+        sync() { this.index = call("plantLayer", this.index, this.config); layerHandles.set(this.index,this); }
         getName() { return this.config.name; }
         getDataSize() { return DataSize.BIT; }
         setOnlyOnValidBlocks(value) { this.config.onlyOnValidBlocks = value; this.sync(); }
@@ -1233,6 +1279,7 @@ globalThis.print = (...args) => __print(args.join(" "));
             const indices = new Map(models.map((model,i) => [model,i]));
             const order = Array.from(provider.objects, model => indices.get(model));
             this.index = call("objectLayer",null,this.config,models,order);
+            layerHandles.set(this.index,this);
         }
         getName() { return this.config.name; }
         getDataSize() { return DataSize.NIBBLE; }
@@ -1367,6 +1414,8 @@ globalThis.print = (...args) => __print(args.join(" "));
         ["java.util.HashMap", HashMap],
         ["java.util.LinkedHashMap", HashMap],
         ["org.pepsoft.worldpainter.layers.Layer$DataSize", LayerDataSize],
+        ["org.pepsoft.worldpainter.layers.groundcover.GroundCoverLayer$LayerAnchor", LayerAnchor],
+        ["org.pepsoft.worldpainter.layers.groundcover.GroundCoverLayer$EdgeShape", EdgeShape],
         ["javax.vecmath.Point3i", Point3i],
         ["java.lang.Integer", Integer],
         ["org.pepsoft.worldpainter.platforms.JavaExportSettings", JavaExportSettings],
@@ -1413,8 +1462,13 @@ globalThis.print = (...args) => __print(args.join(" "));
             if (!d) throw new Error("Missing export dimension");
         }}]
     ]);
-    for (const name of ["Resources","Caves","Caverns","Chasms","Frost","Void"]) {
-        types.set("org.pepsoft.worldpainter.layers."+name, {INSTANCE:wrapLayer(call("getLayer",null,name,null))});
+    for (const [name,label] of Object.entries({
+        Resources:"Resources",Caves:"Caves",Caverns:"Caverns",Chasms:"Chasms",Frost:"Frost",Void:"Void",
+        Biome:"Biomes",Annotations:"Annotations",PineForest:"Pine",DeciduousForest:"Deciduous",
+        SwampLand:"Swamp",Jungle:"Jungle",River:"River",FloodWithLava:"Lava",ReadOnly:"Read Only",
+        NotPresent:"Not Present",GardenCategory:"Category"
+    })) {
+        types.set("org.pepsoft.worldpainter.layers."+name, {INSTANCE:wrapLayer(call("getLayer",null,label,null))});
     }
     globalThis.java = {lang: {System, Integer, reflect: {Array: {
         newInstance(type, n) {

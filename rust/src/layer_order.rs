@@ -79,3 +79,80 @@ impl LayerOrder<&str> {
             .then_with(|| self.name.encode_utf16().cmp(other.name.encode_utf16()))
     }
 }
+
+impl crate::world_io::World2 {
+    /// Dimension.getAllLayers and Tile.getLayers. Expand containers on request
+    /// without painting their children or changing the original tile data.
+    pub fn script_layers(
+        &self,
+        layers: impl Iterator<Item = Layer>,
+        expand: bool,
+    ) -> crate::anvil::Result<Vec<Layer>> {
+        use std::collections::{BTreeMap, BTreeSet};
+        let mut pending = layers.collect::<BTreeSet<_>>();
+        let mut visited = BTreeSet::new();
+        let mut ordered = Vec::new();
+        let mut custom = BTreeMap::new();
+        while let Some(layer) = pending.pop_first() {
+            if !visited.insert(layer) {
+                continue;
+            }
+            if let LayerId::Project(_) = layer.id {
+                let h = self.script_layer_handle(layer);
+                if expand
+                    && self.stream.class_name(h)
+                        == Some("org.pepsoft.worldpainter.layers.CombinedLayer")
+                {
+                    for child in self.stream.list(self.stream.reference(h, "layers"))? {
+                        let id = self.stream.layer_id(child)?;
+                        if let Some(&(key, _)) = self.layers.get(id) {
+                            pending.insert(key);
+                        }
+                    }
+                    continue;
+                }
+                custom.insert(layer, LayerOrder::load(&self.stream, h, 0));
+            }
+            ordered.push(layer);
+        }
+        let order = |layer: Layer| {
+            custom
+                .get(&layer)
+                .map(LayerOrder::view)
+                .unwrap_or_else(|| LayerOrder::builtin(layer.script_priority(), None, Some(layer)))
+        };
+        ordered.sort_by(|&a, &b| order(a).compare(order(b)));
+        Ok(ordered)
+    }
+
+    pub fn script_layer_handle(&self, layer: Layer) -> Handle {
+        self.layers
+            .values()
+            .find(|(key, _)| *key == layer)
+            .map(|&(_, h)| h)
+            .unwrap_or_default()
+    }
+}
+impl Layer {
+    pub fn script_priority(self) -> i32 {
+        use crate::tile::*;
+        match self {
+            RESOURCES => 10,
+            CAVERNS => 20,
+            CHASMS => 21,
+            CAVES => 23,
+            RIVER => 25,
+            DECIDUOUS => 40,
+            PINE => 41,
+            SWAMP => 42,
+            JUNGLE => 43,
+            FROST => 60,
+            ANNOTATIONS => 65,
+            BIOME => 70,
+            GARDEN_CATEGORY => 80,
+            READ_ONLY => 90,
+            NOT_PRESENT => 91,
+            _ => 0,
+        }
+    }
+}

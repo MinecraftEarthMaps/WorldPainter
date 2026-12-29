@@ -26,7 +26,12 @@ pub struct Mapping {
 }
 pub fn builtin(name: &str) -> Option<Layer> {
     Some(match name {
-        "Biomes" => BIOME,
+        "Biomes" | "Biome" => BIOME,
+        "Read Only" => READ_ONLY,
+        "Not Present" => NOT_PRESENT,
+        "River" => RIVER,
+        "Lava" => FLOOD_WITH_LAVA,
+        "Category" => GARDEN_CATEGORY,
         "Annotations" => ANNOTATIONS,
         "Populate" => POPULATE,
         "Frost" => FROST,

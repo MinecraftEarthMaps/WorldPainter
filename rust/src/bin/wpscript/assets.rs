@@ -70,6 +70,7 @@ impl LayerAsset {
     }
     pub fn load(
         worlds: &[World2],
+        terrains: &mut Vec<Vec<u8>>,
         world: Option<usize>,
         name: Option<&str>,
         file: Option<&str>,
@@ -79,7 +80,21 @@ impl LayerAsset {
             let s = Stream::read(GzDecoder::new(bytes.as_slice()))?;
             let &h = s.roots.first().ok_or("empty layer")?;
             let size = s.text(s.reference(h, "dataSize")).ok_or("not a layer")?;
-            let info = json!({"name":s.text(s.reference(h,"name")),"size":size});
+            let mut info = json!({"name":s.text(s.reference(h,"name")),"size":size,
+                "id":s.text(s.reference(h,"id")),"priority":s.number(h,"priority"),
+                "description":s.text(s.reference(h,"description"))});
+            let mixed = s.reference(h, "mixedMaterial");
+            if mixed != Default::default() {
+                // A layer can be inspected and its material installed in another
+                // world before the layer itself has been painted.
+                let mut writer =
+                    flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+                s.write_part(&mut writer, &[mixed])?;
+                let mut material = super::host::material_info(&s, mixed);
+                material["index"] = json!(terrains.len());
+                terrains.push(writer.finish()?);
+                info["cover"] = super::host::cover_info(&s, h, material);
+            }
             (Source::File(bytes), info)
         } else {
             let name = name.ok_or("name not set")?;
@@ -144,5 +159,45 @@ impl LayerAsset {
             worlds[i].set_cover_parameters(layer, self.thickness, self.width)?;
         }
         Ok(())
+    }
+}
+
+impl LayerAsset {
+    pub fn project_key(&self) -> Option<(usize, Layer)> {
+        if let Source::Project(wi, key) = self.source {
+            Some((wi, key))
+        } else {
+            None
+        }
+    }
+    pub fn builtin_key(&self) -> Option<Layer> {
+        if let Source::Builtin(key) = self.source {
+            Some(key)
+        } else {
+            None
+        }
+    }
+    pub fn reference(assets: &mut Vec<Self>, wi: usize, key: Layer) -> usize {
+        if let Some(i) = assets.iter().position(|asset| {
+            asset.bound.get(&wi) == Some(&key)
+                || match asset.source {
+                    Source::Builtin(l) => l == key,
+                    Source::Project(id, l) => id == wi && l == key,
+                    _ => false,
+                }
+        }) {
+            return i;
+        }
+        let source = match key.id {
+            wp_slope::tile::LayerId::Builtin(_) => Source::Builtin(key),
+            _ => Source::Project(wi, key),
+        };
+        assets.push(Self {
+            source,
+            bound: HashMap::from([(wi, key)]),
+            thickness: None,
+            width: None,
+        });
+        assets.len() - 1
     }
 }

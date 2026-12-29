@@ -10,7 +10,7 @@ use wp_slope::{
     anvil::Result,
     export_settings::WorldExportSettings,
     object_stream::{Handle, Stream},
-    tile::POPULATE,
+    tile::{LayerId, POPULATE},
     world_export::backup::Backup,
     world_io::{Anchor, World2},
 };
@@ -28,7 +28,7 @@ pub struct Host {
     images: Vec<Option<super::canvas::Canvas>>,
     renderers: Vec<Option<super::preview::Renderer>>,
 }
-fn material_info(s: &Stream, h: Handle) -> Value {
+pub(super) fn material_info(s: &Stream, h: Handle) -> Value {
     let mode = s.text(s.reference(h, "mode")).unwrap_or_else(|| {
         if s.elements(s.reference(h, "rows")).count() == 1 {
             "SIMPLE"
@@ -42,6 +42,61 @@ fn material_info(s: &Stream, h: Handle) -> Value {
         "biome":s.number(h,"biome").unwrap_or(-1),"colour":s.number(s.reference(h,"colour"),"value"),
         "mode":mode,"scale":s.real(h,"scale",1.),"repeat":s.number(h,"repeat").unwrap_or(0)!=0,
         "xSlope":s.real(h,"layerXSlope",0.),"ySlope":s.real(h,"layerYSlope",0.)})
+}
+pub(super) fn cover_info(s: &Stream, h: Handle, material: Value) -> Value {
+    let text = |field| s.text(s.reference(h, field));
+    let thickness = match s.number(h, "thickness") {
+        Some(n) if n != 0 => n,
+        _ => 1,
+    };
+    let shape = text("edgeShape");
+    json!({
+        "material":material,
+        "anchor":text("layerAnchor").unwrap_or("BEDROCK"),
+        "thickness":thickness,
+        "width":shape.and_then(|_|s.number(h,"edgeWidth")).unwrap_or(1),
+        "smooth":s.number(h,"smooth").unwrap_or(0)!=0,
+        "shape":shape.unwrap_or(if thickness==1 {"SHEER"} else {"ROUNDED"})
+    })
+}
+fn layer_info(
+    world: &World2,
+    wi: usize,
+    key: wp_slope::tile::Layer,
+    assets: &mut Vec<super::assets::LayerAsset>,
+    refs: &mut Vec<(usize, Handle)>,
+) -> Value {
+    let i = super::assets::LayerAsset::reference(assets, wi, key);
+    let h = world.script_layer_handle(key);
+    let s = &world.stream;
+    let text = |field| s.text(s.reference(h, field));
+    let name = match key.id {
+        LayerId::Builtin("FloodWithLava") => "Lava",
+        LayerId::Builtin("ReadOnly") => "Read Only",
+        LayerId::Builtin("NotPresent") => "Not Present",
+        LayerId::Builtin(id) => id,
+        _ => text("name").unwrap_or(""),
+    };
+    let mut info = json!({
+        "name":name, "index":i, "size":super::mapping::size(key),
+        "default":key.default, "priority":s.number(h,"priority").unwrap_or(key.script_priority().into()),
+        "id":text("id").unwrap_or(name), "description":text("description")
+    });
+    let mixed = s.reference(h, "mixedMaterial");
+    if mixed != Handle::default() {
+        let mut material = material_info(s, mixed);
+        let reference = refs
+            .iter()
+            .position(|&v| v == (wi, mixed))
+            .unwrap_or_else(|| {
+                refs.push((wi, mixed));
+                refs.len() - 1
+            });
+        material["reference"] = json!(reference);
+        info["cover"] = cover_info(s, h, material);
+    }
+
+    info
 }
 fn index(v: &Value) -> Result<usize> {
     Ok(v.as_u64().ok_or("invalid scripting handle")?.try_into()?)
@@ -386,10 +441,35 @@ impl Host {
                 };
                 let (layer, mut result) = super::assets::LayerAsset::load(
                     &self.worlds,
+                    &mut self.terrains,
                     world,
                     a[2].as_str(),
                     a[3].as_str(),
                 )?;
+                if let Some((wi, key)) = layer.project_key() {
+                    return Ok(layer_info(
+                        &self.worlds[wi],
+                        wi,
+                        key,
+                        &mut self.layers,
+                        &mut self.material_refs,
+                    ));
+                }
+                if let Some(key) = layer.builtin_key() {
+                    result["default"] = json!(key.default);
+                    result["priority"] = json!(key.script_priority());
+                    if key == wp_slope::tile::BIOME {
+                        result["name"] = json!("Biome");
+                    }
+                    if let Some(i) = self
+                        .layers
+                        .iter()
+                        .position(|v| v.builtin_key() == Some(key))
+                    {
+                        result["index"] = json!(i);
+                        return Ok(result);
+                    }
+                }
                 result["index"] = json!(self.layers.len());
                 self.layers.push(layer);
                 Ok(result)
@@ -664,6 +744,65 @@ impl Host {
                 };
                 let anchor: Anchor = serde_json::from_value(a[2].clone())?;
                 match method {
+                    "getLayersAt" | "tileLayers" | "getAllLayers" => {
+                        let mut additional = vec![];
+                        if method == "tileLayers" {
+                            for item in a[6].as_array().into_iter().flatten() {
+                                additional.push(
+                                    self.layers
+                                        .get_mut(index(item)?)
+                                        .ok_or("unknown additional layer")?
+                                        .bind(wi, world)?,
+                                );
+                            }
+                        }
+                        let d = &world
+                            .dimensions
+                            .get(&anchor)
+                            .ok_or("unknown dimension")?
+                            .dimension;
+                        let mut point = None;
+                        let keys = if method == "getAllLayers" {
+                            world.script_layers(
+                                d.tiles().flat_map(|t| t.layers()),
+                                a[4].as_bool().unwrap_or(false),
+                            )?
+                        } else {
+                            let x: i32 = serde_json::from_value(a[4].clone())?;
+                            let y: i32 = serde_json::from_value(a[5].clone())?;
+                            let (tx, ty) = if method == "getLayersAt" {
+                                point = Some((x, y));
+                                (x >> 7, y >> 7)
+                            } else {
+                                (x, y)
+                            };
+                            let Some(tile) = d.tile(tx, ty) else {
+                                return Ok(Value::Null);
+                            };
+                            world.script_layers(tile.layers().chain(additional), false)?
+                        };
+                        let mut entries = Vec::new();
+                        for key in keys {
+                            let value = point.map(|(x, y)| d.value(key, x, y));
+                            if value == Some(key.default) {
+                                continue;
+                            }
+                            let mut info = layer_info(
+                                world,
+                                wi,
+                                key,
+                                &mut self.layers,
+                                &mut self.material_refs,
+                            );
+                            info["value"] = json!(value);
+                            entries.push(info);
+                        }
+                        return if point.is_some() && entries.is_empty() {
+                            Ok(Value::Null)
+                        } else {
+                            Ok(Value::Array(entries))
+                        };
+                    }
                     "setProperty" => {
                         world.set_dimension_property(&anchor, string(&a[4])?, &a[5])?;
                         return Ok(Value::Null);
