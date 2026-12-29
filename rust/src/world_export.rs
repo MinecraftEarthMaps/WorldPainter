@@ -408,12 +408,12 @@ impl World2 {
         d: &crate::dimension::Dimension,
         h: crate::object_stream::Handle,
         palette: &mut NamedPalette,
-        skip_caves: bool,
+        options: &WorldExportSettings,
         scope: LayerScope,
     ) -> Result<Vec<Box<dyn crate::export::SecondPassLayerExporter>>> {
         let s = &self.stream;
         let mut second_pass = crate::trees::TreesExporter::load_in(s, h, d, scope)?;
-        if !skip_caves {
+        if !options.skips(Step::Caves) {
             second_pass.extend(crate::caves::Carver::load_for_version(
                 s,
                 h,
@@ -423,7 +423,11 @@ impl World2 {
             )?);
         }
         second_pass.extend(crate::surface_layers::load(self, h, d)?);
-        second_pass.extend(crate::plants::PlantLayer::load(self, d)?);
+        second_pass.extend(crate::plants::PlantLayer::load(
+            self,
+            d,
+            options.disable_block_rules,
+        )?);
         if let Some(river) = crate::river::River::load(d, palette)? {
             second_pass.push(Box::new(river));
         }
@@ -482,13 +486,7 @@ impl World2 {
             Some("BARIER") => Some(palette.intern("barrier")?),
             _ => None,
         };
-        let mut second_pass = self.feature_layers(
-            d,
-            h,
-            &mut palette,
-            options.skips(Step::Caves),
-            LayerScope::Main,
-        )?;
+        let mut second_pass = self.feature_layers(d, h, &mut palette, options, LayerScope::Main)?;
         if !options.skips(Step::Caves) {
             let (first, tunnels) =
                 crate::tunnel::load(self, anchor, d, &mut palette, pending, used, options)?;
@@ -691,7 +689,7 @@ impl World2 {
                 &mut palette,
                 &mut second_pass,
                 ceiling.as_mut(),
-                Some(&post),
+                (!options.disable_block_rules).then_some(&post),
                 Some(&properties),
                 |region, p| {
                     for c in region.chunks.values_mut() {

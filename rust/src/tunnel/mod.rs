@@ -73,7 +73,7 @@ pub(crate) fn load(
         p,
         pending,
         used,
-        skip_resources: options.skips(crate::export_settings::Step::Resources),
+        options,
         selection: (!options.tiles.is_empty()).then_some(&options.tiles),
         floors: BTreeMap::new(),
         active: BTreeSet::new(),
@@ -86,7 +86,7 @@ struct Loader<'a> {
     p: &'a mut NamedPalette,
     pending: &'a mut BTreeSet<String>,
     used: &'a mut BTreeSet<Anchor>,
-    skip_resources: bool,
+    options: &'a crate::export_settings::WorldExportSettings,
     selection: Option<&'a HashSet<crate::export::Coordinates>>,
     floors: BTreeMap<Anchor, Arc<Dimension>>,
     active: BTreeSet<Anchor>,
@@ -195,9 +195,15 @@ impl Loader<'_> {
                 } else {
                     LayerScope::CaveFloor
                 };
-                let mut first =
-                    w.first_layers(floor, project.source, self.p, self.skip_resources, scope)?;
-                let mut second = w.feature_layers(floor, project.source, self.p, false, scope)?;
+                let mut first = w.first_layers(
+                    floor,
+                    project.source,
+                    self.p,
+                    self.options.skips(crate::export_settings::Step::Resources),
+                    scope,
+                )?;
+                let mut second =
+                    w.feature_layers(floor, project.source, self.p, self.options, scope)?;
                 let (nested_first, nested_second) = self.layers(floor_anchor, floor)?;
                 first.extend(nested_first);
                 second.extend(nested_second);

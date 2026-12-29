@@ -32,11 +32,16 @@ pub(crate) struct PlantLayer {
     choices: Vec<Choice>,
     total: i32,
     check: bool,
+    disable_block_rules: bool,
     farmland: bool,
     variants: Random,
 }
 impl PlantLayer {
-    pub fn load(w: &World2, d: &Dimension) -> Result<Vec<Box<dyn SecondPassLayerExporter>>> {
+    pub fn load(
+        w: &World2,
+        d: &Dimension,
+        disable_block_rules: bool,
+    ) -> Result<Vec<Box<dyn SecondPassLayerExporter>>> {
         let s = &w.stream;
         let mut layers = w
             .layers
@@ -51,7 +56,8 @@ impl PlantLayer {
         layers.sort_by_key(|&(layer, _)| layer);
         let mut out: Vec<Box<dyn SecondPassLayerExporter>> = Vec::new();
         for (l, h) in layers {
-            if let Some(layer) = Self::read(w, l, h)? {
+            if let Some(mut layer) = Self::read(w, l, h)? {
+                layer.disable_block_rules = disable_block_rules;
                 out.push(Box::new(layer));
             }
         }
@@ -115,6 +121,7 @@ impl PlantLayer {
 
             choices,
             total,
+            disable_block_rules: false,
             check: version < 2 || s.int(h, "onlyOnValidBlocks", 1) != 0,
             farmland: s.int(h, "generateTilledDirt", 1) != 0,
             variants: Random::unseeded(),
@@ -169,9 +176,13 @@ impl PlantLayer {
         rng: &mut Random,
     ) -> Result<()> {
         let (name, mut growth) = self.pick(rng);
-        let Some(kind) = foundation(name, w, [x, y, h], self.check) else {
+        let kind = foundation(name, w, [x, y, h], self.check);
+        // Only addFeatures permits rejected plants when rules are disabled.
+        // Incidental apply still requires a valid foundation.
+        if kind.is_none() && (!self.disable_block_rules || water.is_none()) {
             return Ok(());
-        };
+        }
+        let kind = kind.unwrap_or(Category::Unrestricted);
         let max = w.d.base().build_limits().1;
         let mut z = h + 1;
         let ids = w.p.materials();
@@ -192,7 +203,7 @@ impl PlantLayer {
                     break;
                 }
             }
-        } else {
+        } else if kind != Category::Unrestricted {
             if let Some(water) = water {
                 for a in z..max {
                     let props = w.p.properties(w.id([x, y, a]));

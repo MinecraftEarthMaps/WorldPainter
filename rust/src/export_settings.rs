@@ -33,6 +33,8 @@ pub struct WorldExportSettings {
     pub dimensions: HashSet<i32>,
     pub tiles: HashSet<Coordinates>,
     pub skip: HashSet<Step>,
+    /// Equivalent to org.pepsoft.worldpainter.enforceBlockRules=false.
+    pub disable_block_rules: bool,
     /// Local files or directories to search for data packs referenced by the project.
     pub data_packs: Vec<std::path::PathBuf>,
     /// CSV files or directories overriding WorldPainter's materials directory.

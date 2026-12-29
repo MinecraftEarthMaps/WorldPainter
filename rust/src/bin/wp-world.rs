@@ -2,10 +2,11 @@
 use std::{env, fs::File, io::BufReader, path::Path};
 use wp_slope::world_export::backup::Backup;
 use wp_slope::{anvil::Result, export_settings::WorldExportSettings, world_io::World2};
-const USAGE: &str = "usage: wp-world PROJECT.world WORLD_DIRECTORY [--backup | --backup-to NEW_BACKUP_PATH] [--name NAME] [--materials FILE_OR_DIRECTORY] [--data-pack FILE_OR_DIRECTORY] [--saved-settings | [--dimension ID] [--tile X,Y] [--skip STEP]]
+const USAGE: &str = "usage: wp-world PROJECT.world WORLD_DIRECTORY [--backup | --backup-to NEW_BACKUP_PATH] [--name NAME] [--no-block-rules] [--materials FILE_OR_DIRECTORY] [--data-pack FILE_OR_DIRECTORY] [--saved-settings | [--dimension ID] [--tile X,Y] [--skip STEP]]
 Existing worlds require --backup (timestamped backup) or --backup-to (exact backup path).
 Close the existing world before replacement. Backups must be on the same filesystem.
 --name sets the Minecraft display name independently of the output directory.
+--no-block-rules allows invalid plant foundations and disables block post-processing.
 Repeat --materials to supply custom block CSVs instead of the default materials directory.
 Repeat --data-pack to supply files or directories containing referenced packs.
 Repeat --dimension for multiple dimensions (0 overworld, 1 nether, 2 end).
@@ -34,6 +35,10 @@ fn main() -> Result<()> {
             } else {
                 Backup::To(args.next().ok_or(USAGE)?.into())
             });
+            continue;
+        }
+        if arg == "--no-block-rules" {
+            options.disable_block_rules = true;
             continue;
         }
         if arg == "--saved-settings" {
@@ -77,6 +82,7 @@ fn main() -> Result<()> {
         options = world.saved_export_settings()?;
         options.data_packs = supplied.data_packs;
         options.materials = supplied.materials;
+        options.disable_block_rules = supplied.disable_block_rules;
     }
     for (slot, _) in &world.repaired_terrains {
         eprintln!(

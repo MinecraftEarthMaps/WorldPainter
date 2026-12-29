@@ -4,6 +4,7 @@ use super::*;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Category {
+    Unrestricted,
     Land,
     Crops,
     Floating,
