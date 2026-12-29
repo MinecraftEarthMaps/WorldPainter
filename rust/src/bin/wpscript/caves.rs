@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Chunk traversal and script callbacks for CavernsExporter and ChasmsExporter.
-use rquickjs::{function::Func, BigInt, Error, Exception, Function, Object};
+//! Chunk traversal and script callbacks for the three cave exporters.
+use rquickjs::{
+    function::{Func, MutFn},
+    BigInt, Error, Exception, Function, Object,
+};
 use wp_slope::{
     anvil::Result,
-    caves::{Carver, CaveWorld, Decorations},
+    caves::{Carver, CaveWorld, Decorations, Excavation, TunnelPass, TunnelWorld},
     export::Stage,
     materials::NamedPalette,
     mixed_material::NoiseHeightMap,
@@ -24,6 +27,16 @@ struct World<'js> {
     biome: Function<'js>,
     plant: Function<'js>,
     states: Vec<u16>,
+    present: Function<'js>,
+    painted: Function<'js>,
+}
+impl TunnelWorld for World<'_> {
+    fn present(&self, cx: i32, cy: i32) -> Result<bool> {
+        Ok(self.present.call((cx, cy))?)
+    }
+    fn painted(&self, x: i32, y: i32) -> Result<bool> {
+        Ok(self.painted.call((x, y))?)
+    }
 }
 impl CaveWorld for World<'_> {
     fn limits(&self) -> (i32, i32, bool) {
@@ -110,7 +123,59 @@ fn decorations(api: &Object, seed: i64) -> Result<Decorations> {
     Ok(out)
 }
 
-fn render(api: &Object) -> Result<()> {
+fn rectangle(r: Object) -> Result<[i32; 4]> {
+    Ok([r.get("x")?, r.get("y")?, r.get("width")?, r.get("height")?])
+}
+
+fn tunnels(
+    api: &Object,
+    w: &mut World,
+    seed: i64,
+    excavated: &mut Excavation,
+    decorations: &Decorations,
+) -> Result<()> {
+    let mut p = NamedPalette::new(seed);
+    let mut pass = TunnelPass {
+        area: rectangle(api.get("area")?)?,
+        exported: rectangle(api.get("exported")?)?,
+        seed,
+        bottom: api
+            .get::<_, i32>("minimum")?
+            .max(api.get::<_, i32>("dimensionMin")? + i32::from(!w.bottomless)),
+        top: api
+            .get::<_, i32>("maximum")?
+            .min(api.get::<_, i32>("worldMax")? - 1),
+        everywhere: api.get("everywhere")?,
+        breaking: api.get("breaking")?,
+        lava: api.get("lava")?,
+        water: api.get("water")?,
+        decorations,
+        excavated,
+    };
+    if !api.get::<_, bool>("carving")? {
+        return pass.decorate(w, &mut p);
+    }
+    let tile: Function = api.get("tile")?;
+    let value: Function = api.get("strength")?;
+    let height: Function = api.get("height")?;
+    let ([left, top], [right, bottom]) = pass.spawn_bounds();
+    for tx in left..=right {
+        for ty in top..=bottom {
+            if tile.call::<_, bool>((tx, ty))? {
+                pass.spawn_tile(
+                    w,
+                    &mut p,
+                    [tx, ty],
+                    |u, v| Ok(value.call((u, v))?),
+                    |u, v| Ok(height.call((u, v))?),
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn render(api: &Object, excavated: &mut Excavation, decoration: &Decorations) -> Result<()> {
     let seed = api.get::<_, BigInt>("seed")?.to_i64()?;
     let mut w = World {
         min: api.get("min")?,
@@ -125,7 +190,12 @@ fn render(api: &Object) -> Result<()> {
         biome: api.get("biome")?,
         plant: api.get("plant")?,
         states: vec![],
+        present: api.get("present")?,
+        painted: api.get("painted")?,
     };
+    if api.get::<_, bool>("tunnels")? {
+        return tunnels(api, &mut w, seed, excavated, decoration);
+    }
     let carving = api.get::<_, bool>("carving")?;
     let stage = if carving {
         Stage::Carve
@@ -143,7 +213,7 @@ fn render(api: &Object) -> Result<()> {
         glass,
         api.get("breaking")?,
         api.get("leaveWater")?,
-        decorations(api, seed)?,
+        decoration.clone(),
     );
     let mut rng = Random::new(seed.wrapping_add(38));
     let mut palette = NamedPalette::new(seed);
@@ -197,14 +267,24 @@ fn render(api: &Object) -> Result<()> {
     }
     Ok(())
 }
+fn script_error(api: &Object, e: Box<dyn std::error::Error>) -> Error {
+    match e.downcast::<Error>() {
+        Ok(err) => *err,
+        Err(e) => Exception::throw_message(api.ctx(), &e.to_string()),
+    }
+}
 pub fn install(globals: &Object<'_>) -> rquickjs::Result<()> {
     globals.set(
-        "__exportCaverns",
+        "__newCaveExporter",
         Func::from(|api: Object| {
-            render(&api).map_err(|e| match e.downcast::<Error>() {
-                Ok(err) => *err,
-                Err(e) => Exception::throw_message(api.ctx(), &e.to_string()),
-            })
+            let seed = api.get::<_, BigInt>("seed")?.to_i64()?;
+            let decoration = decorations(&api, seed).map_err(|e| script_error(&api, e))?;
+            let mut excavated = Excavation::default();
+            // Repeated addFeatures calls see the same BitSet, as in Java. The
+            // closure holds no JS references and dies with the exporter.
+            Ok::<_, Error>(Func::from(MutFn::from(move |api: Object| {
+                render(&api, &mut excavated, &decoration).map_err(|e| script_error(&api, e))
+            })))
         }),
     )
 }

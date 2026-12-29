@@ -5,6 +5,7 @@ mod world;
 pub use world::CaveWorld;
 pub use decoration::Decorations;
 mod tunnels;
+pub use tunnels::{Excavation, TunnelPass, TunnelWorld};
 use crate::{
     anvil::Result,
     chunk_factory::TerrainPalette,

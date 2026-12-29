@@ -94,41 +94,46 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
     const River=bind("River","exporters.RiverExporter",AbstractLayerExporter,second,features,false,
         exporter=>{exporter.settings ??= new River.RiverSettings();});
     bind("Annotations","exporters.AnnotationsExporter",AbstractLayerExporter,second,features);
-    const exportCaverns=__exportCaverns;
-    delete globalThis.__exportCaverns;
-    function cavernPass(exporter,area,world,carving,chasms) {
-        const {layer,dimension:d,settings:s,platform,decorations,modern}=exporter;
+    const newCaveExporter=__newCaveExporter, cavePasses=new WeakMap();
+    delete globalThis.__newCaveExporter;
+    function cavePass(exporter,area,exported,world,carving,key) {
+        const {layer,dimension:d,settings:s,platform}=exporter;
+        const tunnels=key==="Caves", chasms=key==="Chasms", useChunk=carving && !tunnels;
         const {min,max}=coverLimits(exporter);
-        const everywhere=chasms ? s.getChasmsEverywhereLevel() : s.getCavernsEverywhereLevel();
-        const all=d.getLayerSettings(layer)?.isApplyEverywhere(), empty=builtins.get("Void");
+        const everywhere=s["get"+key+"EverywhereLevel"]();
+        const all=tunnels ? everywhere!==0 : d.getLayerSettings(layer)?.isApplyEverywhere(), empty=builtins.get("Void");
         const biomes=platform.capabilities.contains(Capability.BIOMES_3D) || platform.capabilities.contains(Capability.NAMED_BIOMES);
         const plants=types.get(layers+"plants.Plants").ALL_PLANTS;
         const ids=new Map(), states=[];
-        const materials=new Map([["air",Material.AIR],["water[level=0]",Material.WATER],
-            ["lava[level=0]",Material.LAVA],["glass",Material.GLASS]]);
+        const materials=new Map([["air",Material.AIR],["glass",Material.GLASS],
+            ["water[level=0]",tunnels ? Material.STATIONARY_WATER : Material.WATER],
+            ["lava[level=0]",tunnels ? Material.STATIONARY_LAVA : Material.LAVA]]);
         let tile,chunk;
-        exportCaverns({
-            area,carving,chasms,min,max,bottomless:d.isBottomless(),seed:BigInt(d.getSeed()),
+        cavePasses.get(exporter)({
+            area,exported,carving,chasms,tunnels,everywhere,min,max,bottomless:d.isBottomless(),seed:BigInt(d.getSeed()),
+            dimensionMin:d.getMinHeight(),worldMax:world.getMaxHeight(),
+            present:(cx,cy)=>world.isChunkPresent(cx,cy),
+            painted:(x,y)=>d.getLayerValueAt(layer,x,y)>0,
             minimum:s.getMinimumLevel(),maximum:s.getMaximumLevel(),water:s.getWaterLevel(),
-            lava:s.isFloodWithLava(),glass:s.isGlassCeiling(),breaking:s.isSurfaceBreaking(),
-            leaveWater:s.isLeaveWater(),modern,decorations:decorations?.data ?? null,
+            lava:s.isFloodWithLava(),glass:!tunnels && s.isGlassCeiling(),breaking:s.isSurfaceBreaking(),
+            leaveWater:s.isLeaveWater(),
             tile(tx,ty) {
                 tile=d.getTile(tx,ty);
-                return tile!=null && (all || tile.containsOneOf(layer));
+                return tile!=null && (all || (tunnels ? tile.hasLayer(layer) : tile.containsOneOf(layer)));
             },
             chunk(cx,cy) {
                 if (!world.isChunkPresent(cx,cy)) return false;
                 if (carving) chunk=world.getChunkForEditing(cx,cy);
                 return true;
             },
-            strength:(x,y)=>tile.getBitLayerValue(empty,x,y) ? null : Math.max(everywhere,tile.getLayerValue(layer,x,y)),
+            strength:(x,y)=>!tunnels && tile.getBitLayerValue(empty,x,y) ? null : Math.max(everywhere,tile.getLayerValue(layer,x,y)),
             height:(x,y)=>tile.getIntHeight(x,y),
             ceiling:(x,y)=>tile.getIntHeight(x,y),
             setHeight:(x,y)=>chunk.setHeight(x,y,1),
             terrain:(x,y)=>d.getIntHeightAt(x,y),
             depth:(x,y,h)=>d.getTopLayerDepth(x,y,h),
             read(x,y,z) {
-                const m=carving ? chunk.getMaterial(x&15,z,y&15) : world.getMaterialAt(x,y,z);
+                const m=useChunk ? chunk.getMaterial(x&15,z,y&15) : world.getMaterialAt(x,y,z);
                 if (!ids.has(m)) {
                     ids.set(m,states.length);
                     states.push(blockState(m));
@@ -139,7 +144,7 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
             write(x,y,z,state) {
                 if (!materials.has(state)) materials.set(state,stateMaterial(state));
                 const m=materials.get(state);
-                if (carving) chunk.setMaterial(x&15,z,y&15,m);
+                if (useChunk) chunk.setMaterial(x&15,z,y&15,m);
                 else world.setMaterialAt(x,y,z,m);
             },
             biome(x,y,z,id) {
@@ -165,18 +170,18 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
             return this.decorationEnabled ? fixedSet(CARVE,ADD_FEATURES) : carve();
         },false,exporter=>{
             if (!(exporter.settings instanceof Settings)) exporter.settings=new Settings();
-            const decoration=exporter.decorations=exporter.settings.getCaveDecorationSettings();
-            const modern=exporter.modern=exporter.platform.getAttribute(DefaultPlugin.ATTRIBUTE_MC_VERSION).isAtLeast(Constants.V_1_17);
+            const decoration=exporter.settings.getCaveDecorationSettings();
+            const modern=exporter.platform.getAttribute(DefaultPlugin.ATTRIBUTE_MC_VERSION).isAtLeast(Constants.V_1_17);
+            cavePasses.set(exporter,newCaveExporter({seed:BigInt(exporter.dimension.getSeed()),modern,decorations:decoration?.data ?? null}));
             exporter.decorationEnabled=!!decoration && decoration.constructor.Decoration.values().some(v=>
                 (modern || v.name()==="BROWN_MUSHROOM") && decoration.isEnabled(v));
         });
         type.prototype.render=()=>null;
-        if (key==="Caves") continue;
         type.prototype.carve=function(area,exportedArea,world) {
-            return cavernPass(this,area,world,true,key==="Chasms");
+            return cavePass(this,area,exportedArea,world,true,key);
         };
         type.prototype.addFeatures=function(area,exportedArea,world) {
-            return cavernPass(this,area,world,false,key==="Chasms");
+            return cavePass(this,area,exportedArea,world,false,key);
         };
     }
     const trees=bind(types.get(layers+"TreeLayer"),"exporters.TreesExporter",AbstractLayerExporter,incidental,features,false,
