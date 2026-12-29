@@ -34,7 +34,6 @@ pub(crate) struct PlantLayer {
     check: bool,
     disable_block_rules: bool,
     farmland: bool,
-    variants: Random,
 }
 impl PlantLayer {
     pub fn load(
@@ -124,7 +123,6 @@ impl PlantLayer {
             disable_block_rules: false,
             check: version < 2 || s.int(h, "onlyOnValidBlocks", 1) != 0,
             farmland: s.int(h, "generateTilledDirt", 1) != 0,
-            variants: Random::unseeded(),
         }))
     }
     fn pick(&self, rng: &mut Random) -> (&'static str, i32) {
@@ -176,6 +174,7 @@ impl PlantLayer {
         rng: &mut Random,
     ) -> Result<()> {
         let (name, mut growth) = self.pick(rng);
+        let variant = catalog::Variant::pick(name);
         let kind = foundation(name, w, [x, y, h], self.check);
         // Only addFeatures permits rejected plants when rules are disabled.
         // Incidental apply still requires a valid foundation.
@@ -221,7 +220,10 @@ impl PlantLayer {
                         },
                     );
                 }
-                if kind == Category::Aquatic && !catalog::waterloggable(name) {
+                if kind == Category::Aquatic && {
+                    let bottom = w.p.intern(&variant.state(name, growth, 0))?;
+                    !w.p.properties(bottom).waterloggable
+                } {
                     let available = water - h;
                     if available <= 0 {
                         return Ok(());
@@ -245,7 +247,7 @@ impl PlantLayer {
         if catalog::height(name, growth) > max - z {
             return Ok(());
         }
-        let object = catalog::realise(name, growth, w.p, &mut self.variants)?;
+        let object = variant.object(name, growth, w.p)?;
         w.render(
             &object,
             Placement {

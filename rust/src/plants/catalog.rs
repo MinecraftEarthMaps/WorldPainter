@@ -110,7 +110,7 @@ pub(super) fn height(name: &str, growth: i32) -> i32 {
     }
 }
 
-pub(super) fn waterloggable(name: &str) -> bool {
+fn defaults_to_dry(name: &str) -> bool {
     name.ends_with("_coral")
         || name.ends_with("_coral_fan")
         || matches!(
@@ -124,65 +124,130 @@ pub(super) fn waterloggable(name: &str) -> bool {
         )
 }
 
-pub(super) fn realise(
-    name: &str,
-    growth: i32,
-    p: &mut NamedPalette,
-    random: &mut Random,
-) -> Result<Object> {
-    let len = height(name, growth);
-    let mut blocks = Vec::with_capacity(len as usize);
-    // Plants.RANDOM is independent of the tile-seeded object provider.
-    let face = ["north", "east", "south", "west"][random.bounded(4) as usize];
-    let age = growth - 1;
-    for z in 0..len {
+// Plants.RANDOM is shared across providers and independent of the tile seed.
+fn variant_random(bound: i32) -> i32 {
+    use std::sync::{LazyLock, Mutex};
+    static RANDOM: LazyLock<Mutex<Random>> = LazyLock::new(|| Mutex::new(Random::unseeded()));
+    RANDOM
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .bounded(bound)
+}
+
+/// Pick the realised plant before checking its foundation. Keep these values
+/// when VariableHeightPlant.realise shortens a plant to fit the water column.
+pub(super) struct Variant {
+    face: &'static str,
+    kelp_age: i32,
+}
+impl Variant {
+    pub(super) fn pick(name: &str) -> Self {
+        let face = match name {
+            "pumpkin_stem" | "melon_stem" | "big_dripleaf" | "carved_pumpkin"
+            | "jack_o_lantern" | "vine" | "small_dripleaf" | "pink_petals" | "wildflowers"
+            | "leaf_litter" => ["north", "east", "south", "west"][variant_random(4) as usize],
+            _ => "north",
+        };
+        let kelp_age = if name == "kelp" {
+            variant_random(26)
+        } else {
+            0
+        };
+        Self { face, kelp_age }
+    }
+    pub(super) fn state(&self, name: &str, growth: i32, z: i32) -> String {
+        let face = self.face;
+        let len = height(name, growth);
+        let age = growth - 1;
         let top = z == len - 1;
         let half = if z == 0 { "lower" } else { "upper" };
-        let state=match name{
- "grass"=>crate::materials::legacy_state(31,1),
- "tall_grass"|"large_fern"|"sunflower"|"lilac"|"rose_bush"|"peony"|"tall_seagrass"|"pitcher_plant"=>format!("{name}[half={half}]"),
- "small_dripleaf"=>format!("small_dripleaf[facing={face},half={half},waterlogged=false]"),
- "pitcher_crop"=>format!("pitcher_crop[age={age},half={half}]"),
- "wheat"|"potatoes"|"carrots"|"beetroots"|"sweet_berry_bush"|"nether_wart"|"torchflower_crop"=>format!("{name}[age={age}]"),
- "pumpkin_stem"|"melon_stem"=>format!("{name}[age={age},facing={face}]"),
- "carved_pumpkin"|"jack_o_lantern"=>format!("{name}[facing={face}]"),
- "cactus"|"sugar_cane"=>format!("{name}[age=0]"),
- "chorus_plant" if top=>"chorus_flower[age=0]".into(),
- "chorus_plant"=>crate::materials::legacy_state(199,0),
- "kelp" if top=>format!("kelp[age={}]",random.bounded(26)),
- "kelp"=>"kelp_plant".into(),
- "sea_pickle"=>format!("sea_pickle[pickles={growth},waterlogged=true]"),
- "bamboo"=>{
- let leaves=match z{0=>"none",1|2 if growth<=4=>"small",1|2=>"none",_ if z>=growth-2=>"large",_ if z==growth-3=>"small",_=>"none"};
- format!("bamboo[age={},leaves={leaves},stage=0]",i32::from(growth>4))
- }
- "twisting_vines" if top=>"twisting_vines[age=25]".into(),
- "twisting_vines"|"weeping_vines" if !top=>format!("{name}_plant"),
- "glow_lichen"=>"glow_lichen[down=true,east=false,north=false,south=false,up=false,waterlogged=false,west=false]".into(),
- "big_dripleaf" if !top=>format!("big_dripleaf_stem[facing={face},waterlogged=false]"),
- "big_dripleaf"=>format!("big_dripleaf[facing={face},waterlogged=false]"),
- "vine"=>format!("vine[down={},east={},north={},south={},up=false,west={}]",z==0&&!top,face=="east",face=="north",face=="south",face=="west"),
- "cave_vines"=>format!("{}[berries={}]",if top{"cave_vines"}else{"cave_vines_plant"},random.bounded(4)==0),
- "pink_petals"|"wildflowers"=>format!("{name}[facing={face},flower_amount={growth}]"),
- "leaf_litter"=>format!("leaf_litter[facing={face},segment_amount={growth}]"),
- "pale_hanging_moss"=>format!("pale_hanging_moss[tip={top}]"),
- n if n.ends_with("_sapling")=>format!("{n}[stage=0]"),
- n if waterloggable(n)=>format!("{n}[waterlogged=false]"),
- _=>name.into()
- };
-        blocks.push(Block {
-            pos: [0, 0, z],
-            material: p.intern(&state)?,
-            choices: vec![],
-        });
+        match name {
+            "grass" => crate::materials::legacy_state(31, 1),
+            "tall_grass" | "large_fern" | "sunflower" | "lilac" | "rose_bush" | "peony"
+            | "tall_seagrass" | "pitcher_plant" => format!("{name}[half={half}]"),
+            "small_dripleaf" => {
+                format!("small_dripleaf[facing={face},half={half},waterlogged=false]")
+            }
+            "pitcher_crop" => format!("pitcher_crop[age={age},half={half}]"),
+            "wheat" | "potatoes" | "carrots" | "beetroots" | "sweet_berry_bush" | "nether_wart"
+            | "torchflower_crop" => format!("{name}[age={age}]"),
+            "pumpkin_stem" | "melon_stem" => format!("{name}[age={age},facing={face}]"),
+            "carved_pumpkin" | "jack_o_lantern" => format!("{name}[facing={face}]"),
+            "cactus" | "sugar_cane" => format!("{name}[age=0]"),
+            "chorus_plant" if top => "chorus_flower[age=0]".into(),
+            "chorus_plant" => crate::materials::legacy_state(199, 0),
+            "kelp" if top => format!("kelp[age={}]", self.kelp_age),
+            "kelp" => "kelp_plant".into(),
+            "sea_pickle" => format!("sea_pickle[pickles={growth},waterlogged=true]"),
+            "bamboo" => {
+                let leaves = match z {
+                    0 => "none",
+                    1 | 2 if growth <= 4 => "small",
+                    1 | 2 => "none",
+                    _ if z >= growth - 2 => "large",
+                    _ if z == growth - 3 => "small",
+                    _ => "none",
+                };
+                format!(
+                    "bamboo[age={},leaves={leaves},stage=0]",
+                    i32::from(growth > 4)
+                )
+            }
+            "twisting_vines" if top => "twisting_vines[age=25]".into(),
+            "twisting_vines" | "weeping_vines" if !top => format!("{name}_plant"),
+            "glow_lichen" => concat!(
+                "glow_lichen[down=true,east=false,north=false,",
+                "south=false,up=false,waterlogged=false,west=false]"
+            )
+            .into(),
+            "big_dripleaf" if !top => format!("big_dripleaf_stem[facing={face},waterlogged=false]"),
+            "big_dripleaf" => format!("big_dripleaf[facing={face},waterlogged=false]"),
+            "vine" => format!(
+                "vine[down={},east={},north={},south={},up=false,west={}]",
+                z == 0 && !top,
+                face == "east",
+                face == "north",
+                face == "south",
+                face == "west"
+            ),
+            "cave_vines" => format!(
+                "{}[berries={}]",
+                if top {
+                    "cave_vines"
+                } else {
+                    "cave_vines_plant"
+                },
+                variant_random(4) == 0
+            ),
+            "pink_petals" | "wildflowers" => {
+                format!("{name}[facing={face},flower_amount={growth}]")
+            }
+            "leaf_litter" => format!("leaf_litter[facing={face},segment_amount={growth}]"),
+            "pale_hanging_moss" => format!("pale_hanging_moss[tip={top}]"),
+            n if n.ends_with("_sapling") => format!("{n}[stage=0]"),
+            n if defaults_to_dry(n) => format!("{n}[waterlogged=false]"),
+            _ => name.into(),
+        }
     }
-    Ok(Object {
-        size: [1, 1, len],
-        offset: [0; 3],
-        blocks,
-        entities: vec![],
-        tile_entities: vec![],
-        attributes: Default::default(),
-        replace: None,
-    })
+    pub(super) fn object(&self, name: &str, growth: i32, p: &mut NamedPalette) -> Result<Object> {
+        let len = height(name, growth);
+        let mut blocks = Vec::with_capacity(len as usize);
+        for z in 0..len {
+            let state = self.state(name, growth, z);
+            blocks.push(Block {
+                pos: [0, 0, z],
+                material: p.intern(&state)?,
+                choices: vec![],
+            });
+        }
+        Ok(Object {
+            size: [1, 1, len],
+            offset: [0; 3],
+            blocks,
+            entities: vec![],
+            tile_entities: vec![],
+            attributes: Default::default(),
+            replace: None,
+        })
+    }
 }
