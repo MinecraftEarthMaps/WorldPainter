@@ -276,7 +276,7 @@ impl FirstPassLayerExporter for GroundCover {
                                 || existing.insubstantial)
                         {
                             *old = if self.smooth && eighths < 8 {
-                                p.with_property(id, "layers", &eighths.to_string())?
+                                p.cover_layers(id, eighths as u8)?
                             } else if self.smooth && id == self.full_snow {
                                 self.snow_block
                             } else {

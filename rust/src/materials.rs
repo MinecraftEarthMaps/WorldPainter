@@ -317,6 +317,20 @@ impl NamedPalette {
 }
 
 impl TerrainPalette for NamedPalette {
+    fn cover_layers(&mut self, id: MaterialId, layers: u8) -> Result<MaterialId> {
+        if self.numbered() {
+            // GroundCoverLayerExporter replaces the entire legacy data nibble.
+            let combined = self.numbers()[id as usize].ok_or_else(|| {
+                format!(
+                    "missing legacy block ID for smooth cover {}",
+                    self.state(id)
+                )
+            })?;
+            self.exact_number((combined & !15) | u16::from(layers - 1))
+        } else {
+            self.with_property(id, "layers", &layers.to_string())
+        }
+    }
     fn properties(&self, id: MaterialId) -> Properties {
         NamedPalette::properties(self, id)
     }

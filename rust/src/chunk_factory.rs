@@ -35,6 +35,9 @@ pub trait TerrainPalette {
     fn materials(&self) -> Materials;
     fn properties(&self, id: MaterialId) -> crate::block_properties::Properties;
     fn with_property(&mut self, id: MaterialId, key: &str, value: &str) -> Result<MaterialId>;
+    fn cover_layers(&mut self, id: MaterialId, layers: u8) -> Result<MaterialId> {
+        self.with_property(id, "layers", &layers.to_string())
+    }
     fn material(&mut self, point: Sample) -> Result<MaterialId>;
     /// Floors and the parent dimension share block IDs but can have different terrain seeds.
     fn material_at_seed(&mut self, _seed: i64, point: Sample) -> Result<MaterialId> {
