@@ -270,7 +270,9 @@ impl PostProcessor {
         if self.flow_water || self.flow_lava {
             let mut random = crate::random::Random::unseeded();
             for key in keys {
-                let ticks = self.fluid_ticks(r, key, p, &mut random, bounds);
+                let mut ticks =
+                    std::mem::take(&mut r.chunks.get_mut(&key).unwrap().nbt.fluid_ticks);
+                self.fluid_ticks(r, key, p, &mut random, bounds, &mut ticks);
                 r.chunks.get_mut(&key).unwrap().nbt.fluid_ticks = ticks;
             }
         }
@@ -286,17 +288,20 @@ impl PostProcessor {
         p: &NamedPalette,
         random: &mut crate::random::Random,
         bounds: Bounds,
-    ) -> Vec<fastnbt::Value> {
+        ticks: &mut Vec<fastnbt::Value>,
+    ) {
         use fastnbt::{nbt, Value};
         let c = &r.chunks[&key];
-        let mut ticks = c.nbt.fluid_ticks.clone();
+        // MC115 and MC118 remove the first conflicting tick and append
+        // the replacement. Delay compaction so stored indices remain valid.
+        let mut removed = Vec::new();
         let mut positions = std::collections::HashMap::new();
         for (index, tick) in ticks.iter().enumerate() {
             if let Value::Compound(fields) = tick {
                 if let (Some(Value::Int(x)), Some(Value::Int(y)), Some(Value::Int(z))) =
                     (fields.get("x"), fields.get("y"), fields.get("z"))
                 {
-                    positions.insert((*x, *y, *z), index);
+                    positions.entry((*x, *y, *z)).or_insert(index);
                 }
             }
         }
@@ -343,14 +348,20 @@ impl PostProcessor {
                     let tick =
                         nbt!({"x":x,"y":z,"z":y,"i":fluid,"p":0i32,"t":(random.bounded(30)+1)});
                     if let Some(index) = old {
-                        ticks[index] = tick;
-                    } else {
-                        ticks.push(tick);
+                        removed.push(index);
                     }
+                    ticks.push(tick);
                 }
             }
         }
-        ticks
+        if !removed.is_empty() {
+            let mut keep = vec![true; ticks.len()];
+            for index in removed {
+                keep[index] = false;
+            }
+            let mut keep = keep.into_iter();
+            ticks.retain(|_| keep.next().unwrap());
+        }
     }
     fn column(
         &self,
