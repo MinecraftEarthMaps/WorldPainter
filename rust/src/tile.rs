@@ -143,7 +143,7 @@ impl Tile {
         self.raw_height(x, y) as f32 / 256. + self.min as f32
     }
     pub fn int_height(&self, x: usize, y: usize) -> i32 {
-        (self.height(x, y) + 0.5).floor() as i32
+        (f64::from(self.height(x, y)) + 0.5).floor() as i32
     }
     pub fn set_height(&mut self, x: usize, y: usize, z: f32) {
         self.set_raw_height(x, y, ((z - self.min as f32) * 256.) as i32);
@@ -155,6 +155,17 @@ impl Tile {
                 Elevations::Standard { water, .. } => water[i] as i32,
                 Elevations::Tall { water, .. } => water[i] as i32,
             }
+    }
+    // Tile.getFloodedCount compares raw levels. Its tall-water short is
+    // signed here, whereas getWaterLevel masks the same short with 0xffff.
+    pub(crate) fn flooded_cell(&self, x: usize, y: usize, lava: bool) -> bool {
+        let i = index(x, y);
+        let level = match &self.elevations {
+            Elevations::Standard { water, .. } => i32::from(water[i]),
+            Elevations::Tall { water, .. } => i32::from(water[i] as i16),
+        };
+        let height = self.raw_height(x, y) as f32 / 256.;
+        level > (f64::from(height) + 0.5).floor() as i32 && self.bit(FLOOD_WITH_LAVA, x, y) == lava
     }
     pub fn set_water_level(&mut self, x: usize, y: usize, z: i32) {
         let i = index(x, y);

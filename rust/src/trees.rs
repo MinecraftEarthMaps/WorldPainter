@@ -137,11 +137,10 @@ impl TreesExporter {
             .seed()
             .wrapping_add(x as i64 * 65537 + y as i64 * 4099 + z as i64 + self.hash);
         let mut rng = Random::new(seed);
-        let strength = intensity * 15 / 100;
+        let strength = intensity.wrapping_mul(15) / 100;
         if strength <= 0
-            || rng.bounded(self.chance) > strength.min(self.cap).pow(2)
-            || d.water_at(x, y)
-                .is_some_and(|a| a.wrapping_sub(z - 1) > self.depth)
+            || rng.bounded(self.chance) > strength.min(self.cap).wrapping_pow(2)
+            || d.water_at(x, y).unwrap_or(i32::MIN).wrapping_sub(z - 1) > self.depth
         {
             return Ok(());
         }
@@ -221,6 +220,9 @@ impl TreesExporter {
         let tree = Tree::new(kind, w.palette)?;
         tree.render(w, p, strength, &mut rng)?;
         let (x, y, z) = p;
+        if z > w.max - 2 {
+            return Ok(());
+        }
         let r = (((2 + strength / 3).min(5) + rng.bounded(3)) / 2).min(3);
         for u in x - r..=x + r {
             for v in y - r..=y + r {
@@ -554,15 +556,16 @@ impl Tree {
                             break;
                         }
                         let id = w.id(p);
-                        let state = if w.palette.name(id) == "vine" {
-                            w.palette.state(id)
+                        let vine = if w.palette.name(id) == "vine" {
+                            id
                         } else if w.palette.properties(id).empty {
-                            "vine[down=false,east=false,north=false,south=false,up=false,west=false]"
+                            w.palette.intern("vine[down=false,east=false,north=false,south=false,up=false,west=false]")?
                         } else {
                             break;
                         };
-                        let state = state.replace(&format!("{dir}=false"), &format!("{dir}=true"));
-                        w.place(p, &state)?;
+                        // TreeType.addVine also adds missing faces to partial block states.
+                        let attached = w.palette.with_property(vine, dir, "true")?;
+                        w.region.set_block(u, v, h - i, attached);
                     }
                 }
             }
@@ -624,7 +627,11 @@ impl Tree {
     fn branch(&self, w: &mut World, (x, y, z): Pos, size: i32, rng: &mut Random) -> Result<()> {
         let angle = (rng.fraction() * std::f64::consts::TAU) as f32 as f64;
         let len = (size as f32 / 5.).round() as i32;
-        let axis = if angle.cos().abs() > angle.sin().abs() {
+        let quarter = std::f64::consts::FRAC_PI_4;
+        let axis = if angle < quarter
+            || (angle > 3. * quarter && angle < 5. * quarter)
+            || angle > 7. * quarter
+        {
             "z"
         } else {
             "x"

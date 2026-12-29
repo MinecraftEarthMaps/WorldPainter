@@ -286,41 +286,59 @@ impl Dimension {
         }
     }
     pub fn slope(&self, x: i32, y: i32) -> f32 {
-        if (1..127).contains(&(x & 127))
-            && (1..127).contains(&(y & 127))
-            && self.sample_tile(x >> 7, y >> 7, |_| ()).is_none()
-        {
-            return 0.;
+        if inside_tile(x, y, 1) {
+            return self
+                .sample_tile(x >> 7, y >> 7, |t| {
+                    slope(|dx, dy| t.height(((x & 127) + dx) as usize, ((y & 127) + dy) as usize))
+                })
+                .unwrap_or(0.);
         }
         slope(|dx, dy| self.height_at(x + dx, y + dy))
     }
-    pub fn bit_count(&self, layer: Layer, x: i32, y: i32, r: i32) -> usize {
+    fn count_cells(
+        &self,
+        x: i32,
+        y: i32,
+        r: i32,
+        matches: impl Fn(&Tile, usize, usize) -> bool,
+    ) -> usize {
+        if inside_tile(x, y, r) {
+            return self
+                .sample_tile(x >> 7, y >> 7, |t| {
+                    square(r)
+                        .filter(|&(a, b)| {
+                            matches(t, ((x & 127) + a) as usize, ((y & 127) + b) as usize)
+                        })
+                        .count()
+                })
+                .unwrap_or(0);
+        }
         square(r)
-            .filter(|&(a, b)| self.value(layer, x + a, y + b) != 0)
+            .filter(|&(a, b)| self.sample_cell(x + a, y + b, &matches).unwrap_or(false))
             .count()
+    }
+    pub fn bit_count(&self, layer: Layer, x: i32, y: i32, r: i32) -> usize {
+        self.count_cells(x, y, r, |t, u, v| t.bit(layer, u, v))
     }
     pub fn flooded_count(&self, x: i32, y: i32, r: i32, lava: bool) -> usize {
-        square(r)
-            .filter(|&(a, b)| {
-                self.sample_cell(x + a, y + b, |t, u, v| {
-                    t.water_level(u, v) > t.int_height(u, v) && t.bit(FLOOD_WITH_LAVA, u, v) == lava
-                })
-                .unwrap_or(false)
-            })
-            .count()
+        if inside_tile(x, y, r) {
+            return self.count_cells(x, y, r, |t, u, v| t.flooded_cell(u, v, lava));
+        }
+        self.count_cells(x, y, r, |t, u, v| {
+            t.water_level(u, v) > t.int_height(u, v) && t.bit(FLOOD_WITH_LAVA, u, v) == lava
+        })
     }
     pub fn distance_to_edge(&self, layer: Layer, x: i32, y: i32, max: f32) -> f32 {
-        let mut best = max * max;
-        for (a, b) in square(max.ceil() as i32) {
-            let d = (a as f32).powi(2) + (b as f32).powi(2);
-            if d < best && self.value(layer, x + a, y + b) == 0 {
-                best = d;
-                if best == 0. {
-                    break;
-                }
-            }
+        if inside_tile(x, y, max.ceil() as i32) {
+            return self
+                .sample_tile(x >> 7, y >> 7, |t| {
+                    edge_distance(max, |a, b| {
+                        t.bit(layer, ((x & 127) + a) as usize, ((y & 127) + b) as usize)
+                    })
+                })
+                .unwrap_or(0.);
         }
-        best.sqrt()
+        edge_distance(max, |a, b| self.value(layer, x + a, y + b) != 0)
     }
     pub fn auto_biome(&self, x: i32, y: i32, default: u8) -> u8 {
         self.sample_cell(x, y, |t, u, v| self.tile_biome(t, u, v, default))
@@ -398,6 +416,40 @@ impl Dimension {
         })
         .unwrap_or(default)
     }
+}
+
+fn inside_tile(x: i32, y: i32, radius: i32) -> bool {
+    let interior = radius..=127 - radius;
+    interior.contains(&(x & 127)) && interior.contains(&(y & 127))
+}
+
+// Dimension.doGetDistanceToEdge and Tile.getDistanceToEdge visit each
+// square ring from its axes outward. The first gap is the closest in that ring.
+fn edge_distance(max: f32, set: impl Fn(i32, i32) -> bool) -> f32 {
+    if !set(0, 0) {
+        return 0.;
+    }
+    let mut distance = max;
+    for i in 1..=max.ceil() as i32 {
+        if i as f32 >= distance {
+            break;
+        }
+        if !set(-i, 0) || !set(i, 0) || !set(0, -i) || !set(0, i) {
+            return i as f32;
+        }
+        for d in 1..=i {
+            if !set(-i, -d)
+                || !set(d, -i)
+                || !set(i, d)
+                || !set(-d, i)
+                || (d < i && (!set(-i, d) || !set(-d, -i) || !set(i, -d) || !set(d, i)))
+            {
+                distance = distance.min(((i as f64).powi(2) + (d as f64).powi(2)).sqrt() as f32);
+                break;
+            }
+        }
+    }
+    distance
 }
 
 fn square(radius: i32) -> impl Iterator<Item = (i32, i32)> {
