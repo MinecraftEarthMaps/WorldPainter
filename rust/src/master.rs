@@ -7,10 +7,7 @@ use crate::{
     dimension::Dimension,
     object_stream::Handle,
     perlin::PerlinNoise,
-    tile::{
-        DataSize, Layer, Tile, ANNOTATIONS, BIOME, FLOOD_WITH_LAVA, GARDEN_CATEGORY, NOT_PRESENT,
-        READ_ONLY,
-    },
+    tile::{Layer, Tile, ANNOTATIONS, BIOME, FLOOD_WITH_LAVA, GARDEN_CATEGORY, NOT_PRESENT},
     world_io::{ProjectDimension, World2},
 };
 use std::{
@@ -171,9 +168,7 @@ impl Master {
     pub fn flatten(&self, tx: i32, ty: i32, detail: Option<&Tile>) -> Tile {
         let d = &self.source;
         let (min, max) = d.build_limits();
-        let mut t = detail
-            .cloned()
-            .unwrap_or_else(|| Tile::new(tx, ty, min, max));
+        let mut t = Tile::new(tx, ty, min, max);
         let (x0, y0) = (tx * 8, ty * 8);
         let (xs, ys) = (Axis::tile(tx), Axis::tile(ty));
         let heights = Grid::new(x0, y0, |x, y| {
@@ -195,71 +190,60 @@ impl Master {
             })
             .collect();
         let mut rng = crate::random::Random::unseeded();
-        let old = t.layers().collect::<Vec<_>>();
-        for cx in 0..8 {
-            for cy in 0..8 {
-                if let Some(original) = detail {
-                    if original.bit(READ_ONLY, cx * 16, cy * 16)
-                        || !original.bit(NOT_PRESENT, cx * 16, cy * 16)
-                    {
-                        continue;
+        // ScalingHelper.createScaledTile runs the entire theme in factory
+        // order before overlaying any saved layer, including chunk-wide bits.
+        for (u, a) in xs.iter().enumerate() {
+            for (v, b) in ys.iter().enumerate() {
+                let x = a.scaled;
+                let y = b.scaled;
+                let base = self
+                    .factory
+                    .height
+                    .as_ref()
+                    .map_or_else(
+                        || d.height_at(x as i32, y as i32),
+                        |map| map.sample_scaled(x, y) as f32,
+                    )
+                    .clamp(min as f32, (max - 1) as f32);
+                self.factory.apply(&mut t, u, v, base, &mut rng);
+            }
+        }
+        let mut missing = [[0u16; 8]; 8];
+        for (u, &a) in xs.iter().enumerate() {
+            for (v, &b) in ys.iter().enumerate() {
+                let x = a.scaled;
+                let y = b.scaled;
+                // Java casts scaled coordinates towards zero for discrete samples.
+                let Some((src, i, j)) = d.at(x as i32, y as i32) else {
+                    missing[u >> 4][v >> 4] += 1;
+                    continue;
+                };
+
+                let h = heights.sample(a, b) as f32;
+                t.set_height(u, v, h);
+                t.set_water_level(u, v, src.water_level(i, j));
+                t.set_terrain(u, v, src.terrain(i, j));
+                for (l, grid) in &maps {
+                    let value = if let Some(grid) = grid {
+                        (grid.sample(a, b) + 0.5).floor() as u8
+                    } else {
+                        src.value(*l, i, j)
+                    };
+                    if value != l.default {
+                        t.set_value(*l, u, v, value);
                     }
                 }
-                // ScalingHelper starts from a fully themed factory tile. Complete
-                // this chunk before overlaying saved layers so a later theme
-                // sample cannot clear a BIT_PER_CHUNK painted by the overlay.
-                for u in cx * 16..cx * 16 + 16 {
-                    for v in cy * 16..cy * 16 + 16 {
-                        for &l in &old {
-                            if l.size != DataSize::BitPerChunk || u % 16 == 0 && v % 16 == 0 {
-                                t.clear_layer_at(l, u, v);
-                            }
-                        }
-                        let x = xs[u].scaled;
-                        let y = ys[v].scaled;
-                        let base = self
-                            .factory
-                            .height
-                            .as_ref()
-                            .map_or_else(
-                                || d.height_at(x as i32, y as i32),
-                                |map| map.sample_scaled(x, y) as f32,
-                            )
-                            .clamp(min as f32, (max - 1) as f32);
-                        self.factory.apply(&mut t, u, v, base, &mut rng);
-                    }
-                }
-                let mut missing = 0;
-                for u in cx * 16..cx * 16 + 16 {
-                    for v in cy * 16..cy * 16 + 16 {
-                        let x = xs[u].scaled;
-                        let y = ys[v].scaled;
-                        // Java casts scaled coordinates towards zero for discrete samples.
-                        let Some((src, i, j)) = d.at(x as i32, y as i32) else {
-                            missing += 1;
-                            continue;
-                        };
-                        let (a, b) = (xs[u], ys[v]);
-                        let h = heights.sample(a, b) as f32;
-                        t.set_height(u, v, h);
-                        t.set_water_level(u, v, src.water_level(i, j));
-                        t.set_terrain(u, v, src.terrain(i, j));
-                        for (l, grid) in &maps {
-                            let value = if let Some(grid) = grid {
-                                (grid.sample(a, b) + 0.5).floor() as u8
-                            } else {
-                                src.value(*l, i, j)
-                            };
-                            if value != l.default {
-                                t.set_value(*l, u, v, value);
-                            }
-                        }
-                    }
-                }
-                if missing == 256 {
+            }
+        }
+        for (cx, column) in missing.iter().enumerate() {
+            for (cy, &count) in column.iter().enumerate() {
+                if count == 256 {
                     t.set_value(NOT_PRESENT, cx * 16, cy * 16, 1);
                 }
             }
+        }
+        if let Some(original) = detail {
+            t.overlay_detail(original);
         }
         t
     }

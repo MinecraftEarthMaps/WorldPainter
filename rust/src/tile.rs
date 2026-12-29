@@ -222,6 +222,53 @@ impl Tile {
     pub fn clear_layer_at(&mut self, layer: Layer, x: usize, y: usize) {
         self.set_value(layer, x, y, layer.default)
     }
+    /// FlatteningTile exposes the union of layer keys, even where a
+    /// higher-priority tile supplies all values for a particular chunk.
+    pub(crate) fn overlay_detail(&mut self, detail: &Tile) {
+        for key in detail.layers() {
+            self.layers.entry(key).or_insert_with(|| key.storage());
+        }
+        for cx in 0..8 {
+            for cy in 0..8 {
+                let (x, y) = (cx * 16, cy * 16);
+                if detail.bit(NOT_PRESENT, x, y) && !detail.bit(READ_ONLY, x, y) {
+                    continue;
+                }
+                for u in x..x + 16 {
+                    for v in y..y + 16 {
+                        self.set_raw_height(u, v, detail.raw_height(u, v));
+                        self.set_water_level(u, v, detail.water_level(u, v));
+                        self.set_terrain(u, v, detail.terrain(u, v));
+                    }
+                }
+                // Each 16-block row starts on a byte boundary for all
+                // per-block storage formats. Missing layers use their defaults.
+                for (&key, data) in &mut self.layers {
+                    let src = detail.layers.get(&key);
+                    if key.size == DataSize::BitPerChunk {
+                        let mask = 1 << cx;
+                        data[cy] = (data[cy] & !mask) | src.map_or(0, |bits| bits[cy] & mask);
+                        continue;
+                    }
+                    let width = data.len() / SIZE / 8;
+                    let default = if key.size == DataSize::Nibble {
+                        key.default * 17
+                    } else {
+                        key.default
+                    };
+                    for row in y..y + 16 {
+                        let start = key.address(x, row).0;
+                        let bytes = start..start + width;
+                        if let Some(src) = src {
+                            data[bytes.clone()].copy_from_slice(&src[bytes]);
+                        } else {
+                            data[bytes].fill(default);
+                        }
+                    }
+                }
+            }
+        }
+    }
     pub fn chunk_present(&self, x: usize, y: usize) -> bool {
         !self.bit(READ_ONLY, x, y) && !self.bit(NOT_PRESENT, x, y)
     }

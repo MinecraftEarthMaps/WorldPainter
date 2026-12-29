@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! HeightMapTileFactory and SimpleTheme defaults for new and scaled tiles.
 use super::*;
-use crate::{object_stream::Node, random::Random, terrain::Terrain};
+use crate::{object_stream::Node, random::Random, terrain::Terrain, tile::DataSize};
 
 pub(super) enum Theme {
     Simple(Simple),
