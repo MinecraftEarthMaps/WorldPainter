@@ -87,6 +87,24 @@ impl Chunk {
         }
         let level = ((height >> 2) - (self.min >> 2)) as usize;
         let cell = ((x & 15) / 4 + (y & 12)) as usize;
+        if let Some(sections) = &mut self.nbt.biome_sections {
+            let section = level / 4;
+            if !sections[section] {
+                sections[section] = true;
+                // MC118AnvilChunk sets the entire section to the first
+                // named biome. MC115AnvilChunk allocates a zeroed int array.
+                if self.nbt.named_biomes {
+                    let first = section * 4;
+                    self.biomes[first..first + 4].fill([id; 16]);
+                    if let Some(name) = name {
+                        for i in section * 64..section * 64 + 64 {
+                            self.nbt.biome_names.insert(i as i32, name.to_owned());
+                        }
+                    }
+                    return;
+                }
+            }
+        }
         self.biomes[level][cell] = id;
         let key = (level * 16 + cell) as i32;
         if let Some(name) = name {
@@ -173,6 +191,7 @@ pub struct WorldPainterChunkFactory<'a> {
     pub supports_population: bool,
     pub(crate) column_biomes: bool,
     pub(crate) numbered_biomes: bool,
+    pub(crate) named_biomes: bool,
     pub max_height: i32,
     cane: PerlinNoise,
     pub(crate) exporters: Vec<Box<dyn FirstPassLayerExporter + 'a>>,
@@ -193,6 +212,7 @@ impl<'a> WorldPainterChunkFactory<'a> {
             supports_population: false,
             column_biomes: false,
             numbered_biomes: false,
+            named_biomes: true,
             max_height: dimension.build_limits().1,
             cane: PerlinNoise::new(dimension.seed().wrapping_add(127411424)),
             exporters: vec![],

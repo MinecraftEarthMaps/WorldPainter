@@ -128,6 +128,10 @@ pub fn packed(
 
 #[derive(Default)]
 pub struct ChunkData {
+    // Ordinary chunks have full biome coverage. Ceiling-only chunks start
+    // without a biome array and allocate it on the first feature write.
+    pub(crate) biome_sections: Option<Vec<bool>>,
+    pub(crate) named_biomes: bool,
     // Source dimensions may assign different names to the same custom ID.
     // Keys are cell offsets from the chunk bottom, in Y/Z/X order.
     pub(crate) biome_names: HashMap<i32, String>,
@@ -143,6 +147,26 @@ pub struct ChunkData {
     pub light_on: bool,
     pub last_update: i64,
     pub inhabited_time: i64,
+}
+
+impl ChunkData {
+    pub(crate) fn write_legacy_biomes(&self, tag: &mut Value, biomes: Value) -> Result<()> {
+        if self
+            .biome_sections
+            .as_ref()
+            .is_some_and(|mask| !mask.iter().any(|&v| v))
+        {
+            return Ok(());
+        }
+        let Value::Compound(root) = tag else {
+            return Err("invalid Anvil chunk".into());
+        };
+        let Some(Value::Compound(level)) = root.get_mut("Level") else {
+            return Err("missing Anvil Level".into());
+        };
+        level.insert("Biomes".into(), biomes);
+        Ok(())
+    }
 }
 
 pub(crate) fn block_state(state: &str) -> Result<Value> {
@@ -188,35 +212,36 @@ impl AnvilWriter {
         let extra = &c.nbt;
         for y in c.min / 16..c.max / 16 {
             let base = (16 * y - c.min) as usize;
-            let blocks = packed(
-                (base..base + 16).flat_map(|h| c.columns.iter().map(move |col| col[h])),
-                4,
-                |id| block_state(palette.state(id)),
-            )?;
-            let mut names = Vec::new();
-            let mut ids = Vec::with_capacity(64);
-            for (i, &id) in c.biomes[base / 4..base / 4 + 4]
-                .iter()
-                .flatten()
-                .enumerate()
+            let mut fields = HashMap::from([("Y".into(), Value::Byte(y.try_into()?))]);
+            let mut has_biomes = false;
+            if extra
+                .biome_sections
+                .as_ref()
+                .is_none_or(|sections| sections[base / 16])
             {
-                let cell = (base * 4 + i) as i32;
-                let name = modern_id(id)
-                    .or_else(|| extra.biome_names.get(&cell).map(String::as_str))
-                    .or_else(|| self.custom_biomes.get(&id).map(String::as_str))
-                    .ok_or_else(|| format!("unregistered biome {id}"))?;
-                let i = names.iter().position(|&n| n == name).unwrap_or_else(|| {
-                    names.push(name);
-                    names.len() - 1
-                });
-                ids.push(i as u16);
+                let mut names = Vec::new();
+                let mut ids = Vec::with_capacity(64);
+                for (i, &id) in c.biomes[base / 4..base / 4 + 4]
+                    .iter()
+                    .flatten()
+                    .enumerate()
+                {
+                    let cell = (base * 4 + i) as i32;
+                    let name = modern_id(id)
+                        .or_else(|| extra.biome_names.get(&cell).map(String::as_str))
+                        .or_else(|| self.custom_biomes.get(&id).map(String::as_str))
+                        .ok_or_else(|| format!("unregistered biome {id}"))?;
+                    let i = names.iter().position(|&n| n == name).unwrap_or_else(|| {
+                        names.push(name);
+                        names.len() - 1
+                    });
+                    ids.push(i as u16);
+                }
+                let biomes = packed(ids, 1, |i| Ok(Value::String(names[i as usize].into())))?;
+                has_biomes = names.as_slice() != ["minecraft:plains"];
+                fields.insert("biomes".into(), biomes);
             }
-            let biomes = packed(ids, 1, |i| Ok(Value::String(names[i as usize].into())))?;
-            let mut fields = HashMap::from([
-                ("Y".into(), Value::Byte(y.try_into()?)),
-                ("block_states".into(), blocks),
-                ("biomes".into(), biomes),
-            ]);
+            let mut lit = false;
             for (key, light) in [
                 ("SkyLight", &extra.sky_light),
                 ("BlockLight", &extra.block_light),
@@ -225,10 +250,26 @@ impl AnvilWriter {
                     if bytes.len() != 2048 {
                         return Err("invalid light section size".into());
                     }
+                    lit |= bytes.iter().any(|&b| b != 0);
                     fields.insert(key.into(), Value::ByteArray(bytes.clone()));
                 }
             }
-            sections.push(Value::Compound(fields));
+            // MC118AnvilChunk.toMultipleNBT drops empty sections whose
+            // only biome is plains, but keeps air carrying other biomes.
+            if has_biomes
+                || lit
+                || c.columns
+                    .iter()
+                    .any(|col| col[base..base + 16].iter().any(|&id| id != 0))
+            {
+                let blocks = packed(
+                    (base..base + 16).flat_map(|h| c.columns.iter().map(move |col| col[h])),
+                    4,
+                    |id| block_state(palette.state(id)),
+                )?;
+                fields.insert("block_states".into(), blocks);
+                sections.push(Value::Compound(fields));
+            }
         }
         let status = if c.terrain_populated {
             "full"

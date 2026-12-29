@@ -150,13 +150,13 @@ fn anvil_chunk(c: &Chunk, ids: &[Option<u16>], p: &NamedPalette) -> Result<Value
             .collect(),
     );
     let heights = IntArray::new(c.heights.to_vec());
-    Ok(
-        nbt!({"Level":{"xPos":c.x,"zPos":c.z,"Sections":sections,"Biomes":biomes,
-            "HeightMap":heights,"Entities":(&extra.entities),"TileEntities":(&extra.block_entities),
-            "LastUpdate":extra.last_update,"InhabitedTime":extra.inhabited_time,
-            "LightPopulated":(extra.light_on as i8),"TerrainPopulated":(c.terrain_populated as i8)
-        }}),
-    )
+    let mut tag = nbt!({"Level":{"xPos":c.x,"zPos":c.z,"Sections":sections,
+        "HeightMap":heights,"Entities":(&extra.entities),"TileEntities":(&extra.block_entities),
+        "LastUpdate":extra.last_update,"InhabitedTime":extra.inhabited_time,
+        "LightPopulated":(extra.light_on as i8),"TerrainPopulated":(c.terrain_populated as i8)
+    }});
+    extra.write_legacy_biomes(&mut tag, Value::ByteArray(biomes))?;
+    Ok(tag)
 }
 pub(crate) fn write_region(
     dir: &Path,

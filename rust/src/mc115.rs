@@ -81,12 +81,14 @@ fn chunk(c: &Chunk, p: &NamedPalette) -> Result<Value> {
     }
     let biomes = IntArray::new(c.biomes.iter().flatten().map(|&id| i32::from(id)).collect());
     let extra = &c.nbt;
-    Ok(nbt!({"DataVersion":2230,"Level":{
-        "xPos":c.x,"zPos":c.z,"Status":"full","Sections":sections,"Biomes":biomes,
+    let mut tag = nbt!({"DataVersion":2230,"Level":{
+        "xPos":c.x,"zPos":c.z,"Status":"full","Sections":sections,
         "Entities":(&extra.entities),"TileEntities":(&extra.block_entities),
         "LiquidTicks":(&extra.fluid_ticks),"LastUpdate":extra.last_update,
         "isLightOn":(extra.light_on as i8),"InhabitedTime":extra.inhabited_time
-    }}))
+    }});
+    extra.write_legacy_biomes(&mut tag, Value::IntArray(biomes))?;
+    Ok(tag)
 }
 pub(crate) fn write_region(
     dir: &Path,

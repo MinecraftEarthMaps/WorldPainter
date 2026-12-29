@@ -42,6 +42,8 @@ struct Record {
     light_on: i8,
     biomes: ByteArray,
     names: Vec<BiomeName>,
+    coverage: ByteArray,
+    named: i8,
     columns: ByteArray,
     populated: i8,
     land: i32,
@@ -74,6 +76,15 @@ impl Record {
             sky: sections(c.nbt.sky_light),
             light: sections(c.nbt.block_light),
             light_on: c.nbt.light_on as i8,
+            coverage: ByteArray::new(
+                c.nbt
+                    .biome_sections
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(i8::from)
+                    .collect(),
+            ),
+            named: c.nbt.named_biomes as i8,
             heights: IntArray::new(c.heights.to_vec()),
             names: c
                 .nbt
@@ -130,6 +141,9 @@ impl Record {
             water_area: self.water.try_into()?,
             nbt: crate::mc118::ChunkData {
                 column_ids,
+                biome_sections: (!self.coverage.is_empty())
+                    .then(|| self.coverage.iter().map(|&v| v != 0).collect()),
+                named_biomes: self.named != 0,
                 biome_names: self.names.into_iter().map(|b| (b.cell, b.name)).collect(),
                 sky_light: self.sky.into_iter().map(|s| (s.level, s.values)).collect(),
                 block_light: self

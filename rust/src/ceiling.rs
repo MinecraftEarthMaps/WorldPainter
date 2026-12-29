@@ -3,7 +3,6 @@
 use crate::{
     anvil::Result,
     chunk_factory::{Chunk, MaterialId, TerrainPalette, WorldPainterChunkFactory},
-    dimension::Realm,
     export::{Region, SecondPassLayerExporter, Stage},
     materials::NamedPalette,
 };
@@ -123,26 +122,26 @@ impl Ceiling<'_> {
         let min = source.min;
         let span = (self.height - min) as usize;
         let overwrite_top = !self.factory.dimension.bottomless;
-        let dest = r.chunks.entry((source.x, source.z)).or_insert_with(|| {
-            let default = match self.factory.dimension.realm {
-                Realm::Normal => 1,
-                Realm::Nether => 8,
-                Realm::End => 9,
-            };
-            Chunk {
+        let dest = r
+            .chunks
+            .entry((source.x, source.z))
+            .or_insert_with(|| Chunk {
                 x: source.x,
                 z: source.z,
                 min,
                 max: source.max,
                 columns: vec![vec![p.materials().air; (source.max - min) as usize]; 256],
-                biomes: vec![[default; 16]; source.biomes.len()],
+                biomes: vec![[0; 16]; source.biomes.len()],
                 heights: [min; 256],
                 terrain_populated: true,
-                nbt: Default::default(),
+                nbt: crate::mc118::ChunkData {
+                    biome_sections: Some(vec![false; source.biomes.len().div_ceil(4)]),
+                    named_biomes: self.factory.named_biomes,
+                    ..Default::default()
+                },
                 land_area: 0,
                 water_area: 0,
-            }
-        });
+            });
         for (column, ceiling) in dest.columns.iter_mut().zip(&source.columns) {
             for i in usize::from(!bottomless && !(span == 1 && overwrite_top))..span {
                 let old = p.properties(column[i]);

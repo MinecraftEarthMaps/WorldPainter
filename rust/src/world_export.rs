@@ -384,6 +384,7 @@ impl World2 {
         let version = self.export_version()?;
         factory.supports_population = version >= 2860 || version <= 1343;
         factory.numbered_biomes = version == 1343;
+        factory.named_biomes = version >= 2860;
         factory.column_biomes = version == 2230;
         factory.top_relative = s.string_field(h, "topLayerAnchor") == Some("TERRAIN");
         factory.subsurface_relative = s.string_field(h, "subsurfaceLayerAnchor") == Some("TERRAIN");
