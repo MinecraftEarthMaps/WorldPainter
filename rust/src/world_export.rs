@@ -18,7 +18,7 @@ use std::{
     fs::{self, File},
     io::Write,
     path::Path,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 pub mod backup;
@@ -72,6 +72,8 @@ impl LayerScope {
 }
 
 pub struct ExportReport {
+    /// From export validation to closing level.dat, excluding project loading.
+    pub elapsed: Duration,
     pub dimensions: BTreeMap<i32, ExportStats>,
     pub pending: BTreeSet<String>,
 }
@@ -584,6 +586,7 @@ impl World2 {
         name: &str,
         options: &WorldExportSettings,
     ) -> Result<ExportReport> {
+        let started = Instant::now();
         options.validate(self)?;
         let version = self.export_version()?;
         let time = SystemTime::now().duration_since(UNIX_EPOCH)?;
@@ -674,6 +677,16 @@ impl World2 {
                 2 => path.join("DIM1"),
                 _ => return Err("unsupported realm".into()),
             };
+            // JavaWorldExporter creates each provider directory even if no
+            // chunk ultimately supplies data for that type.
+            let mut folders = vec![dir.join("region")];
+            if version >= 2860 {
+                folders.push(dir.join("entities"));
+            }
+            for folder in &folders {
+                fs::create_dir_all(folder)?;
+            }
+            let dimension_started = Instant::now();
             let h = project.source;
             let selected = options.selected_tiles();
             let selection = selected.as_ref();
@@ -738,7 +751,7 @@ impl World2 {
             let properties = crate::lighting::BlockPropertiesCalculator::load(s, h)
                 .for_version(version)
                 .with_settings(options);
-            let stats = export_pipeline(
+            let mut stats = export_pipeline(
                 &mut factory,
                 selection,
                 &mut palette,
@@ -766,6 +779,15 @@ impl World2 {
                     }
                 }),
             )?;
+            stats.elapsed = dimension_started.elapsed();
+            for folder in folders {
+                for entry in fs::read_dir(folder)? {
+                    let metadata = entry?.metadata()?;
+                    if metadata.is_file() {
+                        stats.region_bytes += metadata.len();
+                    }
+                }
+            }
             dimensions.insert(a.dim, stats);
         }
         for a in self.dimensions.keys().filter(|a| {
@@ -782,6 +804,7 @@ impl World2 {
         )?;
         drop(level_file);
         Ok(ExportReport {
+            elapsed: started.elapsed(),
             dimensions,
             pending,
         })

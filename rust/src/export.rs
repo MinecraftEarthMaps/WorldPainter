@@ -14,6 +14,7 @@ use rayon::prelude::*;
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     path::Path,
+    time::{Duration, Instant},
 };
 
 pub type Coordinates = (i32, i32);
@@ -174,6 +175,10 @@ pub trait SecondPassLayerExporter: dyn_clone::DynClone + Send {
     fn required_layer(&self) -> Option<Layer> {
         None
     }
+    /// Minimum layers still contribute to the same layer's statistics.
+    fn timing_layer(&self) -> Option<Layer> {
+        self.required_layer()
+    }
     fn priority(&self) -> i32;
     fn order(&self) -> crate::layer_order::LayerOrder<&str> {
         crate::layer_order::LayerOrder::builtin(
@@ -203,12 +208,51 @@ pub trait SecondPassLayerExporter: dyn_clone::DynClone + Send {
     ) -> Result<()>;
 }
 
+/// ChunkFactory.Stats keys. Timings sum worker durations and may overlap.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum ExportStage {
+    Terrain,
+    Layer(Layer),
+    BorderChunks,
+    PostProcessing,
+    BlockProperties,
+    DiskWriting,
+    Fixups,
+}
+
 #[derive(Default)]
 pub struct ExportStats {
+    /// Wall time, including setup and all outstanding writes.
+    pub elapsed: Duration,
+    pub timings: BTreeMap<ExportStage, Duration>,
+    /// Combined lengths of the dimension's region and entity files.
+    pub region_bytes: u64,
     pub chunks: u64,
     pub land_area: u64,
     pub water_area: u64,
     pub surface_area: u64,
+}
+
+impl ExportStats {
+    pub(crate) fn record(&mut self, stage: ExportStage, duration: Duration) {
+        *self.timings.entry(stage).or_default() += duration;
+    }
+
+    pub(crate) fn render_layer(
+        &mut self,
+        layer: &mut dyn SecondPassLayerExporter,
+        stage: Stage,
+        d: &Dimension,
+        r: &mut Region,
+        p: &mut NamedPalette,
+    ) -> Result<()> {
+        let start = Instant::now();
+        layer.render(stage, d, r, p)?;
+        if let Some(key) = layer.timing_layer() {
+            self.record(ExportStage::Layer(key), start.elapsed());
+        }
+        Ok(())
+    }
 }
 
 pub(crate) struct TileSelection<'a> {
@@ -355,6 +399,7 @@ pub(crate) fn export_pipeline(
     threads: Option<usize>,
     mut output: Output<'_>,
 ) -> Result<ExportStats> {
+    let started = Instant::now();
     let properties = properties.filter(|p| p.enabled());
     let mut stats = ExportStats::default();
     layers.sort_by(|a, b| a.order().compare(b.order()));
@@ -442,7 +487,11 @@ pub(crate) fn export_pipeline(
                         .and_then(|mut result| {
                             if let Some(write) = direct {
                                 if result.stats.chunks != 0 {
+                                    let start = Instant::now();
                                     write(&mut result.region, &w.palette)?;
+                                    result
+                                        .stats
+                                        .record(ExportStage::DiskWriting, start.elapsed());
                                 }
                                 result.region.chunks.clear();
                             }
@@ -474,6 +523,11 @@ pub(crate) fn export_pipeline(
             stats.land_area += totals.land_area;
             stats.water_area += totals.water_area;
             stats.surface_area += totals.surface_area;
+            if save_region {
+                for (stage, duration) in totals.timings {
+                    stats.record(stage, duration);
+                }
+            }
             if save_region || !jobs.is_empty() {
                 if let Some(store) = staged.as_mut() {
                     if save_region {
@@ -516,6 +570,7 @@ pub(crate) fn export_pipeline(
                             .push((region.coords, jobs));
                     }
                     if save_region {
+                        let start = Instant::now();
                         if let Some(pool) = &pool {
                             let translation = workers[slot].translation(palette)?;
                             store.put_region(region, pool, translation)?;
@@ -526,9 +581,12 @@ pub(crate) fn export_pipeline(
                                 }
                             }
                         }
+                        stats.record(ExportStage::DiskWriting, start.elapsed());
                     }
                 } else if save_region && direct.is_none() {
+                    let start = Instant::now();
                     output.write(&mut region, palette)?;
+                    stats.record(ExportStage::DiskWriting, start.elapsed());
                 }
             }
             // Even an empty region can release waiting batches. The map
@@ -537,6 +595,7 @@ pub(crate) fn export_pipeline(
                 waiting.drain_ready(&mut ready);
                 let store = staged.as_mut().expect("only staged regions queue fixups");
                 for (coords, jobs) in ready {
+                    let start = Instant::now();
                     let mut window = Region::new(coords);
                     let mut touched = HashSet::new();
                     // Reuse master terrain for the region and its usual object overhang.
@@ -594,11 +653,14 @@ pub(crate) fn export_pipeline(
                             );
                         }
                     }
+                    stats.record(ExportStage::Fixups, start.elapsed());
+                    let flush = Instant::now();
                     for (key, c) in window.chunks {
                         if touched.contains(&key) {
                             store.put(c)?;
                         }
                     }
+                    stats.record(ExportStage::DiskWriting, flush.elapsed());
                 }
             }
         }
@@ -609,28 +671,37 @@ pub(crate) fn export_pipeline(
             // Only the final owner chunks are encoded. Stage reads share a
             // cursor, while inflation, normalisation and writing are independent.
             let source = std::sync::Mutex::new(store);
-            pool.install(|| {
-                generated.par_iter().try_for_each(|&coords| {
-                    let records = source
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .read_owner(coords)
-                        .map_err(|e| format!("reading region {coords:?}: {e}"))?;
-                    let mut region = records
-                        .decode()
-                        .map_err(|e| format!("decoding region {coords:?}: {e}"))?;
-                    write(&mut region, palette)
-                        .map_err(|e| format!("saving region {coords:?}: {e}"))
-                })
+            let writing = pool.install(|| {
+                generated
+                    .par_iter()
+                    .map(|&coords| {
+                        let records = source
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .read_owner(coords)
+                            .map_err(|e| format!("reading region {coords:?}: {e}"))?;
+                        let mut region = records
+                            .decode()
+                            .map_err(|e| format!("decoding region {coords:?}: {e}"))?;
+                        let start = Instant::now();
+                        write(&mut region, palette)
+                            .map_err(|e| format!("saving region {coords:?}: {e}"))?;
+                        Ok::<_, String>(start.elapsed())
+                    })
+                    .try_reduce(Duration::default, |a, b| Ok(a + b))
             })?;
+            stats.record(ExportStage::DiskWriting, writing);
         } else {
             for coords in generated {
                 let mut region = Region::new(coords);
                 let (x, y) = (coords.0 * 32, coords.1 * 32);
                 store.load(&mut region, [x - 1, y - 1, x + 32, y + 32])?;
+                let start = Instant::now();
                 output.write(&mut region, palette)?;
+                stats.record(ExportStage::DiskWriting, start.elapsed());
             }
         }
     }
+    stats.elapsed = started.elapsed();
     Ok(stats)
 }

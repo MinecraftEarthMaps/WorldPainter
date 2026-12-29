@@ -224,6 +224,9 @@ impl Tunnels {
     }
 }
 impl SecondPassLayerExporter for Tunnels {
+    fn timing_layer(&self) -> Option<crate::tile::Layer> {
+        Some(CAVES)
+    }
     fn required_layer(&self) -> Option<crate::tile::Layer> {
         (self.everywhere == 0).then_some(CAVES)
     }

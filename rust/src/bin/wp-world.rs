@@ -2,10 +2,11 @@
 use std::{env, fs::File, io::BufReader, path::Path};
 use wp_slope::world_export::backup::Backup;
 use wp_slope::{anvil::Result, export_settings::WorldExportSettings, world_io::World2};
-const USAGE: &str = "usage: wp-world PROJECT.world WORLD_DIRECTORY [--backup | --backup-to NEW_BACKUP_PATH] [--threads N] [--name NAME] [--no-block-rules] [--materials FILE_OR_DIRECTORY] [--data-pack FILE_OR_DIRECTORY] [--saved-settings | [--dimension ID] [--tile X,Y] [--skip STEP]]
+const USAGE: &str = "usage: wp-world PROJECT.world WORLD_DIRECTORY [--backup | --backup-to NEW_BACKUP_PATH] [--threads N] [--timings] [--name NAME] [--no-block-rules] [--materials FILE_OR_DIRECTORY] [--data-pack FILE_OR_DIRECTORY] [--saved-settings | [--dimension ID] [--tile X,Y] [--skip STEP]]
 Existing worlds require --backup (timestamped backup) or --backup-to (exact backup path).
 Close the existing world before replacement. Backups must be on the same filesystem.
 --threads overrides the automatic CPU and memory limit for concurrent regions. Use 1 for serial export.
+--timings prints cumulative worker time by stage and layer. Concurrent stages can overlap.
 --name sets the Minecraft display name independently of the output directory.
 --no-block-rules allows invalid plant foundations and disables block post-processing.
 Repeat --materials to supply custom block CSVs instead of the default materials directory.
@@ -22,6 +23,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let output = args.next().ok_or(USAGE)?;
+    let mut timings = false;
     let mut saved = false;
     let mut backup = None;
     let mut name = None;
@@ -37,6 +39,10 @@ fn main() -> Result<()> {
             } else {
                 Backup::To(args.next().ok_or(USAGE)?.into())
             });
+            continue;
+        }
+        if arg == "--timings" {
+            timings = true;
             continue;
         }
         if arg == "--no-block-rules" {
@@ -111,7 +117,37 @@ fn main() -> Result<()> {
         eprintln!("Incomplete export: {item}");
     }
     for (dim, stats) in report.dimensions {
-        println!("Dimension {dim}: {} chunks", stats.chunks);
+        println!(
+            "Dimension {dim}: {} chunks, {} region bytes, {:.3} s elapsed",
+            stats.chunks,
+            stats.region_bytes,
+            stats.elapsed.as_secs_f64()
+        );
+        if timings {
+            use wp_slope::export::ExportStage;
+            println!("  Cumulative worker times (may overlap)");
+            for (stage, duration) in stats.timings {
+                let label = match stage {
+                    ExportStage::Layer(key) => world
+                        .layers
+                        .iter()
+                        .find(|(_, (layer, _))| *layer == key)
+                        .map(|(id, _)| format!("Layer {id:?}"))
+                        .unwrap_or_else(|| format!("Layer {:?}", key.id)),
+                    ExportStage::Terrain => "Terrain".into(),
+                    ExportStage::BorderChunks => "Border chunks".into(),
+                    ExportStage::PostProcessing => "Post processing".into(),
+                    ExportStage::BlockProperties => "Block properties".into(),
+                    ExportStage::DiskWriting => "Saving".into(),
+                    ExportStage::Fixups => "Fixups".into(),
+                };
+                println!("  {label} {:.6} s", duration.as_secs_f64());
+            }
+        }
     }
+    println!(
+        "Export elapsed {:.3} s (excluding project loading)",
+        report.elapsed.as_secs_f64()
+    );
     Ok(())
 }

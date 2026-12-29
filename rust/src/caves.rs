@@ -102,6 +102,9 @@ impl Carver {
     }
 }
 impl SecondPassLayerExporter for Carver {
+    fn timing_layer(&self) -> Option<crate::tile::Layer> {
+        Some(self.layer)
+    }
     fn required_layer(&self) -> Option<crate::tile::Layer> {
         (self.everywhere == 0).then_some(self.layer)
     }

@@ -133,10 +133,15 @@ impl Plan<'_> {
         candidates.sort_unstable();
         candidates.dedup();
         for &(x, z) in &candidates {
-            let chunk = match factory.create_chunk_in(dimension, x, z, palette)? {
-                Some(c) => Some(c),
-                None => edges.create(factory, dimension, x, z, palette)?,
-            };
+            let chunk = create_chunk(
+                factory,
+                dimension,
+                x,
+                z,
+                palette,
+                edges,
+                region.owns(x, z).then_some(&mut stats),
+            )?;
             if let Some(chunk) = chunk {
                 if region.owns(x, z) {
                     stats.chunks += 1;
@@ -154,10 +159,15 @@ impl Plan<'_> {
         if let (Some(c), Some(edges)) = (ceiling.as_mut(), ceiling_edges) {
             for (x, z) in candidates {
                 let d = c.factory.dimension;
-                let chunk = match c.factory.create_chunk(x, z, &mut c.palette)? {
-                    Some(chunk) => Some(chunk),
-                    None => edges.create(&mut c.factory, d, x, z, &mut c.palette)?,
-                };
+                let chunk = create_chunk(
+                    &mut c.factory,
+                    d,
+                    x,
+                    z,
+                    &mut c.palette,
+                    edges,
+                    region.owns(x, z).then_some(&mut stats),
+                )?;
                 if let Some(chunk) = chunk {
                     if region.owns(x, z) {
                         ceiling_generated = true;
@@ -173,21 +183,25 @@ impl Plan<'_> {
             let mut active = region.active_exporters(dimension, layers);
             for stage in [Stage::Carve, Stage::AddFeatures] {
                 for layer in active.iter_mut().filter(|l| l.supports(stage)) {
-                    layer.render(stage, dimension, &mut region, palette)?;
+                    stats.render_layer(*layer, stage, dimension, &mut region, palette)?;
                     // secondPass appends each exporter's fixups immediately,
                     // with all carve jobs preceding any addFeatures jobs.
                     layer.take_objects(&mut jobs);
                 }
             }
             if let Some(c) = ceiling.as_mut() {
-                c.features(&mut region, palette)?;
+                c.features_with_stats(&mut region, palette, &mut stats)?;
             }
 
             if let Some(post) = post {
+                let start = Instant::now();
                 post.apply(&mut region, palette)?;
+                stats.record(ExportStage::PostProcessing, start.elapsed());
             }
             if let Some(calc) = properties {
+                let start = Instant::now();
                 calc.calculate(&mut region, palette)?;
+                stats.record(ExportStage::BlockProperties, start.elapsed());
             }
         }
         Ok(Rendered {
@@ -196,4 +210,25 @@ impl Plan<'_> {
             jobs,
         })
     }
+}
+
+// As in AbstractWorldExporter.firstPass, exclude the one-chunk margin.
+fn create_chunk(
+    factory: &mut WorldPainterChunkFactory<'_>,
+    dimension: &Dimension,
+    x: i32,
+    z: i32,
+    palette: &mut NamedPalette,
+    edges: &Edges,
+    mut stats: Option<&mut ExportStats>,
+) -> Result<Option<Chunk>> {
+    if let Some(c) = factory.create_chunk_in(dimension, x, z, palette, stats.as_deref_mut())? {
+        return Ok(Some(c));
+    }
+    let start = Instant::now();
+    let chunk = edges.create(factory, dimension, x, z, palette)?;
+    if let (Some(stats), Some(_)) = (stats, &chunk) {
+        stats.record(ExportStage::BorderChunks, start.elapsed());
+    }
+    Ok(chunk)
 }

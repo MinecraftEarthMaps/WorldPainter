@@ -516,7 +516,7 @@ impl<'a> WorldPainterChunkFactory<'a> {
         cz: i32,
         palette: &mut dyn TerrainPalette,
     ) -> Result<Option<Chunk>> {
-        self.create_chunk_in(self.dimension, cx, cz, palette)
+        self.create_chunk_in(self.dimension, cx, cz, palette, None)
     }
     pub(crate) fn create_chunk_in(
         &mut self,
@@ -524,7 +524,10 @@ impl<'a> WorldPainterChunkFactory<'a> {
         cx: i32,
         cz: i32,
         palette: &mut dyn TerrainPalette,
+        mut stats: Option<&mut crate::export::ExportStats>,
     ) -> Result<Option<Chunk>> {
+        use crate::export::ExportStage;
+        use std::time::Instant;
         let Some(tile) = d.tile(cx >> 3, cz >> 3) else {
             return Ok(None);
         };
@@ -538,6 +541,7 @@ impl<'a> WorldPainterChunkFactory<'a> {
             return Err("Empty build range".into());
         }
         let ids = palette.materials();
+        let start = stats.as_ref().map(|_| Instant::now());
         let mut chunk = Chunk {
             x: cx,
             z: cz,
@@ -575,8 +579,16 @@ impl<'a> WorldPainterChunkFactory<'a> {
                 }
             }
         }
+        if let (Some(stats), Some(start)) = (stats.as_deref_mut(), start) {
+            stats.record(ExportStage::Terrain, start.elapsed());
+        }
         render_tile_layers(&mut self.exporters, tile, |exporter| {
-            exporter.render(d, tile, &mut chunk, palette)
+            let start = stats.as_ref().map(|_| Instant::now());
+            exporter.render(d, tile, &mut chunk, palette)?;
+            if let (Some(stats), Some(start)) = (stats.as_deref_mut(), start) {
+                stats.record(ExportStage::Layer(exporter.layer()), start.elapsed());
+            }
+            Ok(())
         })?;
         Ok(Some(chunk))
     }
