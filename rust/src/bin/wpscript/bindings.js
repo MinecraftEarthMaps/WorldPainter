@@ -315,9 +315,10 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         forEach(fn) { for (const item of this) fn(item); }
     }
     const dimensionIds = new WeakMap();
-    function dimension(world, id) {
+    function dimension(world, id, loose=null) {
+        const route=[world,loose==null ? id : {...id,loose}];
         const finish = (dir,x,y,sediment) => invoke("finish", String(dir), [x,y,Number(sediment)]);
-        const invoke = (method, ...args) => call("dimension", world, id, method, ...args);
+        const invoke = (method, ...args) => call("dimension", world, route[1], method, ...args);
         if (!invoke("exists")) return null;
         const settingsCache=new Map();
         const saveSettings=settings=>invoke("setLayerSettings",settings.layerName,settings.data);
@@ -327,8 +328,9 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             settings?.owners.add(saveSettings);
             return settings;
         }
-        const setWater = id.detached==null ? __waterWriter(world,JSON.stringify(id))
-            : (x,y,z)=>invoke("setWaterLevelAt",x,y,z);
+        const writeWater = id.detached==null && __waterWriter(world,JSON.stringify(id));
+        const setWater = (x,y,z)=>writeWater && route[1].loose==null
+            ? writeWater(x,y,z) : invoke("setWaterLevelAt",x,y,z);
         Object.freeze(id);
         const api = {
             finish,
@@ -483,7 +485,8 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             api["getLowest"+prefix+"Height"] = () => invoke("ranges")[key][0];
             api["getHighest"+prefix+"Height"] = () => invoke("ranges")[key][1];
         }
-        dimensionIds.set(api,[world,id]);
+        Object.setPrototypeOf(api,Dimension.prototype);
+        dimensionIds.set(api,route);
         if (id.detached!=null) return api;
         const tiles = new Map();
         let revision=0;
@@ -633,6 +636,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             return this.size() !== before;
         }
         clear() { this.writable(); this.members.clear(); }
+        forEach(action) { for (const value of this) action(value); }
         size() { return this.members.size; }
         isEmpty() { return this.size() === 0; }
         [Symbol.iterator]() { return this.members.values(); }
@@ -884,6 +888,33 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             return ref?.world === world && ref.snapshot === JSON.stringify(data) ? ref.original : data;
         }) ?? null;
     }
+    class World2 {
+        constructor(platform,minOrSeed,maxOrFactory) {
+            const factory=typeof maxOrFactory==="object" ? maxOrFactory : null;
+            const world=wrapWorld(call("newWorld",platform.id,
+                factory ? factory.getMinHeight() : Number(minOrSeed),
+                factory ? factory.getMaxHeight() : Number(maxOrFactory)));
+            if (factory) world.addDimension(new Dimension(world,"Surface",minOrSeed,factory,Anchor.NORMAL_DETAIL));
+            return world;
+        }
+        getClass() { return World2; }
+    }
+    class Dimension {
+        constructor(world,name,minecraftSeed,factory,anchor,init=true) {
+            const wi=worlds.get(world);
+            if (wi==null || !(anchor instanceof Anchor)) throw new TypeError("Expected a world and dimension anchor");
+            const min=factory.getMinHeight(), max=factory.getMaxHeight();
+            const slot=call("newDimension",wi,anchor,String(name),String(factory.getSeed()),
+                String(BigInt.asIntN(64,BigInt(minecraftSeed))),[min,max,factory.getWaterHeight()],
+                factory.isFloodWithLava(),!!init);
+            const d=dimension(wi,anchor,slot);
+            themes.attach(d,factory);
+            if (init) d.setLayerSettings(builtins.get("Resources"),
+                ResourceSettings.defaultSettings(world.getPlatform(),anchor,min,max));
+            return d;
+        }
+        getClass() { return Dimension; }
+    }
     function wrapWorld({index}) {
         const props = call("worldProperties",index);
         const anchors = props.anchors.map(Anchor.from);
@@ -963,7 +994,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
                     if (first.equals(Anchor.NORMAL_DETAIL)) world.setSpawnPoint(second.transform(spawn));
                     return;
                 }
-                const all=world.getDimensions();
+                const all=Array.from(world.getDimensions());
                 all.forEach((d,i)=>d.transform(first,second && {
                     setMessage:message=>second.setMessage(message),
                     setProgress:f=>second.setProgress(Math.fround((i+f)/all.length))
@@ -989,10 +1020,37 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
                 if (!dimensions.has(a)) dimensions.set(a,dimension(index,a));
                 return dimensions.get(a);
             },
-            getDimensions: () => readOnlyList(anchors.map(a => world.getDimension(a))),
-            getDimensionsWithRole: (role,invert,id) => readOnlyList(anchors
-                .filter(a => a.role === Role.valueOf(role) && a.invert === !!invert && a.id === Number(id))
-                .map(a => world.getDimension(a)))
+            addDimension(d) {
+                const a=d.getAnchor(), route=dimensionIds.get(d);
+                if (resolve(a)) throw new Error("Dimension "+a+" already exists");
+                if (d.getMinHeight()<props.minHeight || d.getMaxHeight()>props.maxHeight)
+                    throw new Error("Dimension outside world build limits");
+                if (route?.[0]!==index) throw new Error("Dimension belongs to another world");
+                call("attachDimension",index,route[1],a.dim===0 && d.getTileFactory()?.getWaterHeight()<32);
+                route[1]=a;
+                anchors.push(a);
+                dimensions.set(a,d);
+                if (!a.equals(Anchor.NORMAL_DETAIL)) world.addHistoryEntry(HistoryEntry.WORLD_DIMENSION_ADDED,d.getName());
+            },
+            removeDimension(value) {
+                const a=resolve(value);
+                if (!a) throw new Error("No such dimension "+value);
+                const d=world.getDimension(a);
+                const loose=call("removeDimension",index,a);
+                dimensionIds.get(d)[1]={...a,loose};
+                anchors.splice(anchors.indexOf(a),1);
+                dimensions.delete(a);
+                world.addHistoryEntry(HistoryEntry.WORLD_DIMENSION_REMOVED,d.getName());
+                return d;
+            },
+            getDimensions: () => new HashSet(anchors.map(a => world.getDimension(a))),
+            getDimensionsWithRole(role,invert,id) {
+                const result=new LinkedHashSet(anchors
+                    .filter(a => a.role === Role.valueOf(role) && a.invert === !!invert && a.id === Number(id))
+                    .sort((a,b)=>a.dim-b.dim).map(a => world.getDimension(a)));
+                result.locked=true;
+                return result;
+            }
         };
         for (const key of ["allowCheats","mapFeatures","createGoodiesChest","allowMerging","extendedBlockIds"]) {
             const suffix = key[0].toUpperCase()+key.slice(1);
@@ -1006,6 +1064,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         }
         world.getMixedMaterial = i => { checkSlot(Number(i)); return materials[Number(i)]; };
         world.setMixedMaterial = (i,m) => { checkSlot(Number(i)); install(world,m ?? null,Number(i)+1); };
+        Object.setPrototypeOf(world,World2.prototype);
         worlds.set(world, index);
         worldBiomeSync.set(world,()=>{
             for (const d of dimensions.values()) biomeSync.get(d)?.();
@@ -1013,7 +1072,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         worldGeneratorSync.set(world,()=>{
             for (const d of dimensions.values()) {
                 generators.flush(d);
-                themes.factories.get(d)?.flush();
+                themes.flush(d);
             }
         });
         worldObjects.set(index, world);
@@ -3394,13 +3453,15 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     activeConfiguration=Configuration.load() ?? new Configuration();
     const entities=__entityBindings(call,HashMap,ArrayList,readOnlyList);
     delete globalThis.__entityBindings;
+    Object.assign(World2,{BorderSettings,Warning:generators.Warning,DEFAULT_OCEAN_SEED:27594263n});
+    Object.assign(Dimension,{Anchor,Role,Border:DimensionBorder,LayerAnchor:DimensionLayerAnchor,WallType});
     const types = new Map([
         ...entities.classes,
         ["org.pepsoft.minecraft.Constants",platformBindings.minecraft],
         ["org.pepsoft.worldpainter.GameType", GameType],
-        ["org.pepsoft.worldpainter.World2", {BorderSettings,Warning:generators.Warning,DEFAULT_OCEAN_SEED:27594263n}],
+        ["org.pepsoft.worldpainter.World2", World2],
         ["org.pepsoft.worldpainter.World2$BorderSettings", BorderSettings],
-        ["org.pepsoft.worldpainter.Dimension", {Anchor,Role,Border:DimensionBorder,LayerAnchor:DimensionLayerAnchor,WallType}],
+        ["org.pepsoft.worldpainter.Dimension", Dimension],
         ["org.pepsoft.worldpainter.Dimension$Border",DimensionBorder],
         ["org.pepsoft.worldpainter.Dimension$WallType",WallType],
         ["org.pepsoft.worldpainter.Dimension$LayerAnchor",DimensionLayerAnchor],

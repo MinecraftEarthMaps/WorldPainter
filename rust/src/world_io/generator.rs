@@ -342,7 +342,9 @@ impl World2 {
     pub fn script_generator(&self, a: &Anchor) -> Result<Value> {
         let p = self.dimensions.get(a).ok_or("missing dimension")?;
         let (kind, seed, h) = self.generator_settings(a.dim, p);
-        if h == Handle::default() && a.role != "DETAIL" {
+        if h == Handle::default()
+            && (a.role != "DETAIL" || self.stream.int(p.source, "scriptDimension", 0) != 0)
+        {
             return Ok(Value::Null);
         }
         if h == Handle::default() && kind == "FLAT" {

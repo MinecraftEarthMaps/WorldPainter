@@ -26,6 +26,7 @@ fn mcem_engine() -> bool {
 #[derive(Default)]
 pub struct Host {
     worlds: Vec<World2>,
+    loose: Vec<Option<dimensions::Loose>>,
     detached: tiles::Detached,
     compiled_themes: Vec<Option<(usize, wp_slope::world_io::import_theme::DimensionTheme)>>,
     themes: std::collections::BTreeMap<
@@ -273,8 +274,23 @@ impl Host {
     }
     pub fn invoke(&mut self, request: &str) -> Result<Value> {
         let a: Value = serde_json::from_str(request)?;
+        if a[2].get("loose").is_some()
+            && matches!(
+                a[0].as_str(),
+                Some("dimension" | "applyCombined" | "applyCompiledTheme")
+            )
+        {
+            return self.invoke_loose(a);
+        }
+        self.dispatch(a)
+    }
+
+    fn dispatch(&mut self, a: Value) -> Result<Value> {
         let op = string(&a[0])?;
         match op {
+            "newWorld" | "newDimension" | "attachDimension" | "removeDimension" => {
+                self.dimension_registry(&a)
+            }
             "materialColour" => {
                 let name = string(&a[1])?;
                 let colour = include_str!("preview.tsv")
@@ -1818,6 +1834,9 @@ impl Host {
 
 #[path = "combined.rs"]
 mod combined;
+
+#[path = "dimensions.rs"]
+mod dimensions;
 
 #[path = "themes.rs"]
 mod themes;

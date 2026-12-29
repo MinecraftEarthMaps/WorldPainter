@@ -257,7 +257,10 @@ impl Graph {
             if self.s.reference(h, "lastViewPosition") == Handle::default() {
                 self.s.set_field(h, "lastViewPosition", Ref(spawn))?;
             }
-            let anchor = self.get("surface")?;
+            let anchor = match self.s.reference(h, "anchor") {
+                a if a == Handle::default() => self.get("surface")?,
+                a => a,
+            };
             for (key, relative) in [
                 ("topLayerAnchor", d.top_relative),
                 ("subsurfaceLayerAnchor", d.subsurface_relative),
@@ -278,6 +281,9 @@ impl Graph {
                 ("generator", "generator"),
                 ("subsurfaceMaterial", "subsurface"),
             ] {
+                if k == "generator" && self.s.int(h, "scriptDimension", 0) != 0 {
+                    continue;
+                }
                 if self.s.reference(h, k) == Handle::default() {
                     self.s.set_field(h, k, Ref(self.get(default)?))?;
                 }
@@ -476,6 +482,9 @@ impl World2 {
         let mut graph = Graph::new(&Stream::empty(), vec![], &Default::default())?;
         let root = graph.import_factory(p, water as i32, Handle::default())?;
         let factory = s.import_graph(&graph.s, root)?;
+        if let Some(lava) = s.number(p.source, "scriptLava") {
+            s.set_field(factory, "floodWithLava", Number(lava))?;
+        }
         let configured = s.reference(p.source, "importTheme");
         if configured != Handle::default() {
             s.set_field(factory, "theme", Ref(configured))?;

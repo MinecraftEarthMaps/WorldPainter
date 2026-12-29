@@ -436,7 +436,31 @@ globalThis.__themes=function(call,Terrain,HashMap,ArrayList,wrapLayer,dimensionI
         }
         return factories.get(d);
     }
-    return {Theme,SimpleTheme,HeightTransform,factory,factories,
+    // Keep the script's factory identity. Each owning dimension has a separate
+    // native stream and therefore needs its own serialisation snapshots.
+    const views=new WeakMap();
+    function attach(d,source) {
+        views.set(d,d.getTileFactory());
+        factories.set(d,source);
+        flush(d);
+    }
+    function flush(d) {
+        const source=factories.get(d), view=views.get(d);
+        if (!view) return source?.flush();
+        if (view.min!==source.min || view.max!==source.max) {
+            view.invoke("factoryResize",[source.min,source.max]);
+            view.min=source.min;
+            view.max=source.max;
+        }
+        if (view.seed!==source.seed) {
+            view.invoke("factorySeed",String(source.seed));
+            view.seed=source.seed;
+        }
+        view.map=source.getHeightMap();
+        view.theme=source.getTheme();
+        view.flush();
+    }
+    return {Theme,SimpleTheme,HeightTransform,factory,factories,attach,flush,
         fromConfiguration(data) { return data?.fancy ? FancyTheme.restore(data) : SimpleTheme.restore(data); },
         forImport(theme) { return theme instanceof FancyTheme ? theme.definition(theme.height) : theme.definition(); },
         register(types) {

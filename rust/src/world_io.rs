@@ -13,6 +13,7 @@ mod save;
 pub mod scaling;
 pub mod script_combined;
 pub mod script_custom;
+mod script_dimensions;
 pub mod script_heights;
 pub mod script_material;
 pub mod script_objects;
