@@ -2,6 +2,10 @@
 pub struct Random(u64);
 impl Random {
     const MULT: u64 = 0x5deece66d;
+    /// Counterpart of Java's no-argument Random constructor for unseeded effects.
+    pub fn unseeded() -> Self {
+        Self::new(uuid::Uuid::new_v4().as_u64_pair().0 as i64)
+    }
     pub fn new(seed: i64) -> Self {
         Self(seed as u64 ^ Self::MULT)
     }

@@ -20,6 +20,8 @@ pub struct PostProcessor {
     cement: FloatMode,
     water: FloatMode,
     lava: FloatMode,
+    flow_water: bool,
+    flow_lava: bool,
     persistent: bool,
     leave_plants: bool,
 }
@@ -177,6 +179,8 @@ impl PostProcessor {
             cement: mode("cementMode", FloatMode::Leave),
             water: mode("waterMode", FloatMode::Drop),
             lava: mode("lavaMode", FloatMode::Drop),
+            flow_water: s.int(h, "flowWater", 1) != 0,
+            flow_lava: s.int(h, "flowLava", 1) != 0,
             persistent: s.int(h, "makeAllLeavesPersistent", 0) != 0,
             leave_plants: s.int(h, "leavePlants", 0) != 0,
         }
@@ -188,7 +192,7 @@ impl PostProcessor {
             .copied()
             .filter(|&(cx, cy)| r.owns(cx, cy))
             .collect();
-        for key in keys {
+        for &key in &keys {
             let min = r.chunks[&key].min;
             for i in 0..256 {
                 let (x, y) = (key.0 * 16 + i % 16, key.1 * 16 + i / 16);
@@ -199,7 +203,102 @@ impl PostProcessor {
                 result?;
             }
         }
+        if self.flow_water || self.flow_lava {
+            let mut random = crate::random::Random::unseeded();
+            for key in keys {
+                let ticks = self.fluid_ticks(r, key, p, &mut random);
+                r.chunks.get_mut(&key).unwrap().nbt.fluid_ticks = ticks;
+            }
+        }
         Ok(())
+    }
+
+    // PostProcessor.isWaterContained/isLavaContained and MC118AnvilChunk.addFluidTick.
+    // This is a separate pass so containment sees all neighbouring columns after drops.
+    fn fluid_ticks(
+        &self,
+        r: &Region,
+        key: (i32, i32),
+        p: &NamedPalette,
+        random: &mut crate::random::Random,
+    ) -> Vec<fastnbt::Value> {
+        use fastnbt::{nbt, Value};
+        let c = &r.chunks[&key];
+        let mut ticks = c.nbt.fluid_ticks.clone();
+        let mut positions = std::collections::HashMap::new();
+        for (index, tick) in ticks.iter().enumerate() {
+            if let Value::Compound(fields) = tick {
+                if let (Some(Value::Int(x)), Some(Value::Int(y)), Some(Value::Int(z))) =
+                    (fields.get("x"), fields.get("y"), fields.get("z"))
+                {
+                    positions.insert((*x, *y, *z), index);
+                }
+            }
+        }
+        for dx in 0..16 {
+            for dy in 0..16 {
+                let (x, y) = (key.0 * 16 + dx, key.1 * 16 + dy);
+                let col = &c.columns[(dx + dy * 16) as usize];
+                let Some(top) = col.iter().rposition(|&v| v != p.materials().air) else {
+                    continue;
+                };
+                for i in 1..=top {
+                    let id = col[i];
+                    let m = p.properties(id);
+                    let water = self.flow_water && m.any_water;
+                    if !water && !(self.flow_lava && m.lava) {
+                        continue;
+                    }
+                    let z = c.min + i as i32;
+                    let matches = |v| {
+                        let prop = p.properties(v);
+                        if water {
+                            prop.any_water
+                        } else {
+                            prop.lava
+                        }
+                    };
+                    let below = col[i - 1];
+                    if matches(below)
+                        || (!p.properties(below).very_insubstantial
+                            && sides(x, y).into_iter().all(|(a, b)| {
+                                r.block(a, b, z).is_some_and(|v| {
+                                    matches(v) || !p.properties(v).very_insubstantial
+                                })
+                            }))
+                    {
+                        continue;
+                    }
+                    let fluid = if water {
+                        if m.contains_water {
+                            "minecraft:water"
+                        } else {
+                            "minecraft:flowing_water"
+                        }
+                    } else if p.state(id).contains("level=0") || !p.state(id).contains("level=") {
+                        "minecraft:lava"
+                    } else {
+                        "minecraft:flowing_lava"
+                    };
+                    let old = positions.get(&(x, z, y)).copied();
+                    if let Some(index) = old {
+                        if let Value::Compound(fields) = &ticks[index] {
+                            if matches!(fields.get("i"),Some(Value::String(name)) if name==fluid) {
+                                continue;
+                            }
+                        }
+                    }
+                    let tick =
+                        nbt!({"x":x,"y":z,"z":y,"i":fluid,"p":0i32,"t":(random.bounded(30)+1)});
+                    if let Some(index) = old {
+                        ticks[index] = tick;
+                    } else {
+                        ticks.push(tick);
+                    }
+                }
+            }
+        }
+        ticks
     }
     fn column(
         &self,
