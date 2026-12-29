@@ -233,6 +233,9 @@ impl TreesExporter {
     }
 }
 impl SecondPassLayerExporter for TreesExporter {
+    fn required_layer(&self) -> Option<crate::tile::Layer> {
+        (self.minimum == 0).then_some(self.layer)
+    }
     fn priority(&self) -> i32 {
         self.priority
     }

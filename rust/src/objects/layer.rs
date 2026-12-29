@@ -247,6 +247,9 @@ impl Bo2LayerExporter {
     }
 }
 impl SecondPassLayerExporter for Bo2LayerExporter {
+    fn required_layer(&self) -> Option<crate::tile::Layer> {
+        Some(self.layer)
+    }
     fn priority(&self) -> i32 {
         self.priority
     }

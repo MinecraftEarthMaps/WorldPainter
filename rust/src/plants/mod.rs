@@ -253,6 +253,9 @@ impl PlantLayer {
     }
 }
 impl SecondPassLayerExporter for PlantLayer {
+    fn required_layer(&self) -> Option<crate::tile::Layer> {
+        Some(self.layer)
+    }
     fn priority(&self) -> i32 {
         self.priority
     }

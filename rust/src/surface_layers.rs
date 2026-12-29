@@ -74,6 +74,9 @@ pub(crate) fn columns(r: &Region) -> impl Iterator<Item = (i32, i32)> + use<> {
 }
 
 impl SecondPassLayerExporter for VoidEdge {
+    fn required_layer(&self) -> Option<crate::tile::Layer> {
+        Some(VOID)
+    }
     fn priority(&self) -> i32 {
         0
     }
@@ -148,6 +151,9 @@ impl SecondPassLayerExporter for VoidEdge {
 }
 
 impl SecondPassLayerExporter for Cliff {
+    fn required_layer(&self) -> Option<crate::tile::Layer> {
+        Some(self.layer)
+    }
     fn priority(&self) -> i32 {
         24
     }
@@ -217,6 +223,9 @@ impl SecondPassLayerExporter for Cliff {
     }
 }
 impl SecondPassLayerExporter for Annotations {
+    fn required_layer(&self) -> Option<crate::tile::Layer> {
+        Some(ANNOTATIONS)
+    }
     fn priority(&self) -> i32 {
         65
     }

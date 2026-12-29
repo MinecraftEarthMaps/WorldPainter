@@ -120,6 +120,9 @@ impl River {
     }
 }
 impl SecondPassLayerExporter for River {
+    fn required_layer(&self) -> Option<crate::tile::Layer> {
+        Some(RIVER)
+    }
     fn priority(&self) -> i32 {
         25
     }

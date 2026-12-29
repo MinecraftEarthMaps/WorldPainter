@@ -164,6 +164,9 @@ fn supports_snow(p: &NamedPalette, id: MaterialId) -> bool {
                 && p.state(id).contains("type=bottom")))
 }
 impl SecondPassLayerExporter for FrostExporter {
+    fn required_layer(&self) -> Option<crate::tile::Layer> {
+        (!self.everywhere).then_some(FROST)
+    }
     fn priority(&self) -> i32 {
         60
     }
