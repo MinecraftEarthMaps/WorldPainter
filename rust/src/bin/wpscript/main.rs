@@ -25,24 +25,46 @@ mod nashorn;
 mod preview;
 mod save;
 
-fn evaluate<'js>(ctx: Ctx<'js>, file: String) -> rquickjs::Result<Value<'js>> {
+// Nashorn's Source distinguishes Reader input (ScriptingTool), File
+// input (load) and script text with a virtual source name.
+fn evaluate<'js>(
+    ctx: Ctx<'js>,
+    name: String,
+    source: String,
+    directory: Option<String>,
+) -> rquickjs::Result<Value<'js>> {
     let mut options = EvalOptions::default();
     options.strict = false;
-    let source = fs::read_to_string(&file)?;
-    options.filename = Some(file);
-    ctx.eval_with_options(nashorn::lower(&source).as_bytes(), options)
+    let base = directory.as_deref().or_else(|| {
+        name.rfind('/')
+            .or_else(|| name.rfind('\\'))
+            .map(|i| &name[..=i])
+    });
+    let lowered = nashorn::lower(&source, &name, base);
+    options.filename = Some(name);
+    ctx.eval_with_options(lowered.as_bytes(), options)
 }
 
-enum Samples {
-    Integers(Vec<i32>),
-    Doubles(Vec<f64>),
-}
-impl<'js> rquickjs::IntoJs<'js> for Samples {
-    fn into_js(self, ctx: &Ctx<'js>) -> rquickjs::Result<Value<'js>> {
-        Ok(match self {
-            Self::Integers(v) => rquickjs::TypedArray::<i32>::new(ctx.clone(), v)?.into_value(),
-            Self::Doubles(v) => rquickjs::TypedArray::<f64>::new(ctx.clone(), v)?.into_value(),
-        })
+fn load<'js>(
+    ctx: Ctx<'js>,
+    name: String,
+    path: Option<String>,
+    script: Option<String>,
+) -> rquickjs::Result<Value<'js>> {
+    if let Some(path) = path {
+        let file = std::path::absolute(path)?;
+        let base = file
+            .parent()
+            .map(|p| format!("{}{}", p.display(), std::path::MAIN_SEPARATOR));
+        let source = fs::read_to_string(&file).map_err(|e| {
+            rquickjs::Exception::throw_message(
+                &ctx,
+                &format!("Cannot load {}: {e}", file.display()),
+            )
+        })?;
+        evaluate(ctx, name, source, base)
+    } else {
+        evaluate(ctx, name, script.unwrap_or_default(), None)
     }
 }
 
@@ -144,7 +166,7 @@ fn run(args: Vec<String>, dir: String) -> Result<()> {
         globals.set("__version", version)?;
         globals.set("__print", Func::from(|line: String| println!("{line}")))?;
         globals.set("__gc", Func::from(|ctx: Ctx| ctx.run_gc()))?;
-        globals.set("load", Func::from(evaluate))?;
+        globals.set("__loadScript", Func::from(load))?;
         let host = Rc::new(RefCell::new(host::Host::default()));
         // Keep the per-pixel path out of the JSON dispatcher. Resolve the
         // anchor once, but look up the tile on every edit as tiles can change.
@@ -179,38 +201,20 @@ fn run(args: Vec<String>, dir: String) -> Result<()> {
                 }))
             }),
         )?;
+        type RasterRect = rquickjs::prelude::List<(usize, usize, usize, usize)>;
         let raster = host.clone();
         globals.set(
-            "__samples",
+            "__rasterTransfer",
             Func::from(
-                move |index: usize, x: usize, y: usize, width: usize, band: usize| {
-                    raster
-                        .borrow()
-                        .samples(index, x, y, width, band, |n| n as i64 as i32)
-                        .map(Samples::Integers)
-                },
-            ),
-        )?;
-        let raster = host.clone();
-        globals.set(
-            "__sampleDoubles",
-            Func::from(
-                move |index: usize, x: usize, y: usize, width: usize, band: usize| {
-                    raster
-                        .borrow()
-                        .samples(index, x, y, width, band, |n| n)
-                        .map(Samples::Doubles)
-                },
-            ),
-        )?;
-        let raster = host.clone();
-        globals.set(
-            "__writeSamples",
-            Func::from(
-                move |index: usize, x: usize, y: usize, band: usize, values: Vec<f64>| {
+                move |index: usize,
+                      rect: RasterRect,
+                      band: Option<usize>,
+                      values: Value,
+                      write: bool| {
+                    let (x, y, w, h) = rect.0;
                     raster
                         .borrow_mut()
-                        .write_samples(index, x, y, band, &values)
+                        .transfer_samples(index, [x, y, w, h], band, values, write)
                         .err()
                         .map(|e| e.to_string())
                 },
@@ -281,7 +285,12 @@ fn run(args: Vec<String>, dir: String) -> Result<()> {
             ctx.eval::<(), _>(include_str!("generators.js"))?;
             ctx.eval::<(), _>(include_str!("themes.js"))?;
             ctx.eval::<(), _>(include_str!("bindings.js"))?;
-            evaluate(ctx.clone(), script)?;
+            let name = Path::new(&script)
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            evaluate(ctx.clone(), name, fs::read_to_string(script)?, None)?;
             ctx.eval::<(), _>("wp.checkGoCalled(null)")?;
             Ok(())
         };

@@ -2,7 +2,7 @@
 // ScriptingTool bindings for trusted scripts. Keep handles inside the host.
 globalThis.argc = argv.length;
 globalThis.arguments = argv.slice(1);
-globalThis.print = (...args) => __print(args.join(" "));
+globalThis.print = (...args) => __print(args.map(String).join(" "));
 (() => {
     const call = (...args) => {
         const response = JSON.parse(__invoke(JSON.stringify(args)));
@@ -1832,6 +1832,13 @@ globalThis.print = (...args) => __print(args.join(" "));
         toString() { return this.path; }
         toPath() { return new Path(this.path); }
     }
+    globalThis.load = function load(source) {
+        if (source instanceof File) return __loadScript(source.getName(),source.getPath(),null);
+        if (typeof source === "string") return __loadScript(source,source,null);
+        if (source && typeof source === "object" && "name" in source && "script" in source)
+            return __loadScript(String(source.name),null,String(source.script));
+        throw new TypeError("Cannot load script " + source);
+    };
     let activeConfiguration;
     class Configuration {
         constructor(file=null) {
@@ -2786,45 +2793,46 @@ globalThis.print = (...args) => __print(args.join(" "));
             this.changed();
         }
         getRaster() {
-            const image = this;
+            const image=this;
+            function transfer(x,y,w,h,band,buf,write) {
+                const b=image.snapshot();
+                x|=0; y|=0; w|=0; h|=0;
+                if (x<0 || y<0 || w<0 || h<0 || x+w>b.width || y+h>b.height ||
+                    (band!=null && (band<0 || band>=b.bands)))
+                    throw new RangeError("Invalid sample bounds or band");
+                const size=w*h*(band==null ? b.bands : 1);
+                if (buf==null && !write) buf=new Int32Array(size);
+                if (buf==null || buf.length<size) throw new RangeError("Invalid sample buffer");
+                const native=buf instanceof Int32Array || buf instanceof Float32Array || buf instanceof Float64Array;
+                const data=native ? buf : write ? Float64Array.from(buf) : new Int32Array(size);
+                const error=__rasterTransfer(b.handle(),[x,y,w,h],band,data,write);
+                if (error) throw new RangeError(error);
+                if (!write) {
+                    if (!native) for (let i=0;i<size;i++) buf[i]=data[i];
+                    return buf;
+                }
+                if (size) {
+                    b.revision=(b.revision ?? 0)+1;
+                    image.revision=(image.revision ?? 0)+1;
+                    image.canvas=null;
+                    heightMaps.changed();
+                }
+            }
             return {
                 getNumBands: () => image.snapshot().bands,
                 getWidth: () => image.width, getHeight: () => image.height,
+                getMinX: () => 0, getMinY: () => 0,
+                getBounds: () => new heightMaps.Rectangle(0,0,image.width,image.height),
                 getSample(x,y,band) { return this.getSamples(x,y,1,1,band,null)[0]; },
-                getSampleDouble(x,y,band) {
-                    const values = __sampleDoubles(image.snapshot().handle(),x,y,1,band);
-                    if (!values) throw new RangeError("Invalid sample bounds or band");
-                    return values[0];
-                },
-                getSampleFloat(x,y,band) { return Math.fround(this.getSampleDouble(x,y,band)); },
+                getSampleDouble(x,y,band) { return this.getSamples(x,y,1,1,band,new Float64Array(1))[0]; },
+                getSampleFloat(x,y,band) { return this.getSamples(x,y,1,1,band,new Float32Array(1))[0]; },
                 setSample(x,y,band,n) { this.setSamples(x,y,1,1,band,[n]); },
-                setSamples(x,y,w,h,band,buf) {
-                    const b = image.snapshot();
-                    if (buf.length < w*h || x < 0 || y < 0 || w < 0 || h < 0 ||
-                        x+w > b.width || y+h > b.height || band < 0 || band >= b.bands)
-                        throw new RangeError("Invalid sample buffer, bounds or band");
-                    // Marshal one row at a time directly through QuickJS.
-                    for (let row = 0; row < h; row++) {
-                        const values = Array.prototype.slice.call(buf,row*w,(row+1)*w);
-                        const error = __writeSamples(b.index,x,y+row,band,values);
-                        if (error) throw new Error(error);
-                    }
-                    b.revision = (b.revision ?? 0)+1;
-                    image.revision=(image.revision ?? 0)+1;
-                    image.canvas = null;
-                    heightMaps.changed();
-                },
-                getSamples(x,y,w,h,band,buf) {
-                    const b = image.snapshot();
-                    buf ??= new Int32Array(w*h);
-                    for (let row = 0; row < h; row++) {
-                        const read = buf instanceof Float32Array || buf instanceof Float64Array ? __sampleDoubles : __samples;
-                        const values = read(b.index,x,y+row,w,band);
-                        if (!values) throw new RangeError("Invalid sample bounds or band");
-                        buf.set(values,row*w);
-                    }
-                    return buf;
-                }
+                getSamples(x,y,w,h,band,buf) { return transfer(x,y,w,h,band|0,buf,false); },
+                setSamples(x,y,w,h,band,buf) { transfer(x,y,w,h,band|0,buf,true); },
+                getPixel(x,y,buf) { return transfer(x,y,1,1,null,buf,false); },
+                setPixel(x,y,buf) { transfer(x,y,1,1,null,buf,true); },
+                getPixels(x,y,w,h,buf) { return transfer(x,y,w,h,null,buf,false); },
+                setPixels(x,y,w,h,buf) { transfer(x,y,w,h,null,buf,true); }
             };
         }
         createGraphics() { return new Graphics2D(this); }

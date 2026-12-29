@@ -319,29 +319,6 @@ impl Bitmap {
     pub fn indexed(&self) -> bool {
         self.palette.is_some()
     }
-    pub fn write_row(&mut self, x: usize, y: usize, band: usize, values: &[f64]) -> Result<()> {
-        if band >= self.stride
-            || x > self.width
-            || y >= self.height
-            || values.len() > self.width - x
-        {
-            return Err("invalid raster region or sample buffer".into());
-        }
-        let start = (y * self.width + x) * self.stride + band;
-        for (col, &v) in values.iter().enumerate() {
-            let i = start + col * self.stride;
-            match &mut self.samples {
-                DecodingResult::U8(a) => a[i] = (v as i32 & ((1 << self.bits) - 1)) as u8,
-                DecodingResult::U16(a) => a[i] = v as i32 as u16,
-                DecodingResult::I16(a) => a[i] = v as i32 as i16,
-                DecodingResult::U32(a) => a[i] = v as i64 as u32,
-                DecodingResult::F32(a) => a[i] = v as f32,
-                DecodingResult::F64(a) => a[i] = v,
-                _ => unreachable!(),
-            }
-        }
-        Ok(())
-    }
     pub fn write_png(&self, path: &str) -> Result<()> {
         use std::{
             fs::File,
@@ -385,5 +362,142 @@ impl Bitmap {
         writer.finish()?;
         out.flush()?;
         Ok(())
+    }
+}
+
+// WritableRaster.get/setSamples (one band) and get/setPixels (all bands).
+// Process a view of the caller's array, including its byte offset. The array
+// can be larger than the rectangle and the remaining elements must survive.
+pub fn transfer(
+    image: &mut std::sync::Arc<Bitmap>,
+    [x, y, w, h]: [usize; 4],
+    band: Option<usize>,
+    values: rquickjs::Value<'_>,
+    write: bool,
+) -> Result<()> {
+    use rquickjs::TypedArray;
+    if x > image.width
+        || y > image.height
+        || w > image.width - x
+        || h > image.height - y
+        || band.is_some_and(|b| b >= image.stride)
+    {
+        return Err("Invalid sample bounds or band".into());
+    }
+    if w == 0 || h == 0 {
+        return Ok(());
+    }
+    let stride = image.stride;
+    let step = if band.is_some() { stride } else { 1 };
+    let width = w * (stride / step);
+    let start = (y * image.width + x) * stride + band.unwrap_or(0);
+    let pitch = image.width * stride;
+    let offsets = || {
+        (0..h).flat_map(|row| {
+            let base = start + row * pitch;
+            (0..width).map(move |col| base + col * step)
+        })
+    };
+    // Select both conversions outside the pixel loop. Use byte chunks so
+    // that even an unaligned backing store requires no typed pointer cast.
+    fn copy<const N: usize>(
+        image: &mut std::sync::Arc<Bitmap>,
+        offsets: impl Iterator<Item = usize>,
+        bytes: &mut [u8],
+        count: usize,
+        write: bool,
+        decode: impl Fn([u8; N]) -> f64,
+        encode: impl Fn(f64) -> [u8; N],
+    ) -> Result<()> {
+        if bytes.len() / N < count {
+            return Err("Sample buffer too small".into());
+        }
+        if write {
+            let bitmap = std::sync::Arc::make_mut(image);
+            let store = |put: &mut dyn FnMut(usize, f64)| {
+                for (i, b) in offsets.zip(bytes.chunks_exact(N)) {
+                    put(i, decode(b.try_into().unwrap()));
+                }
+            };
+            let mask = ((1u16 << bitmap.bits.min(8)) - 1) as u8;
+            match &mut bitmap.samples {
+                DecodingResult::U8(a) => store(&mut |i, n| a[i] = n as i32 as u8 & mask),
+                DecodingResult::U16(a) => store(&mut |i, n| a[i] = n as i32 as u16),
+                DecodingResult::I16(a) => store(&mut |i, n| a[i] = n as i32 as i16),
+                DecodingResult::U32(a) => store(&mut |i, n| a[i] = n as i32 as u32),
+                DecodingResult::F32(a) => store(&mut |i, n| a[i] = n as f32),
+                DecodingResult::F64(a) => store(&mut |i, n| a[i] = n),
+                _ => unreachable!(),
+            }
+        } else {
+            macro_rules! load {
+                ($data:ident) => {
+                    for (i, out) in offsets.zip(bytes.chunks_exact_mut(N)) {
+                        out.copy_from_slice(&encode($data[i] as f64));
+                    }
+                };
+            }
+            match &image.samples {
+                DecodingResult::U8(a) => load!(a),
+                DecodingResult::U16(a) => load!(a),
+                DecodingResult::I16(a) => load!(a),
+                DecodingResult::U32(a) => load!(a),
+                DecodingResult::F32(a) => load!(a),
+                DecodingResult::F64(a) => load!(a),
+                _ => unreachable!(),
+            }
+        }
+        Ok(())
+    }
+    // The only callers are pinned typed arrays on this single-threaded
+    // runtime. We never expose shared backing stores or call JS during copy.
+    macro_rules! bytes {
+        ($array:ident) => {{
+            let mut ptr = $array.as_raw().ok_or("Detached sample buffer")?;
+            // SAFETY: the owning array stays alive until copy returns. No
+            // detachment, resizing or aliased access can occur in that scope.
+            unsafe { ptr.as_mut() }
+        }};
+    }
+    let count = width * h;
+    if let Ok(a) = TypedArray::<i32>::from_value(values.clone()) {
+        let uint = matches!(image.samples, DecodingResult::U32(_));
+        copy(
+            image,
+            offsets(),
+            bytes!(a),
+            count,
+            write,
+            |v| i32::from_ne_bytes(v) as f64,
+            |v| {
+                if uint {
+                    (v as u32 as i32).to_ne_bytes()
+                } else {
+                    (v as i32).to_ne_bytes()
+                }
+            },
+        )
+    } else if let Ok(a) = TypedArray::<f32>::from_value(values.clone()) {
+        copy(
+            image,
+            offsets(),
+            bytes!(a),
+            count,
+            write,
+            |v| f32::from_ne_bytes(v) as f64,
+            |v| (v as f32).to_ne_bytes(),
+        )
+    } else if let Ok(a) = TypedArray::<f64>::from_value(values) {
+        copy(
+            image,
+            offsets(),
+            bytes!(a),
+            count,
+            write,
+            f64::from_ne_bytes,
+            f64::to_ne_bytes,
+        )
+    } else {
+        Err("Expected int[], float[] or double[]".into())
     }
 }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Lower Nashorn value iteration before compiling a script (including load()).
+//! Lower Nashorn source constants and value iteration before compiling a script (including load()).
 //! Edits leave line terminators and the expression's evaluation count intact.
 use std::borrow::Cow;
 
@@ -82,14 +82,41 @@ fn tokens(source: &str) -> Vec<(usize, usize)> {
     out
 }
 
-pub fn lower(source: &str) -> Cow<'_, str> {
-    if !source.contains("each") {
+pub fn lower<'s>(source: &'s str, name: &str, base: Option<&str>) -> Cow<'s, str> {
+    if !["each", "__FILE__", "__DIR__", "__LINE__"]
+        .iter()
+        .any(|key| source.contains(key))
+    {
         return Cow::Borrowed(source);
     }
     let spans = tokens(source);
     let token = |i: usize| spans.get(i).map(|&(a, b)| &source[a..b]).unwrap_or("");
     let mut edits = vec![];
+    let (mut line, mut counted) = (1usize, 0usize);
     for i in 0..spans.len() {
+        // Bake locations into the defining source so callbacks invoked after
+        // another load() still see their own file, directory and line number.
+        if matches!(token(i), "__FILE__" | "__DIR__" | "__LINE__") {
+            let prev = token(i.wrapping_sub(1));
+            if matches!(prev, "." | "var" | "let" | "const" | "function")
+                || (token(i + 1) == ":" && matches!(prev, "{" | ","))
+            {
+                continue;
+            }
+            let start = spans[i].0;
+            line += source.as_bytes()[counted..start]
+                .iter()
+                .filter(|&&b| b == b'\n')
+                .count();
+            counted = start;
+            let value = match token(i) {
+                "__FILE__" => serde_json::to_string(name).unwrap(),
+                "__DIR__" => serde_json::to_string(&base).unwrap(),
+                _ => line.to_string(),
+            };
+            edits.push((spans[i], format!("({value})")));
+            continue;
+        }
         if token(i) != "for" || token(i + 1) != "each" || token(i + 2) != "(" {
             continue;
         }
@@ -100,9 +127,9 @@ pub fn lower(source: &str) -> Cow<'_, str> {
                 "(" | "[" | "{" => depth += 1,
                 ")" if depth == 0 => {
                     if let Some(k) = separator {
-                        edits.push((spans[i + 1], ""));
-                        edits.push((spans[k], " of __wpEach("));
-                        edits.push((spans[j], "))"));
+                        edits.push((spans[i + 1], String::new()));
+                        edits.push((spans[k], " of __wpEach(".into()));
+                        edits.push((spans[j], "))".into()));
                     }
                     break;
                 }
@@ -120,7 +147,7 @@ pub fn lower(source: &str) -> Cow<'_, str> {
     let mut cursor = 0;
     for ((start, end), replacement) in edits {
         output.push_str(&source[cursor..start]);
-        output.push_str(replacement);
+        output.push_str(&replacement);
         cursor = end;
     }
     output.push_str(&source[cursor..]);

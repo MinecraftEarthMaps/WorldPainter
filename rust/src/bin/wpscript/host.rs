@@ -218,40 +218,20 @@ impl Host {
         }
         Ok(())
     }
-    pub fn write_samples(
+    pub fn transfer_samples(
         &mut self,
         index: usize,
-        x: usize,
-        y: usize,
-        band: usize,
-        values: &[f64],
+        rect: [usize; 4],
+        band: Option<usize>,
+        values: rquickjs::Value<'_>,
+        write: bool,
     ) -> Result<()> {
         let image = self
             .bitmaps
             .get_mut(index)
             .and_then(Option::as_mut)
             .ok_or("missing bitmap")?;
-        std::sync::Arc::make_mut(image).write_row(x, y, band, values)
-    }
-    pub fn samples<T>(
-        &self,
-        index: usize,
-        x: usize,
-        y: usize,
-        width: usize,
-        band: usize,
-        convert: impl Fn(f64) -> T,
-    ) -> Option<Vec<T>> {
-        let image = self.bitmaps.get(index)?.as_ref()?;
-        let end = x.checked_add(width)?;
-        if band >= image.stride || y >= image.height || end > image.width {
-            return None;
-        }
-        Some(
-            (x..end)
-                .map(|u| convert(image.band(u as i32, y as i32, band)))
-                .collect(),
-        )
+        super::bitmap::transfer(image, rect, band, values, write)
     }
     pub fn release(&mut self, id: usize, kind: u8) {
         if kind == 6 {
