@@ -1,5 +1,8 @@
 # Terrain generation and regional post-processing at 1:326
 
+The [lighting and leaf-distance benchmarks](pnw-326-lighting.md) use this
+build as their baseline.
+
 For the [Pacific Northwest project](pnw-326.md), the new Rust build cut
 average script and export time by **14.8%**. Complete MC Earth Maps
 generation took **14.03 s** on average, saving **1.09 s** per world
