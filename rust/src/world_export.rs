@@ -339,7 +339,12 @@ impl World2 {
         let s = &self.stream;
         let mut second_pass = crate::trees::TreesExporter::load(s, h, d)?;
         if !skip_caves {
-            second_pass.extend(crate::caves::Carver::load(s, h, d)?);
+            second_pass.extend(crate::caves::Carver::load_for_version(
+                s,
+                h,
+                d,
+                self.export_version()?,
+            )?);
         }
         second_pass.extend(crate::surface_layers::load(self, h, d)?);
         second_pass.extend(crate::plants::PlantLayer::load(self, d)?);

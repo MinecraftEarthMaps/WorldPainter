@@ -26,12 +26,12 @@ pub(super) struct Decorations {
     drip: Option<Patch>,
 }
 impl Decorations {
-    pub fn load(s: &Stream, setting: Handle, seed: i64) -> Result<Self> {
+    pub fn load(s: &Stream, setting: Handle, seed: i64, modern: bool) -> Result<Self> {
         let h = s.reference(setting, "decorationSettings");
         let mut out = Self::default();
         if h == Handle::default() {
             out.mushrooms = Some(i32::MIN..=i32::MAX);
-            if setting == Handle::default() {
+            if modern && setting == Handle::default() {
                 out.lichen = out.mushrooms.clone();
             }
             return Ok(out);
@@ -48,8 +48,8 @@ impl Decorations {
             });
             match s.text(k) {
                 Some("BROWN_MUSHROOM") => out.mushrooms = levels,
-                Some("GLOW_LICHEN") => out.lichen = levels,
-                Some("LUSH_CAVE_PATCHES" | "DRIPSTONE_CAVE_PATCHES") => {
+                Some("GLOW_LICHEN") if modern => out.lichen = levels,
+                Some("LUSH_CAVE_PATCHES" | "DRIPSTONE_CAVE_PATCHES") if modern => {
                     let lush = s.text(k) == Some("LUSH_CAVE_PATCHES");
                     let (_, cfg) = noises
                         .iter()

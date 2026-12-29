@@ -17,7 +17,12 @@ pub(super) struct Tunnels {
 }
 
 impl Tunnels {
-    pub fn load(s: &Stream, settings: &[(Handle, Handle)], d: &Dimension) -> Result<Option<Self>> {
+    pub fn load(
+        s: &Stream,
+        settings: &[(Handle, Handle)],
+        d: &Dimension,
+        modern: bool,
+    ) -> Result<Option<Self>> {
         let h = settings
             .iter()
             .find(|(k, _)| s.class_name(*k) == Some("org.pepsoft.worldpainter.layers.Caves"))
@@ -37,7 +42,15 @@ impl Tunnels {
             breaking: s.int(h, "surfaceBreaking", 1) != 0,
             lava: s.int(h, "floodWithLava", 0) != 0,
             water: s.int(h, "waterLevel", i32::MIN),
-            decorations: decoration::Decorations::load(s, h, d.seed())?,
+            // Unlike CavernsSettings and ChasmsSettings, CavesSettings
+            // does not migrate a saved null decorationSettings to mushrooms.
+            decorations: if h != Handle::default()
+                && s.reference(h, "decorationSettings") == Handle::default()
+            {
+                Default::default()
+            } else {
+                decoration::Decorations::load(s, h, d.seed(), modern)?
+            },
             excavated: BTreeSet::new(),
         }))
     }

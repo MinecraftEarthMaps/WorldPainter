@@ -198,7 +198,9 @@ impl Loader<'_> {
                     std::mem::take(&mut floor_first),
                     s,
                     h,
-                    version >= 2724,
+                    // FloatingLayerExporter checks the chunk capability.
+                    // MC115AnvilChunk stores 3D cells even on the 2D platform.
+                    version >= 2230,
                 )));
                 None
             } else {

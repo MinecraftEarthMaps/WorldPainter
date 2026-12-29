@@ -27,14 +27,16 @@ pub struct Carver {
     noise: Vec<PerlinNoise>,
 }
 impl Carver {
-    pub fn load(
+    pub(crate) fn load_for_version(
         s: &Stream,
         h: Handle,
         d: &Dimension,
+        version: i32,
     ) -> Result<Vec<Box<dyn SecondPassLayerExporter>>> {
+        let modern = version >= 2724;
         let settings = s.entries(s.reference(h, "layerSettings"))?;
         let mut out: Vec<Box<dyn SecondPassLayerExporter>> = Vec::new();
-        if let Some(tunnels) = tunnels::Tunnels::load(s, &settings, d)? {
+        if let Some(tunnels) = tunnels::Tunnels::load(s, &settings, d, modern)? {
             out.push(Box::new(tunnels));
         }
         for (layer, name, field) in [
@@ -65,7 +67,7 @@ impl Carver {
                 glass: s.int(setting, "glassCeiling", 0) != 0,
                 breaking: s.int(setting, "surfaceBreaking", 0) != 0,
                 leave_water: s.int(setting, "leaveWater", 1) != 0,
-                decorations: decoration::Decorations::load(s, setting, d.seed())?,
+                decorations: decoration::Decorations::load(s, setting, d.seed(), modern)?,
                 noise: [37, 41, 43, 47, 49, 51]
                     .into_iter()
                     .take(if layer == CAVERNS { 1 } else { 6 })
