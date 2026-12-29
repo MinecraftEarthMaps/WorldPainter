@@ -92,6 +92,7 @@ fn raster(grid: Grid, path: &Path) -> Result<Vec<u16>> {
 }
 
 struct Map {
+    deferred: Vec<trees::Stamp>,
     grid: Grid,
     columns: Vec<Column>,
     heights: Vec<usize>,
@@ -268,9 +269,7 @@ impl Map {
             if buildings[i] != 0 {
                 top = 11
             }
-            if top == GRASS {
-                c[h] = top
-            } else {
+            {
                 let x = grid.x + (i % grid.w) as i32;
                 let z = grid.z + (i / grid.w) as i32;
                 let depth =
@@ -315,6 +314,7 @@ impl Map {
         .map(state)
         .to_vec();
         Ok(Self {
+            deferred: vec![],
             grid,
             columns,
             heights,

@@ -7,10 +7,18 @@ use wp_slope::random::Random;
 type Tag = HashMap<String, Value>;
 struct Block {
     pos: [i32; 3],
-    ids: [u16; 2],
-    soft: bool,
+    ids: [u16; 8],
 }
-type Tree = Vec<Block>;
+struct Tree {
+    blocks: Vec<Block>,
+    bounds: [[i32; 2]; 2],
+    bundled: bool,
+}
+pub(super) struct Stamp {
+    cells: Vec<(usize, usize, u16)>,
+    bundled: bool,
+}
+
 fn number(v: &Value) -> Result<i32> {
     match v {
         Value::Short(n) => Ok(*n as i32),
@@ -147,21 +155,14 @@ impl Map {
             [(left + right) / 2, low - 1, (front + back) / 2]
         };
         let mut index = HashMap::new();
-        for (n, mut v) in palette {
-            let original = self.register(v.clone())?;
-            if let Value::Compound(m) = &mut v {
-                if let Some(Value::Compound(p)) = m.get_mut("Properties") {
-                    if let Some(Value::String(axis)) = p.get_mut("axis") {
-                        match axis.as_str() {
-                            "x" => *axis = "z".into(),
-                            "z" => *axis = "x".into(),
-                            _ => {}
-                        }
-                    }
-                }
+        for (n, v) in palette {
+            let mut ids = [0; 8];
+            for (orientation, id) in ids.iter_mut().enumerate() {
+                *id = self.register(oriented(v.clone(), orientation))?;
             }
-            index.insert(n, [original, self.register(v)?]);
+            index.insert(n, ids);
         }
+
         let mut tree = vec![];
         for ([x, y, z], n) in blocks {
             let ids = *index.get(&n).ok_or("bad palette index")?;
@@ -170,16 +171,78 @@ impl Map {
                 tree.push(Block {
                     pos: [x - ax, y - ay, z - az],
                     ids,
-                    soft: soft(v),
                 })
             }
         }
-        Ok(tree)
+        Ok(Tree {
+            blocks: tree,
+            bounds: [[-ax, -az], [size[0] - 1 - ax, size[2] - 1 - az]],
+            bundled: anchor.is_none(),
+        })
+    }
+    // WP post-processes before the region fixups, then again inside each changed box.
+    fn clean_ground(&mut self) {
+        let opaque: Vec<_> = self
+            .palette
+            .iter()
+            .map(|v| !soft(v) && name(v) != "minecraft:brown_mushroom")
+            .collect();
+        let grass = self
+            .palette
+            .iter()
+            .position(|v| name(v) == "minecraft:grass")
+            .map(|i| i as u16);
+        for col in &mut self.columns {
+            for h in 1..H {
+                if col[h - 1] == GRASS && (col[h] == WATER || opaque[col[h] as usize]) {
+                    col[h - 1] = DIRT
+                }
+                if Some(col[h]) == grass && !matches!(col[h - 1], GRASS | DIRT) {
+                    col[h] = AIR
+                }
+            }
+        }
+    }
+    fn fits(&self, stamp: &Stamp) -> bool {
+        stamp.cells.iter().all(|&(p, h, id)| {
+            h <= self.heights[p]
+                || soft(&self.palette[id as usize])
+                || soft(&self.palette[self.columns[p][h] as usize])
+        })
+    }
+    fn place(&mut self, stamp: &Stamp) -> Result<()> {
+        for &(p, h, id) in &stamp.cells {
+            let old = self.columns[p][h];
+            let buried = h <= self.heights[p];
+            let overwrite = if buried {
+                stamp.bundled || !soft(&self.palette[id as usize])
+            } else {
+                soft(&self.palette[old as usize])
+            };
+            if overwrite {
+                let src = &self.palette[id as usize];
+                self.columns[p][h] = if buried
+                    && soft(&self.palette[old as usize])
+                    && name(src).ends_with("_leaves")
+                {
+                    let mut leaf = src.clone();
+                    if let Value::Compound(ref mut m) = leaf {
+                        if let Some(Value::Compound(props)) = m.get_mut("Properties") {
+                            props.insert("waterlogged".into(), Value::String("false".into()));
+                        }
+                    }
+                    self.register(leaf)?
+                } else {
+                    id
+                };
+            }
+        }
+        Ok(())
     }
     fn scatter(
         &mut self,
         models: &[Tree],
-        biome: u16,
+        biomes: &[u16],
         density: i32,
         jitter: bool,
         cover: &[u16],
@@ -200,7 +263,7 @@ impl Map {
                     let (mut x, mut z) = (cx as i32 * 16 + i / 16, cz as i32 * 16 + i % 16);
                     let origin = z as usize * grid.w + x as usize;
                     let strength = i32::from(cover[origin]);
-                    if self.habitat[origin] != biome
+                    if !biomes.contains(&self.habitat[origin])
                         || allowed[origin] == 0
                         || strength == 0
                         || rng.bounded(density * 64) > strength * strength
@@ -216,54 +279,62 @@ impl Map {
                     let Some(idx) = grid.location(x, z) else {
                         continue;
                     };
-                    if self.habitat[idx] != biome {
+                    if !biomes.contains(&self.habitat[idx]) {
                         continue;
                     }
-                    let tree = &models
-                        [(provider.bounded(models.len() as i32 * 100) - 1).max(0) as usize / 100];
+                    let pick =
+                        (provider.bounded(models.len() as i32 * 100) - 1).max(0) as usize / 100;
+                    let tree = &models[pick];
+
                     let y = self.heights[idx];
-                    if matches!(self.columns[idx][y], AIR | WATER)
+                    if soft(&self.palette[self.columns[idx][y] as usize])
                         || self.columns[idx][y + 1] == WATER
                     {
                         continue;
                     }
                     let mirror = rng.next(1) != 0;
                     let rotation = rng.bounded(4);
-                    let transform = |b: &Block| {
-                        let [mut dx, dy, mut dz] = b.pos;
+                    let rotate = |[mut dx, mut dz]: [i32; 2]| {
                         if mirror {
                             dx = -dx
                         }
                         for _ in 0..rotation {
                             (dx, dz) = (-dz, dx)
                         }
+                        (x + dx, z + dz)
+                    };
+                    let transform = |b: &Block| {
+                        let [dx, dy, dz] = b.pos;
+                        let (px, pz) = rotate([dx, dz]);
                         let h = y as i32 + dy;
                         if !(1..H as i32).contains(&h) {
                             return None;
                         }
-                        Some((grid.location(x + dx, z + dz)?, h as usize))
+                        Some((grid.location(px, pz)?, h as usize))
                     };
-                    if tree.iter().any(|b| {
-                        !b.soft
-                            && transform(b).is_none_or(|(p, h)| {
-                                h > self.heights[p]
-                                    && !soft(&self.palette[self.columns[p][h] as usize])
+                    let stamp = Stamp {
+                        bundled: tree.bundled,
+                        cells: tree
+                            .blocks
+                            .iter()
+                            .filter_map(|b| {
+                                let (p, h) = transform(b)?;
+                                Some((p, h, b.ids[rotation as usize + 4 * usize::from(mirror)]))
                             })
-                    }) {
+                            .collect(),
+                    };
+                    if !self.fits(&stamp) {
                         continue;
                     }
-                    for b in tree {
-                        if let Some((p, h)) = transform(b) {
-                            let old = self.columns[p][h];
-                            if soft(&self.palette[old as usize])
-                                || (h <= self.heights[p] && !b.soft)
-                            {
-                                self.columns[p][h] = b.ids[rotation as usize % 2];
-                                if self.columns[p][h - 1] == GRASS && !b.soft {
-                                    self.columns[p][h - 1] = DIRT
-                                }
-                            }
-                        }
+                    let crosses = tree.bounds.iter().any(|&corner| {
+                        let (a, b) = rotate(corner);
+                        (grid.x + a).div_euclid(512) != (grid.x + x).div_euclid(512)
+                            || (grid.z + b).div_euclid(512) != (grid.z + z).div_euclid(512)
+                    });
+                    if crosses {
+                        self.deferred.push(stamp)
+                    } else {
+                        self.place(&stamp)?
                     }
                     count += 1;
                 }
@@ -280,30 +351,6 @@ impl Map {
         };
         let cover = vec![8; self.grid.len()];
         let mut total = 0;
-        for spec in specs.split(';').filter(|s| !s.is_empty()) {
-            let parts: Vec<_> = spec.split('|').collect();
-            let [b, folder, density] = parts.as_slice() else {
-                return Err("bad tree spec".into());
-            };
-            let mut models = vec![];
-            for entry in fs::read_dir(root.join(folder))? {
-                let path = entry?.path();
-                if matches!(
-                    path.extension().and_then(|s| s.to_str()),
-                    Some("nbt" | "schem")
-                ) {
-                    models.push(self.model(&path, None)?)
-                }
-            }
-            total += self.scatter(
-                &models,
-                b.parse()?,
-                density.parse()?,
-                !slope.exists(),
-                &cover,
-                &allowed,
-            )?;
-        }
         let custom = dir.join("custom_trees.json");
         if custom.exists() {
             let specs: Vec<serde_json::Value> = serde_json::from_reader(File::open(custom)?)?;
@@ -330,7 +377,7 @@ impl Map {
                 )?;
                 total += self.scatter(
                     &models,
-                    serde_json::from_value(spec["biome"].clone())?,
+                    &[serde_json::from_value(spec["biome"].clone())?],
                     4 * grid * grid,
                     false,
                     &coverage,
@@ -338,6 +385,37 @@ impl Map {
                 )?;
             }
         }
+        let mut groups = std::collections::BTreeMap::new();
+        for spec in specs.split(';').filter(|s| !s.is_empty()) {
+            let parts: Vec<_> = spec.split('|').collect();
+            let [b, folder, density] = parts.as_slice() else {
+                return Err("bad tree spec".into());
+            };
+            groups
+                .entry((*folder, density.parse::<i32>()?))
+                .or_insert_with(Vec::new)
+                .push(b.parse::<u16>()?);
+        }
+        for ((folder, density), biomes) in groups {
+            let mut models = vec![];
+            for entry in fs::read_dir(root.join(folder))? {
+                let path = entry?.path();
+                if matches!(
+                    path.extension().and_then(|s| s.to_str()),
+                    Some("nbt" | "schem")
+                ) {
+                    models.push(self.model(&path, None)?)
+                }
+            }
+            total += self.scatter(&models, &biomes, density, !slope.exists(), &cover, &allowed)?;
+        }
+        self.clean_ground();
+        for stamp in std::mem::take(&mut self.deferred) {
+            if self.fits(&stamp) {
+                self.place(&stamp)?
+            }
+        }
+        self.clean_ground();
         self.leaf_distances()?;
         eprintln!("Placed {total} objects");
         Ok(())
@@ -364,8 +442,16 @@ impl Map {
                     i + 1
                 )))?;
             }
-            variants.insert(id as u16, ids);
-            variants.insert(ids[6], ids);
+            let mut buried = ids;
+            for (i, v) in buried.iter_mut().enumerate() {
+                *v = self.register(state(&format!(
+                    "{n}[persistent={persistent},distance={}]",
+                    i + 1
+                )))?;
+            }
+            variants.insert(id as u16, (ids, buried));
+            variants.insert(ids[6], (ids, buried));
+            variants.insert(buried[6], (ids, buried));
         }
         let mut front = vec![];
         for (i, col) in self.columns.iter_mut().enumerate() {
@@ -380,7 +466,12 @@ impl Map {
                 if trunks[*id as usize] {
                     front.push((i, h))
                 } else if let Some(v) = variants.get(id) {
-                    *id = v[6]
+                    let tagged = matches!(&self.palette[*id as usize],Value::Compound(m) if matches!(m.get("Properties"),Some(Value::Compound(p)) if p.contains_key("waterlogged")));
+                    *id = if h <= self.heights[i] && !tagged {
+                        v.1[6]
+                    } else {
+                        v.0[6]
+                    }
                 }
             }
         }
@@ -389,7 +480,8 @@ impl Map {
             for (i, h) in front {
                 self.grid.neighbors(i, h, |p, y| {
                     let v = &mut self.columns[p][y];
-                    if let Some(ids) = variants.get(v) {
+                    if let Some((normal, buried)) = variants.get(v) {
+                        let ids = if *v == buried[6] { buried } else { normal };
                         if *v == ids[6] {
                             *v = ids[distance];
                             next.push((p, y))
@@ -401,4 +493,42 @@ impl Map {
         }
         Ok(())
     }
+}
+
+fn oriented(mut v: Value, orientation: usize) -> Value {
+    if let Value::Compound(ref mut m) = v {
+        if let Some(Value::Compound(p)) = m.get_mut("Properties") {
+            if orientation % 2 == 1 {
+                if let Some(Value::String(axis)) = p.get_mut("axis") {
+                    match axis.as_str() {
+                        "x" => *axis = "z".into(),
+                        "z" => *axis = "x".into(),
+                        _ => {}
+                    }
+                }
+            }
+            let sides = ["north", "east", "south", "west"];
+            if sides.iter().any(|s| p.contains_key(*s)) {
+                let values = sides.map(|s| p.remove(s));
+                for (i, val) in values.into_iter().enumerate() {
+                    let j = if orientation >= 4 { 4 - i } else { i };
+                    if let Some(val) = val {
+                        p.insert(sides[(j + orientation) % 4].into(), val);
+                    }
+                }
+            }
+        }
+    }
+    v
+}
+
+#[test]
+fn directional_states_follow_mirror_then_rotation() {
+    let vine = state("vine[east=true,north=false,south=false,west=false,up=false]");
+    let north = state("vine[east=false,north=true,south=false,west=false,up=false]");
+    assert_eq!(oriented(vine, 5), north);
+    assert_eq!(
+        oriented(state("oak_log[axis=x]"), 3),
+        state("oak_log[axis=z]")
+    );
 }

@@ -93,6 +93,7 @@ pub fn section(sky: &[Sky], start: usize, sy: usize, width: usize) -> ByteArray 
 #[test]
 fn sky_and_lateral_spread() {
     let mut map = Map {
+        deferred: vec![],
         grid: Grid::new((32, 32), 0, 0).unwrap(),
         columns: vec![[AIR; H]; 32 * 32],
         heights: vec![100; 32 * 32],
