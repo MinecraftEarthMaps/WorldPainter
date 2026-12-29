@@ -134,7 +134,7 @@ impl Bo2LayerExporter {
     }
     pub(crate) fn incidental(
         &mut self,
-        d: &Dimension,
+        d: &dyn crate::dimension::FeatureDimension,
         r: &mut Region,
         p: &mut NamedPalette,
         [x, y, z]: [i32; 3],
@@ -155,7 +155,7 @@ impl Bo2LayerExporter {
             let n = variation.checked_add(1).ok_or("invalid object variation")?;
             height = height.wrapping_add(rng.bounded(n) - n / 2);
         }
-        let (min, max) = d.build_limits();
+        let (min, max) = d.base().build_limits();
         if !(min..max).contains(&height) {
             return Ok(());
         }
@@ -203,13 +203,13 @@ impl Bo2LayerExporter {
         let mut z = (if relative { ground.checked_add(1)? } else { 0 })
             .checked_add(o.attr("verticalOffset", 0))?
             .checked_add(bias)?;
-        let (min, max) = w.d.build_limits();
+        let (min, max) = w.d.base().build_limits();
         if !(min..max).contains(&z) {
             return None;
         }
         let flooded = (relative || z > ground) && water >= z;
         let floating = if flooded {
-            let lava = w.d.value(FLOOD_WITH_LAVA, x, y) != 0;
+            let lava = w.d.base().value(FLOOD_WITH_LAVA, x, y) != 0;
             let under = o.flag(if lava { "spawnInLava" } else { "spawnInWater" }, false);
             let on = o.flag(if lava { "spawnOnLava" } else { "spawnOnWater" }, false);
             match (under, on) {

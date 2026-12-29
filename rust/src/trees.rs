@@ -115,30 +115,32 @@ impl TreesExporter {
     }
     pub(crate) fn incidental(
         &self,
-        d: &Dimension,
+        d: &dyn crate::dimension::FeatureDimension,
         region: &mut Region,
         palette: &mut NamedPalette,
         [x, y, z]: [i32; 3],
         intensity: i32,
     ) -> Result<()> {
         let seed = d
+            .base()
             .seed()
             .wrapping_add(x as i64 * 65537 + y as i64 * 4099 + z as i64 + self.hash);
         let mut rng = Random::new(seed);
         let strength = intensity * 15 / 100;
         if strength <= 0
             || rng.bounded(self.chance) > strength.min(self.cap).pow(2)
-            || d.water_at(x, y).is_some_and(|a| a - (z - 1) > self.depth)
+            || d.water_at(x, y)
+                .is_some_and(|a| a.wrapping_sub(z - 1) > self.depth)
         {
             return Ok(());
         }
-        let (min, max) = d.build_limits();
+        let (min, max) = d.base().build_limits();
         let mut w = World {
             region,
             palette,
             min,
             max,
-            floor: min + i32::from(!d.bottomless),
+            floor: min + i32::from(!d.base().bottomless),
         };
         if self.room(&w, d, (x, y, z - 1)) {
             self.plant(
@@ -155,7 +157,7 @@ impl TreesExporter {
         d.seed()
             .wrapping_add(cx as i64 * 65537 + cy as i64 * 4099 + self.hash)
     }
-    fn room(&self, w: &World, d: &Dimension, (x, y, z): Pos) -> bool {
+    fn room(&self, w: &World, d: &dyn crate::dimension::FeatureDimension, (x, y, z): Pos) -> bool {
         let below = w.id((x, y, z));
         let above = w.id((x, y, z + 1));
         if w.palette.properties(below).empty
@@ -173,7 +175,7 @@ impl TreesExporter {
                 if h < w.min
                     || h >= w.max - 1
                     || w.props((u, v, h + 1)).sustains_leaves
-                    || d.value(GARDEN_CATEGORY, u, v) != 0
+                    || d.base().value(GARDEN_CATEGORY, u, v) != 0
                 {
                     return false;
                 }

@@ -49,6 +49,25 @@ impl TopLayer {
     }
 }
 
+/// Height and water queries used by feature placement may refer to a
+/// tunnel surface, while seed, build limits and painted layers are shared.
+pub trait FeatureDimension {
+    fn base(&self) -> &Dimension;
+    fn int_height_at(&self, x: i32, y: i32) -> Option<i32>;
+    fn water_at(&self, x: i32, y: i32) -> Option<i32>;
+}
+impl FeatureDimension for Dimension {
+    fn base(&self) -> &Dimension {
+        self
+    }
+    fn int_height_at(&self, x: i32, y: i32) -> Option<i32> {
+        Dimension::int_height_at(self, x, y)
+    }
+    fn water_at(&self, x: i32, y: i32) -> Option<i32> {
+        Dimension::water_at(self, x, y)
+    }
+}
+
 #[derive(Clone)]
 pub struct Dimension {
     pub(crate) master: Option<Arc<crate::master::Master>>,

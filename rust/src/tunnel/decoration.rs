@@ -24,6 +24,54 @@ pub(crate) fn settings(s: &Stream, h: Handle, roof: bool) -> Result<Vec<(Handle,
         .map(|v| (s.reference(v, "layer"), v))
         .collect())
 }
+/// TunnelFloorDimension and TunnelRoofDimension are read-only views.
+/// Query the shape even beyond the chunks visited by the decoration pass.
+struct TunnelDimension<'a> {
+    base: &'a Dimension,
+    shape: &'a Shape,
+    walls: &'a std::cell::RefCell<shape::Walls>,
+    roof: bool,
+    flood: i32,
+}
+impl TunnelDimension<'_> {
+    fn column(&self, x: i32, y: i32) -> Option<Column> {
+        if self.base.value(self.shape.layer, x, y) == 0 {
+            return None;
+        }
+        self.shape
+            .column(&mut self.walls.borrow_mut(), self.base, x, y)
+    }
+}
+impl crate::dimension::FeatureDimension for TunnelDimension<'_> {
+    fn base(&self) -> &Dimension {
+        self.base
+    }
+    fn int_height_at(&self, x: i32, y: i32) -> Option<i32> {
+        let (tile, u, v) = self.base.at(x, y)?;
+        let column = self.column(x, y);
+        Some(if self.roof {
+            let (min, max) = self.base.build_limits();
+            let height = column.map_or_else(|| tile.height(u, v), |c| (c.roof + 1) as f32);
+            ((min + max - 1) as f32 - height + 0.5).floor() as i32
+        } else {
+            column.map_or_else(|| tile.int_height(u, v), |c| c.floor)
+        })
+    }
+    fn water_at(&self, x: i32, y: i32) -> Option<i32> {
+        let min = self.base.build_limits().0;
+        if self.roof {
+            Some(min)
+        } else if self.column(x, y).is_some() {
+            Some(if self.flood == i32::MIN {
+                min
+            } else {
+                self.flood
+            })
+        } else {
+            self.base.water_at(x, y)
+        }
+    }
+}
 enum Kind {
     Cover(Box<GroundCover>),
     Plants(PlantLayer),
@@ -148,36 +196,7 @@ impl Decorations {
         if columns.is_empty() {
             return Ok(());
         }
-        // TunnelDimension serves terrain queries independently of chunk
-        // presence. TreesExporter.room reads one column past the visited
-        // chunks. These neighbours inform placement but never receive a pass.
-        let mut neighbours = Vec::new();
-        if self
-            .floor
-            .iter()
-            .chain(&self.roof)
-            .any(|i| matches!(i.kind, Kind::Trees(_)))
-        {
-            let mut seen = HashSet::new();
-            for c in &columns {
-                if !matches!(c.x & 15, 0 | 15) && !matches!(c.y & 15, 0 | 15) {
-                    continue;
-                }
-                for dx in -1..=1 {
-                    for dy in -1..=1 {
-                        let (x, y) = (c.x.wrapping_add(dx), c.y.wrapping_add(dy));
-                        if !r.chunks.contains_key(&(x >> 4, y >> 4))
-                            && seen.insert((x, y))
-                            && d.value(shape.layer, x, y) != 0
-                        {
-                            if let Some(adjacent) = shape.column(&mut walls, d, x, y) {
-                                neighbours.push(adjacent);
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        let walls = std::cell::RefCell::new(walls);
         for roof in [false, true] {
             let list = if roof {
                 &mut self.roof
@@ -187,32 +206,20 @@ impl Decorations {
             if list.is_empty() {
                 continue;
             }
-            let mut view = d.clone();
+            let view = TunnelDimension {
+                base: d,
+                shape,
+                walls: &walls,
+                roof,
+                flood: self.flood,
+            };
             let mut counts = Vec::new();
             if roof {
-                let (rx, ry) = r.coords;
-                for t in d.tiles_in([rx * 4 - 1, ry * 4 - 1], [rx * 4 + 4, ry * 4 + 4]) {
-                    let dest = view.ensure_tile(t.x, t.y);
-                    for u in 0..128 {
-                        for v in 0..128 {
-                            dest.set_height(u, v, axis as f32 - t.height(u, v));
-                            dest.set_water_level(u, v, min);
-                        }
-                    }
-                }
                 counts.extend(
                     r.chunks
                         .values()
                         .map(|c| (c.nbt.entities.len(), c.nbt.block_entities.len())),
                 );
-            }
-            for c in columns.iter().chain(&neighbours) {
-                if let Some((t, u, v)) = view.at_mut(c.x, c.y) {
-                    t.set_height(u, v, if roof { axis - c.roof - 1 } else { c.floor } as f32);
-                    if !roof {
-                        t.set_water_level(u, v, self.flood.clamp(min, max - 1));
-                    }
-                }
             }
             let mut render = |r: &mut Region, p: &mut NamedPalette| -> Result<()> {
                 for c in &columns {
@@ -237,7 +244,7 @@ impl Decorations {
                             x as i64 + y as i64 * 4099 + pos[2] as i64 * 65537 + item.hash,
                         );
                         match &mut item.kind {
-                            Kind::Cover(l) => l.incidental(&view, r, p, pos),
+                            Kind::Cover(l) => l.incidental(d, r, p, pos),
                             Kind::Trees(l) => l.incidental(&view, r, p, pos, strength)?,
                             Kind::Plants(l) => l.incidental(&view, r, p, pos, strength, seed)?,
                             Kind::Objects(l) => {

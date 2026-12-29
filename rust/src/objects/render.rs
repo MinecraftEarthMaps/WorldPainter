@@ -4,7 +4,7 @@ use super::{transform::Transform, Object, Point};
 use crate::{
     anvil::Result,
     chunk_factory::{MaterialId, TerrainPalette},
-    dimension::Dimension,
+    dimension::FeatureDimension,
     export::Region,
     materials::NamedPalette,
 };
@@ -33,7 +33,7 @@ pub struct Placement {
     pub transform: Transform,
 }
 pub struct Renderer<'a> {
-    pub d: &'a Dimension,
+    pub d: &'a dyn FeatureDimension,
     pub region: &'a mut Region,
     pub p: &'a mut NamedPalette,
     pub wet_leaves: bool,
@@ -61,8 +61,8 @@ impl Renderer<'_> {
         Some(blocks)
     }
     pub fn room(&self, o: &Object, place: Placement) -> bool {
-        let (min, max) = self.d.build_limits();
-        let floor = min + i32::from(!self.d.bottomless);
+        let (min, max) = self.d.base().build_limits();
+        let floor = min + i32::from(!self.d.base().bottomless);
         let top = i64::from(place.anchor[2]) + i64::from(o.offset[2]) + i64::from(o.size[2]) - 1;
         // WPObjectExporter.isSane checks the complete transformed box, even
         // for sparse objects and when the collision check is disabled.
@@ -204,8 +204,8 @@ impl Renderer<'_> {
         place: Placement,
         fixup: bool,
     ) -> Result<()> {
-        let (min, max) = self.d.build_limits();
-        let floor = min + i32::from(!self.d.bottomless);
+        let (min, max) = self.d.base().build_limits();
+        let floor = min + i32::from(!self.d.base().bottomless);
         let underground = o.attr("undergroundMode", 1);
         let extend = o.flag("extendFoundation", false);
         let t = place.transform;

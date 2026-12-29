@@ -134,14 +134,14 @@ impl PlantLayer {
     }
     pub(crate) fn incidental(
         &mut self,
-        d: &Dimension,
+        d: &dyn crate::dimension::FeatureDimension,
         r: &mut Region,
         p: &mut NamedPalette,
         [x, y, z]: Point,
         intensity: i32,
         seed: i64,
     ) -> Result<()> {
-        if z >= d.build_limits().1 - 1
+        if z >= d.base().build_limits().1 - 1
             || intensity < 100 && Random::new(seed).bounded(100) >= intensity
         {
             return Ok(());
@@ -172,7 +172,7 @@ impl PlantLayer {
         let Some(kind) = foundation(name, w, [x, y, h], self.check) else {
             return Ok(());
         };
-        let max = w.d.build_limits().1;
+        let max = w.d.base().build_limits().1;
         let mut z = h + 1;
         let ids = w.p.materials();
         if kind == Category::Floating {
