@@ -37,7 +37,17 @@ impl<'a> LocalChunk<'a> {
     }
 
     #[inline]
+    fn nibble(bytes: &ByteArray, offset: usize) -> u8 {
+        (bytes[offset >> 1] as u8 >> ((offset & 1) * 4)) & 15
+    }
+
+    #[inline]
     fn light(&self, col: usize, z: i32, sky: bool) -> u8 {
+        self.read_light(z, sky, |bytes, base| Self::nibble(bytes, base + col))
+    }
+
+    #[inline]
+    fn read_light(&self, z: i32, sky: bool, read: impl FnOnce(&ByteArray, usize) -> u8) -> u8 {
         if z < self.chunk.min {
             return 0;
         }
@@ -47,8 +57,7 @@ impl<'a> LocalChunk<'a> {
         let level = z >> 4;
         let section = &self.sections[(level - (self.chunk.min >> 4)) as usize];
         if let Some(bytes) = &section[sky as usize] {
-            let offset = (z as usize & 15) * 256 + col;
-            (bytes[offset >> 1] as u8 >> ((col & 1) * 4)) & 15
+            read(bytes, (z as usize & 15) * 256)
         } else if sky && level > self.highest_sky {
             15
         } else {
@@ -166,11 +175,29 @@ impl Neighbours {
     #[inline]
     fn surrounding(&self, chunks: &[LocalChunk], z: i32, sky: bool, loss: u8) -> u8 {
         let mut best = self.centre.light(chunks, z + 1, sky);
-        for side in self.sides {
-            if best == 15 {
-                break;
+        let col = self.centre.col;
+        if best == 15 {
+            return best.saturating_sub(loss.max(1));
+        }
+        if (16..240).contains(&col) && (1..15).contains(&(col & 15)) {
+            // Interior columns share a section with all four sides. Resolve
+            // it once, using its current implicit light when unallocated.
+            let sides = chunks[self.centre.slot].read_light(z, sky, |bytes, base| {
+                let at = base + col;
+                [at - 1, at + 1, at - 16, at + 16]
+                    .into_iter()
+                    .map(|i| LocalChunk::nibble(bytes, i))
+                    .max()
+                    .unwrap()
+            });
+            best = best.max(sides);
+        } else {
+            for side in self.sides {
+                if best == 15 {
+                    break;
+                }
+                best = best.max(side.light(chunks, z, sky));
             }
-            best = best.max(side.light(chunks, z, sky));
         }
         if best < 15 {
             best = best.max(self.centre.light(chunks, z - 1, sky));

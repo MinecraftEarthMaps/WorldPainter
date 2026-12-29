@@ -3,7 +3,6 @@
 //! Java firstPass, ordered secondPass sweeps and finalise over the original dirty box.
 mod dirty;
 mod sweep;
-use sweep::{Span, Sweep};
 use crate::export::progress::{Pass, Reporter};
 use crate::{
     anvil::Result,
@@ -14,6 +13,7 @@ use crate::{
 };
 use fastnbt::ByteArray;
 use std::collections::HashMap;
+use sweep::{Span, Sweep};
 
 // Each column has a sentinel above and below it. One byte stores sky and
 // block light, a second stores attenuation and the neighbour information
@@ -62,14 +62,23 @@ impl LeafVariants {
     }
 }
 
+struct ChunkLimit {
+    key: Coordinates,
+    start: usize,
+    cap: usize,
+    // Highest possible block light from this chunk or any neighbour.
+    block_cap: Option<usize>,
+}
+
 struct LightVolume {
     stride: usize,
     adjacent: Vec<[usize; 4]>,
     light: Vec<u8>,
     cells: Vec<u8>,
     variants: LeafVariants,
-    // Chunk coordinates, first column index, inclusive maximum affected height.
-    limits: Vec<(Coordinates, usize, usize)>,
+    limits: Vec<ChunkLimit>,
+    // Levels between the solid base and direct daylight, including leaves.
+    sweep_ranges: Vec<Span>,
     low: usize,
     high: usize,
     highest_sky: Vec<Option<usize>>,
@@ -239,6 +248,7 @@ impl BlockPropertiesCalculator {
         let mut highest_sky = vec![None; positions.len()];
         let mut light = vec![0u8; count * stride];
         let mut tops = HashMap::new();
+        let mut sweep_ranges = vec![Span::EMPTY; count];
         let (mut low, mut high) = (height - 1, 0usize);
         let mut row = 0;
         let mut emit = |to: i32| -> Result<()> {
@@ -257,9 +267,7 @@ impl BlockPropertiesCalculator {
             if self.numbered && self.sky {
                 c.heights.fill(c.min + span.saturating_sub(1) as i32);
             }
-            if span > 0 {
-                tops.insert((cx, cy), span - 1);
-            }
+            let mut emitter = None;
             let top = span.next_multiple_of(16);
             let [west, east, north, south] =
                 [(cx - 1, cy), (cx + 1, cy), (cx, cy - 1), (cx, cy + 1)]
@@ -309,6 +317,13 @@ impl BlockPropertiesCalculator {
                     .saturating_sub(1);
                 cells[base + 1..base + 1 + bottom].fill(15);
                 let mut final_range = Span::EMPTY;
+                // In MCRegion the sky above top starts dark. In the other
+                // formats it is already full daylight and cannot brighten.
+                let mut scan_top = if self.mc_region && self.sky {
+                    height as i32 - 1
+                } else {
+                    -1
+                };
                 for (j, id) in col[..top].iter_mut().enumerate().skip(bottom).rev() {
                     let at = base + j + 1;
                     if self.distance && p.properties(*id).leaf {
@@ -322,6 +337,9 @@ impl BlockPropertiesCalculator {
                         final_range.high = final_range.high.max(j as i32);
                     }
                     let loss = self.opacity(props);
+                    if (self.sky && loss != 0) || (self.distance && props.leaf) {
+                        scan_top = scan_top.max(j as i32);
+                    }
                     let kind = if self.distance && props.leaf {
                         UNSET_LEAF
                     } else if self.distance && props.sustains_leaves {
@@ -355,9 +373,14 @@ impl BlockPropertiesCalculator {
                     if self.block && props.block_light > 0 {
                         low = low.min(j);
                         high = high.max(j);
+                        emitter = emitter.max(Some(j));
                         light[at] |= props.block_light << 4;
                     }
                 }
+                sweep_ranges[index] = Span {
+                    low: bottom as i32,
+                    high: scan_top,
+                };
                 final_ranges[index] = if full_finalise {
                     Span {
                         low: 0,
@@ -366,6 +389,9 @@ impl BlockPropertiesCalculator {
                 } else {
                     final_range
                 };
+            }
+            if span > 0 {
+                tops.insert((cx, cy), (span - 1, emitter));
             }
         }
 
@@ -378,15 +404,24 @@ impl BlockPropertiesCalculator {
         let mut limits = Vec::new();
         for &(x, y) in r.chunks.keys() {
             let mut cap = None;
+            let mut block_cap = None;
             for dx in -1..=1 {
                 for dy in -1..=1 {
-                    if let Some(&h) = tops.get(&(x + dx, y + dy)) {
+                    if let Some(&(h, emitter)) = tops.get(&(x + dx, y + dy)) {
                         cap = cap.max(Some((h + 15).min(height - 1)));
+                        // Every hop loses at least one of 15 levels. Light
+                        // cannot cross an entire intervening chunk.
+                        block_cap = block_cap.max(emitter.map(|z| z + 14));
                     }
                 }
             }
             if let Some(cap) = cap {
-                limits.push(((x, y), positions[&(x, y)], cap));
+                limits.push(ChunkLimit {
+                    key: (x, y),
+                    start: positions[&(x, y)],
+                    cap,
+                    block_cap,
+                });
             }
         }
 
@@ -396,6 +431,7 @@ impl BlockPropertiesCalculator {
             light,
             cells,
             variants,
+            sweep_ranges,
             limits,
             low,
             high,
@@ -417,6 +453,7 @@ impl BlockPropertiesCalculator {
             light,
             cells,
             variants,
+            sweep_ranges,
             limits,
             low,
             high,
@@ -431,16 +468,22 @@ impl BlockPropertiesCalculator {
         while from <= to {
             active.begin(from as i32, to as i32);
             let (mut first, mut last) = (height, 0usize);
-            for &(key, start, cap) in limits.iter() {
-                let c = r.chunks.get_mut(&key).unwrap();
+            for limit in limits.iter() {
+                let c = r.chunks.get_mut(&limit.key).unwrap();
+                let block_top = limit.block_cap.map_or(-1, |z| z as i32);
                 for x in 0..16 {
                     for y in 0..16 {
                         let i = x + 16 * y;
-                        let index = start + i;
-                        let mut scan = active.column(index, cap as i32);
+                        let index = limit.start + i;
+                        let range = sweep_ranges[index];
+                        let top = range.high.max(block_top).min(limit.cap as i32);
+                        let mut scan = active.column(index, top);
                         let base = index * stride;
                         let [west, east, north, south] = adjacent[index].map(|n| n * stride);
                         while let Some(z) = scan.next_level() {
+                            if z < range.low {
+                                break;
+                            }
                             let j = z as usize;
                             let h = j + 1;
                             let at = base + h;
@@ -501,7 +544,7 @@ impl BlockPropertiesCalculator {
                                         .unwrap()
                                         .saturating_sub(loss)
                                 };
-                                let block = if self.block {
+                                let block = if z <= block_top {
                                     (old >> 4).max(
                                         near.iter()
                                             .map(|&n| light[n] >> 4)
@@ -553,16 +596,16 @@ impl BlockPropertiesCalculator {
         let (stride, low, high) = (*stride, *low, *high);
         // finalise uses the original vertical bounds. Neighbouring
         // removals see the corrected light of earlier cells in this scan.
-        for &(key, start, cap) in limits.iter() {
-            let c = r.chunks.get_mut(&key).unwrap();
+        for limit in limits.iter() {
+            let c = r.chunks.get_mut(&limit.key).unwrap();
             for x in 0..16 {
                 for y in 0..16 {
                     let i = x + 16 * y;
-                    let index = start + i;
+                    let index = limit.start + i;
                     let base = index * stride;
                     let range = volume.final_ranges[index];
                     let bottom = range.low.max(low as i32);
-                    let top = range.high.min(high.min(cap) as i32);
+                    let top = range.high.min(high.min(limit.cap) as i32);
                     for z in (bottom..=top).rev() {
                         let j = z as usize;
                         let id = &mut c.columns[i][j];

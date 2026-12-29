@@ -101,26 +101,32 @@ fn pack_cube(
     lookup: impl Fn(u16) -> Result<Value>,
 ) -> Result<Value> {
     let mut palette = vec![];
-    let mut indices = Vec::new();
+    let ids = ids.into_iter();
+    let mut indices = Vec::with_capacity(ids.size_hint().0);
     for id in ids {
         let idx = palette.iter().position(|&v| v == id).unwrap_or_else(|| {
             palette.push(id);
             palette.len() - 1
         });
-        indices.push(idx)
+        // A u16 material ID allows at most 65,536 distinct entries.
+        indices.push(idx as u16)
     }
     if palette.is_empty() {
         return Err("empty palette".into());
     }
-    let bits = min.max(usize::BITS - (palette.len() - 1).leading_zeros()) as usize;
-    let values = palette
-        .into_iter()
-        .map(lookup)
-        .collect::<Result<Vec<_>>>()?;
-    let uniform = values.len() == 1;
-    let mut tag = nbt!({"palette":values});
-    if expanded || !uniform {
-        let data = Value::LongArray(LongArray::new(
+    let values = palette.into_iter().map(lookup).collect::<Result<_>>()?;
+    Ok(packed_indices(values, &indices, min, expanded))
+}
+
+// Both palettes are built in first-use order. Biome names have already
+// been resolved and deduplicated, including aliases for the same biome.
+fn packed_indices(values: Vec<Value>, indices: &[u16], min: u32, expanded: bool) -> Value {
+    let bits = min.max(usize::BITS - (values.len() - 1).leading_zeros()) as usize;
+    let mut fields = HashMap::with_capacity(2);
+    if expanded || values.len() > 1 {
+        let words = if values.len() == 1 {
+            vec![0; indices.len().div_ceil(64 / bits)]
+        } else {
             indices
                 .chunks(64 / bits)
                 .map(|part| {
@@ -128,13 +134,12 @@ fn pack_cube(
                         .enumerate()
                         .fold(0i64, |word, (i, &v)| word | ((v as i64) << (i * bits)))
                 })
-                .collect(),
-        ));
-        if let Value::Compound(fields) = &mut tag {
-            fields.insert("data".into(), data);
-        }
+                .collect()
+        };
+        fields.insert("data".into(), Value::LongArray(LongArray::new(words)));
     }
-    Ok(tag)
+    fields.insert("palette".into(), Value::List(values));
+    Value::Compound(fields)
 }
 
 #[derive(Clone, Default)]
@@ -406,10 +411,9 @@ impl AnvilWriter {
                     ids.push(i as u16);
                 }
                 let expanded = extra.expanded_biomes.contains(&(base / 16));
-                let biomes = pack_cube(ids, 1, expanded, |i| {
-                    Ok(Value::String(names[i as usize].into()))
-                })?;
                 has_biomes = expanded || names.as_slice() != ["minecraft:plains"];
+                let values = names.into_iter().map(|s| Value::String(s.into())).collect();
+                let biomes = packed_indices(values, &ids, 1, expanded);
                 fields.insert("biomes".into(), biomes);
             }
             let mut lit = false;
@@ -427,7 +431,14 @@ impl AnvilWriter {
             }
             // MC118AnvilChunk.toMultipleNBT drops empty sections whose
             // singleBiome is plains, but keeps all expanded biome cubes.
-            let occupied = c.occupied_section(base / 16);
+            // Check whole vertical runs in storage order before traversing
+            // a mixed section in the required Y/Z/X palette order.
+            let first = c.columns[0][base];
+            let uniform = c
+                .columns
+                .iter()
+                .all(|col| col[base..base + 16] == [first; 16]);
+            let occupied = !uniform || first != 0;
             if has_biomes || lit || occupied {
                 let expanded = occupied
                     || extra
@@ -435,12 +446,23 @@ impl AnvilWriter {
                         .get(base / 16)
                         .copied()
                         .unwrap_or(false);
-                let blocks = pack_cube(
-                    (base..base + 16).flat_map(|h| c.columns.iter().map(move |col| col[h])),
-                    4,
-                    expanded,
-                    |id| block_state(palette.state(id)),
-                )?;
+                let blocks = if uniform {
+                    // Even a uniform section keeps its data array after
+                    // expansion. A pristine all-air section omits it.
+                    packed_indices(
+                        vec![block_state(palette.state(first))?],
+                        &[0; 4096],
+                        4,
+                        expanded,
+                    )
+                } else {
+                    pack_cube(
+                        (base..base + 16).flat_map(|h| c.columns.iter().map(move |col| col[h])),
+                        4,
+                        expanded,
+                        |id| block_state(palette.state(id)),
+                    )?
+                };
                 fields.insert("block_states".into(), blocks);
                 sections.push(Value::Compound(fields));
             }
@@ -450,12 +472,21 @@ impl AnvilWriter {
         } else {
             "liquid_carvers"
         };
-        Ok(
-            nbt!({"DataVersion":DATA_VERSION,"xPos":c.x,"zPos":c.z,"yPos":(c.min/16),
-            "Status":status,"sections":sections,"Heightmaps":(&extra.height_maps),
-            "isLightOn":(extra.light_on as i8),"LastUpdate":extra.last_update,"InhabitedTime":extra.inhabited_time,
-            "fluid_ticks":(&extra.fluid_ticks)}),
-        )
+        // Move the completed sections into the root. Passing Value trees
+        // through nbt! would serialize and allocate every nested tag again.
+        Ok(Value::Compound(HashMap::from([
+            ("DataVersion".into(), Value::Int(DATA_VERSION)),
+            ("xPos".into(), Value::Int(c.x)),
+            ("zPos".into(), Value::Int(c.z)),
+            ("yPos".into(), Value::Int(c.min / 16)),
+            ("Status".into(), Value::String(status.into())),
+            ("sections".into(), Value::List(sections)),
+            ("Heightmaps".into(), fastnbt::to_value(&extra.height_maps)?),
+            ("isLightOn".into(), Value::Byte(extra.light_on as i8)),
+            ("LastUpdate".into(), Value::Long(extra.last_update)),
+            ("InhabitedTime".into(), Value::Long(extra.inhabited_time)),
+            ("fluid_ticks".into(), Value::List(extra.fluid_ticks.clone())),
+        ])))
     }
     pub fn write_region(
         &self,
