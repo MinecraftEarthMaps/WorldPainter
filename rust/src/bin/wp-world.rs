@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use std::{env, fs::File, io::BufReader, path::Path};
 use wp_slope::{anvil::Result, export_settings::WorldExportSettings, world_io::World2};
-const USAGE: &str = "usage: wp-world PROJECT.world NEW_WORLD_DIRECTORY [--saved-settings | [--dimension ID] [--tile X,Y] [--skip STEP]]
+const USAGE: &str = "usage: wp-world PROJECT.world NEW_WORLD_DIRECTORY [--data-pack FILE] [--saved-settings | [--dimension ID] [--tile X,Y] [--skip STEP]]
 Repeat --dimension for multiple dimensions (0 overworld, 1 nether, 2 end).
 Repeat --tile for multiple tiles in exactly one dimension.
 Repeat --skip for caves, resources, lighting or leaves.";
@@ -22,6 +22,10 @@ fn main() -> Result<()> {
             continue;
         }
         let value = args.next().ok_or(USAGE)?;
+        if arg == "--data-pack" {
+            options.data_packs.push(value.into());
+            continue;
+        }
         let value = value.to_str().ok_or(USAGE)?;
         match arg.to_str() {
             Some("--dimension") => {
@@ -45,7 +49,9 @@ fn main() -> Result<()> {
     eprintln!("Partial WorldPainter port. Layer export and post-processing are incomplete.");
     let world = World2::load(BufReader::new(File::open(input)?))?;
     if saved {
+        let packs = options.data_packs;
         options = world.saved_export_settings()?;
+        options.data_packs = packs;
     }
     let report = world.export_with_settings(Path::new(&output), &options)?;
     for item in report.pending {

@@ -290,6 +290,14 @@ impl World2 {
         let level = self.level_tag(options, time.as_millis().try_into()?, &mut pending)?;
         let s = &self.stream;
         fs::create_dir(path)?;
+        let lock = path.join("session.lock");
+        fs::write(&lock, (time.as_millis() as i64).to_be_bytes())?;
+        self.write_data_packs(
+            path,
+            self.detail(0).unwrap().dimension.build_limits(),
+            options,
+            &mut pending,
+        )?;
         let mut used = BTreeSet::new();
         for (a, project) in &self.dimensions {
             if !options.includes(a.dim) {
@@ -428,6 +436,10 @@ impl World2 {
         );
         fastnbt::to_writer(&mut gz, &level)?;
         gz.finish()?;
+        fs::write(
+            lock,
+            (SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as i64).to_be_bytes(),
+        )?;
         Ok(ExportReport {
             dimensions,
             pending,
