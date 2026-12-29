@@ -1,0 +1,407 @@
+{
+  "project": "PNW 326",
+  "date_utc": "2026-12-29",
+  "rust_commit": "a847a782b3ee7f05e188a75d3ae0fc399f5f0acc",
+  "baseline_rust_commit": "a0e4954ec2b418a365236bd26c63bb9fd0d9e089",
+  "baseline_binary_sha256": "b4a458e4bf0744443feac20b34867308a30f6967f580d8dc47c364d6476710f1",
+  "binary_sha256": "5b8f046ef48221af390ee8b8a2ec91ddc596a6f5a7e38eccc67aa349e7ecaee0",
+  "mc_earth_maps_checkout": "097fd98af3ad193b526ac81be701b212104c8799 with pre-existing local edits",
+  "source_manifest_sha256": "cabcbcdaf03fb76b749016dff86569be8c043f92f55ad93202a4328c7287254d",
+  "jar_sha256": {
+    "WPCore.jar": "bc8f0b4be81cd9a16ac98dad48b088d26835f70cb5e058a0f831f5ea43ad06ad",
+    "MCEMSupport.jar": "4be2193b9f16016793bbc5c7768d78015573f32449f6ab885a1c4febe092718e"
+  },
+  "combined_script_sha256": "459774896c8b829a3b6ca200461e1cad742067d04eb84949048e92f646d97bf6",
+  "comparison_script_sha256": "7f5c33f25522f919aac85201521ad8adabe044dfe9660eed5cc50da9ed397fe4",
+  "runtime": "Rust release builds using the same native script host and bundled QuickJS",
+  "cpu": "AMD Ryzen 9 9900X, 12 cores, 24 logical CPUs",
+  "generation_order": [
+    "oldt1",
+    "newt1",
+    "newt2",
+    "oldt2",
+    "oldt3",
+    "newt3",
+    "newt4",
+    "oldt4"
+  ],
+  "coordinate_frame": {
+    "mode": "global",
+    "crs": "EPSG:3857",
+    "resolution_m": 326.0,
+    "origin_x": -43008,
+    "origin_z": -19456,
+    "west_m": -14020771.0,
+    "north_m": 6342819.0,
+    "spawn_x": -41920,
+    "spawn_z": -18683
+  },
+  "pipeline_revision": "2026-10-region-batches-37-desert-water-566ad3bde0dd",
+  "tree_asset_recipe": "3986b15c0cae4f9afaa5c73397c92e033b26d0c333805b69f50a0ab9ecd84b68",
+  "terrain_profile": {
+    "height_policy": "vanilla",
+    "terrain_fit": "balanced",
+    "bathymetry_divisor": 1.0,
+    "overview_clipped_samples": 0,
+    "projection": "EPSG:3857",
+    "vertical_resolution_m": 65.2,
+    "vertical_exaggeration": 5.0,
+    "vertical_offset": 0,
+    "effective_water_level": 62,
+    "build_min_y": -64,
+    "build_max_y": 319,
+    "resampling": "cubic_spline",
+    "elevation_source": "terrarium",
+    "bulk_elevation_inputs": [],
+    "biome_classifier": "earthtomc-reference-vanilla",
+    "surface_biome_profile": "expanded",
+    "tree_pack": "global",
+    "tree_density": 2.0,
+    "forest_floor": "lush",
+    "landcover": "GLC FCS 2023 (automatic 10m/30m/100m)",
+    "climate": "WorldClim 2.1 BIO1/BIO5/BIO6/BIO12",
+    "climate_preparation": "native mosaic; Int8/Int16; GDAL fillnodata 100; cubic warp",
+    "seasonal_inputs": "reference seasonal SST, sea ice, zero-degree height and mapped coral reefs",
+    "aridity": "reference aridity_mask.tif",
+    "layers": "bundled WorldPainter 2.26.1 ordered reference pipeline",
+    "objects": "WorldPainter biome and mapped-tree object layers"
+  },
+  "width_blocks": 2048,
+  "height_blocks": 1536,
+  "input_manifest_sha256": "658e86fea694205767cf8bb92d6428032c8724cbeb98e0565678ae4d4c098776",
+  "runs": {
+    "oldt1": {
+      "generation_seconds": 14.63127,
+      "composition_export_seconds": 7.866,
+      "engine_user_cpu_seconds": 45.86,
+      "engine_system_cpu_seconds": 3.21,
+      "engine_cpu_percent": 624,
+      "engine_peak_rss_kib": 4623596,
+      "world_bytes": 60417104,
+      "region_bytes": 60407808,
+      "regions": 12,
+      "chunks": 12288
+    },
+    "newt1": {
+      "generation_seconds": 13.47049,
+      "composition_export_seconds": 6.676,
+      "engine_user_cpu_seconds": 34.81,
+      "engine_system_cpu_seconds": 1.24,
+      "engine_cpu_percent": 540,
+      "engine_peak_rss_kib": 4517688,
+      "world_bytes": 60441679,
+      "region_bytes": 60432384,
+      "regions": 12,
+      "chunks": 12288
+    },
+    "newt2": {
+      "generation_seconds": 13.49942,
+      "composition_export_seconds": 6.676,
+      "engine_user_cpu_seconds": 35.23,
+      "engine_system_cpu_seconds": 1.24,
+      "engine_cpu_percent": 547,
+      "engine_peak_rss_kib": 4502412,
+      "world_bytes": 60458063,
+      "region_bytes": 60448768,
+      "regions": 12,
+      "chunks": 12288
+    },
+    "oldt2": {
+      "generation_seconds": 14.7483,
+      "composition_export_seconds": 7.903,
+      "engine_user_cpu_seconds": 47.03,
+      "engine_system_cpu_seconds": 3.36,
+      "engine_cpu_percent": 638,
+      "engine_peak_rss_kib": 4624316,
+      "world_bytes": 60445775,
+      "region_bytes": 60436480,
+      "regions": 12,
+      "chunks": 12288
+    },
+    "oldt3": {
+      "generation_seconds": 15.6436,
+      "composition_export_seconds": 8.753,
+      "engine_user_cpu_seconds": 50.94,
+      "engine_system_cpu_seconds": 3.48,
+      "engine_cpu_percent": 622,
+      "engine_peak_rss_kib": 4624436,
+      "world_bytes": 60417106,
+      "region_bytes": 60407808,
+      "regions": 12,
+      "chunks": 12288
+    },
+    "newt3": {
+      "generation_seconds": 14.85086,
+      "composition_export_seconds": 7.582,
+      "engine_user_cpu_seconds": 39.29,
+      "engine_system_cpu_seconds": 1.34,
+      "engine_cpu_percent": 536,
+      "engine_peak_rss_kib": 4502056,
+      "world_bytes": 60413008,
+      "region_bytes": 60403712,
+      "regions": 12,
+      "chunks": 12288
+    },
+    "newt4": {
+      "generation_seconds": 14.31909,
+      "composition_export_seconds": 7.092,
+      "engine_user_cpu_seconds": 37.3,
+      "engine_system_cpu_seconds": 1.29,
+      "engine_cpu_percent": 544,
+      "engine_peak_rss_kib": 4501932,
+      "world_bytes": 60408911,
+      "region_bytes": 60399616,
+      "regions": 12,
+      "chunks": 12288
+    },
+    "oldt4": {
+      "generation_seconds": 15.46896,
+      "composition_export_seconds": 8.363,
+      "engine_user_cpu_seconds": 48.63,
+      "engine_system_cpu_seconds": 3.24,
+      "engine_cpu_percent": 621,
+      "engine_peak_rss_kib": 4625024,
+      "world_bytes": 60421199,
+      "region_bytes": 60411904,
+      "regions": 12,
+      "chunks": 12288
+    }
+  },
+  "means": {
+    "oldt": {
+      "generation_seconds": 15.123033,
+      "composition_export_seconds": 8.22125,
+      "engine_user_cpu_seconds": 48.115,
+      "engine_system_cpu_seconds": 3.3225,
+      "engine_cpu_percent": 626.25,
+      "engine_peak_rss_kib": 4624343,
+      "world_bytes": 60425296,
+      "region_bytes": 60416000
+    },
+    "newt": {
+      "generation_seconds": 14.034965,
+      "composition_export_seconds": 7.0065,
+      "engine_user_cpu_seconds": 36.6575,
+      "engine_system_cpu_seconds": 1.2775,
+      "engine_cpu_percent": 541.75,
+      "engine_peak_rss_kib": 4506022,
+      "world_bytes": 60430415.25,
+      "region_bytes": 60421120
+    }
+  },
+  "speedup": {
+    "generation_seconds": 1.07753,
+    "composition_export_seconds": 1.17337
+  },
+  "median_seconds": {
+    "oldt": {
+      "generation_seconds": 15.10863,
+      "composition_export_seconds": 8.133
+    },
+    "newt": {
+      "generation_seconds": 13.909255,
+      "composition_export_seconds": 6.884
+    }
+  },
+  "diagnostics": {
+    "previous": {
+      "Terrain": 6.5643317,
+      "PostProcessing": 10.023776771,
+      "BlockProperties": 18.867419281,
+      "first_pass": 8.484551,
+      "fluid_pass": 1.538779
+    },
+    "optimized": {
+      "Terrain": 1.643902571,
+      "PostProcessing": 2.779415049,
+      "BlockProperties": 19.46303617,
+      "first_pass": 2.535228,
+      "fluid_pass": 0.243784
+    },
+    "units": "Sums of elapsed seconds per worker, diagnostic replays of the recorded input, separate from timed release builds. Fluid candidate collection runs in the first pass."
+  },
+  "comparisons": {
+    "oldt1 vs newt1": {
+      "leaf_litter_facing_changes": 29224,
+      "other_block_state_changes": 0,
+      "biome_changes": 0,
+      "counts_and_tick_delays": {
+        "chunk": 12288,
+        "fluid_ticks": 27775,
+        "chunks_with_tick_differences": 2223,
+        "tick_delays_changed": 26796,
+        "block_states": 291562,
+        "biomes": 291562,
+        "section": 291562,
+        "SkyLight": 31058,
+        "BlockLight": 4600
+      },
+      "block_states_compared": 1194237952,
+      "biome_cells_compared": 18659968,
+      "other_chunk_or_section_tag_differences": {},
+      "save_tag_differences": {
+        "level.dat": [
+          "LastPlayed"
+        ],
+        "data/minecraft/world_gen_settings.dat": []
+      }
+    },
+    "oldt2 vs newt2": {
+      "leaf_litter_facing_changes": 29177,
+      "other_block_state_changes": 0,
+      "biome_changes": 0,
+      "counts_and_tick_delays": {
+        "chunk": 12288,
+        "fluid_ticks": 27775,
+        "chunks_with_tick_differences": 2231,
+        "tick_delays_changed": 26847,
+        "block_states": 291562,
+        "biomes": 291562,
+        "section": 291562,
+        "SkyLight": 31058,
+        "BlockLight": 4600
+      },
+      "block_states_compared": 1194237952,
+      "biome_cells_compared": 18659968,
+      "other_chunk_or_section_tag_differences": {},
+      "save_tag_differences": {
+        "level.dat": [
+          "LastPlayed"
+        ],
+        "data/minecraft/world_gen_settings.dat": []
+      }
+    },
+    "oldt3 vs newt3": {
+      "leaf_litter_facing_changes": 29346,
+      "other_block_state_changes": 0,
+      "biome_changes": 0,
+      "counts_and_tick_delays": {
+        "chunk": 12288,
+        "fluid_ticks": 27775,
+        "chunks_with_tick_differences": 2226,
+        "tick_delays_changed": 26820,
+        "block_states": 291562,
+        "biomes": 291562,
+        "section": 291562,
+        "SkyLight": 31058,
+        "BlockLight": 4600
+      },
+      "block_states_compared": 1194237952,
+      "biome_cells_compared": 18659968,
+      "other_chunk_or_section_tag_differences": {},
+      "save_tag_differences": {
+        "level.dat": [
+          "LastPlayed"
+        ],
+        "data/minecraft/world_gen_settings.dat": []
+      }
+    },
+    "oldt4 vs newt4": {
+      "leaf_litter_facing_changes": 29141,
+      "other_block_state_changes": 0,
+      "biome_changes": 0,
+      "counts_and_tick_delays": {
+        "chunk": 12288,
+        "fluid_ticks": 27775,
+        "chunks_with_tick_differences": 2232,
+        "tick_delays_changed": 26829,
+        "block_states": 291562,
+        "biomes": 291562,
+        "section": 291562,
+        "SkyLight": 31058,
+        "BlockLight": 4600
+      },
+      "block_states_compared": 1194237952,
+      "biome_cells_compared": 18659968,
+      "other_chunk_or_section_tag_differences": {},
+      "save_tag_differences": {
+        "level.dat": [
+          "LastPlayed"
+        ],
+        "data/minecraft/world_gen_settings.dat": []
+      }
+    },
+    "java-A vs newt1": {
+      "leaf_litter_facing_changes": 29065,
+      "other_block_state_changes": 0,
+      "biome_changes": 0,
+      "counts_and_tick_delays": {
+        "chunk": 12288,
+        "fluid_ticks": 27775,
+        "chunks_with_tick_differences": 2228,
+        "tick_delays_changed": 26859,
+        "block_states": 291562,
+        "biomes": 291562,
+        "section": 291562,
+        "SkyLight": 31058,
+        "BlockLight": 4600
+      },
+      "block_states_compared": 1194237952,
+      "biome_cells_compared": 18659968,
+      "other_chunk_or_section_tag_differences": {},
+      "save_tag_differences": {
+        "level.dat": [
+          "LastPlayed"
+        ],
+        "data/minecraft/world_gen_settings.dat": []
+      }
+    },
+    "java-B vs newt2": {
+      "leaf_litter_facing_changes": 29109,
+      "other_block_state_changes": 0,
+      "biome_changes": 0,
+      "counts_and_tick_delays": {
+        "chunk": 12288,
+        "fluid_ticks": 27775,
+        "chunks_with_tick_differences": 2230,
+        "tick_delays_changed": 26923,
+        "block_states": 291562,
+        "biomes": 291562,
+        "section": 291562,
+        "SkyLight": 31058,
+        "BlockLight": 4600
+      },
+      "block_states_compared": 1194237952,
+      "biome_cells_compared": 18659968,
+      "other_chunk_or_section_tag_differences": {},
+      "save_tag_differences": {
+        "level.dat": [
+          "LastPlayed"
+        ],
+        "data/minecraft/world_gen_settings.dat": []
+      }
+    },
+    "baseline-profile vs disk-terrain": {
+      "leaf_litter_facing_changes": 29198,
+      "other_block_state_changes": 0,
+      "biome_changes": 0,
+      "counts_and_tick_delays": {
+        "chunk": 12288,
+        "fluid_ticks": 27775,
+        "chunks_with_tick_differences": 2232,
+        "tick_delays_changed": 26852,
+        "block_states": 291562,
+        "biomes": 291562,
+        "section": 291562,
+        "SkyLight": 31058,
+        "BlockLight": 4600
+      },
+      "block_states_compared": 1194237952,
+      "biome_cells_compared": 18659968,
+      "other_chunk_or_section_tag_differences": {},
+      "save_tag_differences": {
+        "level.dat": [
+          "LastPlayed"
+        ]
+      }
+    }
+  },
+  "java_reference": "The Java runs in pnw-326.json, from the same MC Earth Maps snapshot",
+  "four_worker_disk_check": "Same saved wpscript arguments and masks with worker count reduced to four. Compared directly before MC Earth Maps content validation.",
+  "settings_source": "pnw-326.json",
+  "observations": {
+    "cache": "Prepared inputs reused for all timed samples",
+    "inputs": "105 TIFFs including the biomes subdirectory, seven JSON files and the configuration",
+    "input_manifest": "SHA256 of SHA256, two spaces, relative path, newline, sorted by path"
+  }
+}

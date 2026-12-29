@@ -1,5 +1,8 @@
 # Faster native PNW export at 1:326
 
+The [terrain and regional post-processing measurements](pnw-326-terrain.md)
+use this optimized build as their baseline.
+
 The optimized Rust engine reduced average full generation time from **34.39 s**
 to **15.02 s** on the [same Pacific Northwest project](pnw-326.md).
 The engine itself took **8.18 s**, including startup and the complete
