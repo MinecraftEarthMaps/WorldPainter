@@ -97,19 +97,7 @@ impl World2 {
         let platform = s
             .string_field(s.reference(self.source, "platform"), "id")
             .unwrap_or("unknown");
-        Ok(match platform {
-            "org.pepsoft.mcregion" => 0,
-            "org.pepsoft.anvil" => 1343,
-            // DefaultPlugin retains the original 1.13 id for the 1.15-1.16 platform.
-            "org.pepsoft.anvil.1.13" => 2230,
-            "org.pepsoft.anvil.1.17" => 2724,
-            "org.pepsoft.anvil.1.18" => 2860,
-            "org.pepsoft.anvil.1.19" => 3105,
-            "org.pepsoft.anvil.1.20.5" => 3837,
-            "org.pepsoft.anvil.1.21.11" => 4671,
-            "org.pepsoft.anvil.26.1" => MC_26_1,
-            _ => return Err(format!("unsupported export platform {platform}").into()),
-        })
+        Ok(crate::world_io::platform::Platform::get(platform)?.export_version())
     }
     // WorldIO.migrate keeps the new World2 mapFeatures default. Saved
     // World2 instances without this flag deserialize it as false.

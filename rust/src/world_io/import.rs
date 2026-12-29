@@ -11,6 +11,7 @@ use std::collections::BTreeSet;
 #[derive(serde::Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ImportOptions {
+    pub defaults: Option<configuration::ImportDefaults>,
     pub image_file: Option<String>,
     pub platform: Option<String>,
     pub from_levels: Option<[i32; 2]>,
@@ -23,45 +24,33 @@ pub struct ImportOptions {
 }
 impl ImportOptions {
     fn limits(&self, platform: &str, water: i32, [low, high]: [i32; 2]) -> Result<(i32, i32)> {
-        let (mins, maxs, normal_min, normal_max): (&[i32], &[i32], i32, i32) = match platform {
-            "org.pepsoft.mcregion" => (&[0], &[32, 64, 128, 256, 512, 1024, 2048], 0, 128),
-            "org.pepsoft.anvil" | "org.pepsoft.anvil.1.13" => (&[0], &[256], 0, 256),
-            "org.pepsoft.anvil.1.17" => (&[0], &[256, 320, 512, 1024, 1536, 2032], 0, 256),
-            "org.pepsoft.anvil.1.18"
-            | "org.pepsoft.anvil.1.19"
-            | "org.pepsoft.anvil.1.20.5"
-            | "org.pepsoft.anvil.1.21.11"
-            | "org.pepsoft.anvil.26.1" => (
-                &[0, -64, -128, -256, -512, -1024, -2032],
-                &[256, 320, 512, 1024, 1536, 2032],
-                -64,
-                320,
-            ),
-            _ => return Err(format!("Unknown platform {platform}").into()),
+        let p = platform::Platform::get(platform)?;
+        let check_limit = |value: i32, label: &str, lower: i32, upper: i32| -> Result<i32> {
+            let (direction, boundary, bound) = if value < lower {
+                ("lower", "minimum", lower)
+            } else if value > upper {
+                ("higher", "maximum", upper)
+            } else {
+                return Ok(value);
+            };
+            Err(format!("{label} build limit {value} {direction} than map format {boundary} {} build limit of {bound}",label.to_lowercase()).into())
         };
-        let min = self
-            .with_lower_build_limit
-            .or_else(|| {
-                mins.iter()
-                    .copied()
-                    .find(|&n| n <= normal_min && n <= low.min(water))
-            })
-            .ok_or("map format not deep enough")?;
-        let max = self
-            .with_upper_build_limit
-            .or_else(|| {
-                maxs.iter()
-                    .copied()
-                    .find(|&n| n >= normal_max && n > high.max(water))
-            })
-            .ok_or("map format not high enough")?;
-        if min < *mins.last().unwrap()
-            || min > mins[0]
-            || max < maxs[0]
-            || max > *maxs.last().unwrap()
-        {
-            return Err(format!("invalid build limits {min}..{max} for {platform}").into());
-        }
+        let min = match self.with_lower_build_limit {
+            Some(n) if n!=i32::MIN=>check_limit(n,"Lower",p.min_min_height,p.max_min_height)?,
+            _=>p.min_heights.iter().copied().find(|&n|n<=p.min_z && n<=low.min(water))
+                .ok_or_else(||format!(
+                    "Map format {} not deep enough to accommodate minimum terrain height of {low} or water level of {water}",
+                    p.display_name
+                ))?,
+        };
+        let max = match self.with_upper_build_limit {
+            Some(n) if n!=i32::MAX=>check_limit(n,"Upper",p.min_max_height,p.max_max_height)?,
+            _=>p.max_heights.iter().copied().find(|&n|n>=p.standard_max_height && n>high.max(water))
+                .ok_or_else(||format!(
+                    "Map format {} not high enough to accommodate maximum terrain height of {high} or water level of {water}",
+                    p.display_name
+                ))?,
+        };
         Ok((min, max))
     }
 }
@@ -82,11 +71,12 @@ impl World2 {
         let cfg = s.roots.first().copied().unwrap_or_default();
         let defaults = s.reference(cfg, "defaultTerrainAndLayerSettings");
         let theme = s.reference(cfg, "heightMapDefaultTheme");
-        let platform = options
-            .platform
-            .as_deref()
-            .or_else(|| s.string_field(cfg, "defaultPlatformId"))
-            .unwrap_or("org.pepsoft.anvil.26.1");
+        let mut options = options;
+        let config = options
+            .defaults
+            .take()
+            .unwrap_or_else(|| configuration::ImportDefaults::read(&s));
+        let platform = options.platform.as_deref().unwrap_or(&config.platform);
         let water = options.with_water_level.unwrap_or(62);
         let levels = options.to_levels.unwrap_or([0, 255]);
         let (min, max) = options.limits(platform, water, levels)?;
@@ -96,6 +86,8 @@ impl World2 {
             .image_file
             .map(|v| s.append_node(Node::Text(v)))
             .unwrap_or_default();
+        let game = s.text_node(&config.game_type);
+        let subsurface = s.text_node(&config.subsurface_material);
         let source = s.object(
             "org.pepsoft.worldpainter.World2",
             &[
@@ -108,46 +100,27 @@ impl World2 {
                 ("minHeight", Number(min.into())),
                 ("maxheight", Number(max.into())),
                 ("platform", Ref(platform)),
-                ("gameTypeObj", Ref(s.reference(cfg, "defaultGameTypeObj"))),
-                (
-                    "allowCheats",
-                    Number(s.number(cfg, "defaultAllowCheats").unwrap_or(0)),
-                ),
-                (
-                    "mapFeatures",
-                    Number(s.number(cfg, "defaultMapFeatures").unwrap_or(1)),
-                ),
+                ("gameTypeObj", Ref(game)),
+                ("allowCheats", Number(config.allow_cheats.into())),
+                ("mapFeatures", Number(config.map_features.into())),
                 (
                     "createGoodiesChest",
-                    Number(s.number(cfg, "defaultCreateGoodiesChest").unwrap_or(1)),
+                    Number(config.create_goodies_chest.into()),
                 ),
             ],
         );
-        let resources = if s.int(cfg, "version", 0) < 22 {
-            8
-        } else {
-            s.int(cfg, "defaultResourcesMinimumLevel", 8)
-        };
+        let resources = config.resources_minimum_level;
         let high_res = options.from_levels.unwrap_or([0, 255])[1] >= max && levels[1] < max;
         let mut fields = vec![
             ("id", Ref(s.new_id())),
             ("importTheme", Ref(theme)),
             ("importFlatSnow", Number((!high_res).into())),
-            (
-                "gridSize",
-                Number(s.number(cfg, "defaultGridSize").unwrap_or(128)),
-            ),
-            (
-                "gridEnabled",
-                Number(s.number(cfg, "defaultGridEnabled").unwrap_or(0)),
-            ),
-            (
-                "contoursEnabled",
-                Number(s.number(cfg, "defaultContoursEnabled").unwrap_or(1)),
-            ),
+            ("gridSize", Number(config.grid_size.into())),
+            ("gridEnabled", Number(config.grid_enabled.into())),
+            ("contoursEnabled", Number(config.contours_enabled.into())),
             (
                 "contourSeparation",
-                Number(s.number(cfg, "defaultContourSeparation").unwrap_or(10)),
+                Number(config.contour_separation.into()),
             ),
             ("wpVersion", Number(10)),
             ("seed", Number(seed)),
@@ -159,23 +132,20 @@ impl World2 {
             ("coverSteepTerrain", Number(1)),
             ("generator", Ref(s.reference(cfg, "defaultGeneratorObj"))),
             ("importResourcesMinimumLevel", Number(resources.into())),
+            (
+                "topLayerMinDepth",
+                Number(config.top_layer_min_depth.into()),
+            ),
+            (
+                "topLayerVariation",
+                Number(config.top_layer_variation.into()),
+            ),
+            ("bottomless", Number(config.bottomless.into())),
+            ("populate", Number(config.populate.into())),
+            ("borderSize", Number(config.border_size.into())),
+            ("subsurfaceMaterial", Ref(subsurface)),
         ];
-        for (key, fallback) in [
-            ("topLayerMinDepth", 3),
-            ("topLayerVariation", 4),
-            ("bottomless", 0),
-            ("populate", 0),
-            ("borderSize", 2),
-        ] {
-            fields.push((key, Number(s.number(defaults, key).unwrap_or(fallback))));
-        }
-        for key in [
-            "layerSettings",
-            "border",
-            "wallType",
-            "roofType",
-            "subsurfaceMaterial",
-        ] {
+        for key in ["layerSettings", "border", "wallType", "roofType"] {
             fields.push((key, Ref(s.reference(defaults, key))));
         }
         let dim = s.object("org.pepsoft.worldpainter.Dimension", &fields);

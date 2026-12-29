@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-fn installation() -> Option<PathBuf> {
+pub(super) fn installation() -> Option<PathBuf> {
     if let Some(path) = env::var_os("org.pepsoft.worldpainter.minecraftDir") {
         return Some(PathBuf::from(path)).filter(|p| p.is_dir());
     }

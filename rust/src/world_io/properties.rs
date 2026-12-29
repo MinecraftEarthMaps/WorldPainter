@@ -53,7 +53,9 @@ impl World2 {
             "allowCheats":s.int(w,"allowCheats",0)!=0,"allowMerging":s.int(w,"allowMerging",1)!=0,
             "extendedBlockIds":s.int(w,"extendedBlockIds",0)!=0,
             "border":border,"anchors":self.dimensions.keys().collect::<Vec<_>>(),
-            "platform":s.string_field(s.reference(w,"platform"),"id")
+            "platform":if version<6 {
+                Some(if matches!(self.export_version(),Ok(0)) {"org.pepsoft.mcregion"}else{"org.pepsoft.anvil"})
+            }else{s.string_field(s.reference(w,"platform"),"id")}
         })
     }
     pub fn set_script_property(&mut self, key: &str, v: &Value) -> Result<()> {

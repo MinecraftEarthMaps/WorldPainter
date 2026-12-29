@@ -11,6 +11,7 @@ use wp_slope::anvil::Result;
 mod assets;
 mod bitmap;
 mod canvas;
+mod configuration;
 mod dimension;
 mod export;
 mod filters;
@@ -240,6 +241,7 @@ fn run() -> Result<()> {
         )?;
         let execute = || -> rquickjs::Result<()> {
             ctx.eval::<(), _>(include_str!("heights.js"))?;
+            ctx.eval::<(), _>(include_str!("platforms.js"))?;
             ctx.eval::<(), _>(include_str!("bindings.js"))?;
             evaluate(ctx.clone(), script)?;
             ctx.eval::<(), _>("wp.checkGoCalled(null)")?;

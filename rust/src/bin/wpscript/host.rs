@@ -30,8 +30,7 @@ pub struct Host {
         std::collections::HashMap<(bool, usize), (i64, wp_slope::mixed_material::MixedMaterial)>,
     bitmaps: Vec<Option<std::sync::Arc<super::bitmap::Bitmap>>>,
     pub(super) height_maps: super::heights::Maps,
-    configs: Vec<(Vec<u8>, usize)>,
-    selected: Option<usize>,
+    configs: Vec<Vec<u8>>,
     images: Vec<Option<super::canvas::Canvas>>,
     plant_providers: Vec<Option<(wp_slope::plants::PlantPool, wp_slope::random::Random)>>,
     renderers: Vec<Option<super::preview::Renderer>>,
@@ -654,11 +653,12 @@ impl Host {
                 };
                 Ok(json!(i))
             }
+            "platformCatalog" => Ok(json!(wp_slope::world_io::platform::CATALOG)),
             "resourceDefaults" => World2::resource_defaults(
                 &serde_json::from_value(a[1].clone())?,
                 serde_json::from_value(a[2].clone())?,
                 serde_json::from_value(a[3].clone())?,
-                serde_json::from_value(a[4].clone())?,
+                string(&a[4])?,
             ),
             "treeDefaults" => World2::tree_defaults(string(&a[1])?),
             "getLayer" => {
@@ -946,30 +946,24 @@ impl Host {
             "isFile" => Ok(json!(Path::new(string(&a[1])?).is_file())),
             "canonical" => Ok(json!(fs::canonicalize(string(&a[1])?)?)),
             "readString" => Ok(json!(fs::read_to_string(string(&a[1])?)?)),
+            "configPaths" => Ok(json!(super::configuration::paths(
+                a[1].as_bool().unwrap_or(false)
+            ))),
             "config" => {
+                use wp_slope::world_io::configuration::ImportDefaults;
+                if a[1].is_null() {
+                    return Ok(json!({"index":null,"defaults":ImportDefaults::default()}));
+                }
                 let bytes = fs::read(string(&a[1])?)?;
                 let s = Stream::read(bytes.as_slice())?;
                 let &root = s.roots.first().ok_or("empty configuration")?;
                 if s.class_name(root) != Some("org.pepsoft.worldpainter.Configuration") {
                     return Err("not a WorldPainter configuration".into());
                 }
-                let defaults = s.reference(root, "defaultTerrainAndLayerSettings");
-                let result = json!({"index":self.configs.len(),"subsurface":s.text(s.reference(defaults,"subsurfaceMaterial"))});
-                let backups = if s.number(root, "version").unwrap_or(0) < 1 {
-                    3
-                } else {
-                    s.number(root, "worldFileBackups").unwrap_or(3).max(0)
-                };
-                self.configs.push((bytes, backups.try_into()?));
+                let result =
+                    json!({"index":self.configs.len(),"defaults":ImportDefaults::read(&s)});
+                self.configs.push(bytes);
                 Ok(result)
-            }
-            "selectConfig" => {
-                let id = index(&a[1])?;
-                if id >= self.configs.len() {
-                    return Err("unknown configuration".into());
-                }
-                self.selected = Some(id);
-                Ok(Value::Null)
             }
             "createWorld" => {
                 let image = self.height_maps.get(index(&a[1])?)?;
@@ -989,7 +983,16 @@ impl Host {
                     [w, h],
                     seed,
                     options,
-                    self.selected.map(|i| self.configs[i].0.as_slice()),
+                    if a[4].is_null() {
+                        None
+                    } else {
+                        Some(
+                            self.configs
+                                .get(index(&a[4])?)
+                                .ok_or("unknown configuration")?
+                                .as_slice(),
+                        )
+                    },
                     |x, y| image.sample(x, y),
                 )?;
                 let result = json!({"index":self.worlds.len(),"name":world.name});
@@ -1013,7 +1016,7 @@ impl Host {
                 super::save::save(
                     w,
                     string(&a[2])?,
-                    self.selected.map_or(3, |i| self.configs[i].1),
+                    index(&a[5])?,
                     a.get(3).and_then(Value::as_array).map(Vec::as_slice),
                     |slot| {
                         a[4].get(slot)
@@ -1023,6 +1026,9 @@ impl Host {
                     },
                 )?;
                 Ok(Value::Null)
+            }
+            "platformExportDirectory" => {
+                Ok(json!(super::export::installation().map(|p| p.join("saves"))))
             }
             "defaultExportDirectory" => Ok(json!(super::export::default_directory())),
             "exportWorld" => {

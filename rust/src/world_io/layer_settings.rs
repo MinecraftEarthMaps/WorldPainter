@@ -318,7 +318,7 @@ impl World2 {
             "layerStrengthCap":defaults.cap
         }))
     }
-    pub fn resource_defaults(anchor: &Anchor, min: i32, max: i32, platform: i32) -> Result<Value> {
+    pub fn resource_defaults(anchor: &Anchor, min: i32, max: i32, platform: &str) -> Result<Value> {
         if !(1..=65536).contains(&(i64::from(max) - i64::from(min))) {
             return Err("invalid build limits".into());
         }
@@ -328,13 +328,7 @@ impl World2 {
             2 => Realm::End,
             _ => return Err("unsupported dimension".into()),
         };
-        let version = match platform {
-            0 => 0,
-            1 => 1343,
-            2 => 2230,
-            3.. => 2724,
-            _ => return Err("unknown platform".into()),
-        };
+        let version = platform::Platform::get(platform)?.export_version();
         let d = Dimension::new(realm, 0, min, max);
         let minimum = if anchor.role == "CAVE_FLOOR" { 0 } else { 8 };
         Ok(resource_data(

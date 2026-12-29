@@ -26,17 +26,6 @@ globalThis.print = (...args) => __print(args.join(" "));
         b.file = path;
         return b;
     }
-    const platforms = [
-        ["mcregion", "Minecraft 1.1 (MCRegion)"],
-        ["anvil", "Minecraft 1.2 - 1.12"],
-        ["anvil.1.13", "Minecraft 1.15 - 1.16"],
-        ["anvil.1.17", "Minecraft 1.17"],
-        ["anvil.1.18", "Minecraft 1.18"],
-        ["anvil.1.19", "Minecraft 1.19 - 1.20.4"],
-        ["anvil.1.20.5", "Minecraft 1.20.5 - 1.21.10"],
-        ["anvil.1.21.11", "Minecraft 1.21.11"],
-        ["anvil.26.1", "Minecraft 26.1 or later"]
-    ].map(([id, displayName]) => ({id: "org.pepsoft." + id, displayName, toString(){return displayName;}}));
     let pending = null;
     function checkGoCalled(name) {
         if (pending !== null) throw new Error("You forgot to invoke go() on the " + pending + "() operation");
@@ -661,7 +650,7 @@ globalThis.print = (...args) => __print(args.join(" "));
             },
             getMinHeight: () => props.minHeight,
             getMaxHeight: () => props.maxHeight,
-            getPlatform: () => platforms.find(p => p.id === props.platform) ?? null,
+            getPlatform: () => Platform.getById(props.platform),
             getTileCoordinates(x,y) {
                 const [u,v] = coordinates(x,y);
                 return new Point(u>>7,v>>7);
@@ -1132,15 +1121,15 @@ globalThis.print = (...args) => __print(args.join(" "));
         getMapFormat: () => operation("getMapFormat", ["withId", "withName"], ({withId, withName}) => {
             if (withId != null && withName != null) throw new Error("Both name and id set");
             if (withId == null && withName == null) throw new Error("name or id not set");
-            const platform = platforms.find(p => withId != null ? p.id === withId : p.displayName.toLowerCase() === withName.toLowerCase());
-            if (!platform) throw new Error("Unknown map format " + (withId ?? withName));
+            const platform = withId != null ? Platform.getById(withId) : platforms.find(p => p.displayName.toLowerCase() === withName.toLowerCase());
+            if (!platform) throw new Error('There is no map format with '+(withId!=null ? 'ID' : 'name')+' "'+(withId ?? withName)+'"');
             return platform;
         }),
         getWorld: () => operation("getWorld", ["fromFile"], o => wrapWorld(call("getWorld", o.fromFile))),
         saveWorld: world => operation("saveWorld", ["toFile"], o => {
             if (o.toFile == null) throw new Error("Missing project filename");
             syncWorld(world);
-            call("saveWorld", worlds.get(world), String(o.toFile), savedHistory(world),customMaterials);
+            call("saveWorld", worlds.get(world), String(o.toFile), savedHistory(world),customMaterials,Math.max(0,Configuration.getInstance().getWorldFileBackups()));
         }),
         exportWorld(world) {
             if (!worlds.has(world)) throw new Error("world may not be null");
@@ -1162,11 +1151,13 @@ globalThis.print = (...args) => __print(args.join(" "));
         },
         createWorld() {
             let image;
-            const opts = {};
+            const opts = {platform:Configuration.getInstance().getDefaultPlatform()?.id};
             const builder = operation("createWorld", [], () => {
                 if (!image) throw new Error("heightMap not set");
                 const name = image.getName().replace(/\.[^.]*$/, "");
-                return wrapWorld(call("createWorld", image.nativeId(), name, {...opts, imageFile:image.file}));
+                const configuration=Configuration.getInstance();
+                return wrapWorld(call("createWorld",image.nativeId(),name,
+                    {...opts,imageFile:image.file,defaults:configuration.defaults},configuration.index));
             });
             builder.fromHeightMap = value => {
                 if (!(value instanceof heightMaps.BitmapHeightMap)) throw new TypeError("Expected BitmapHeightMap");
@@ -1223,13 +1214,52 @@ globalThis.print = (...args) => __print(args.join(" "));
         toString() { return this.path; }
         toPath() { return this.path; }
     }
-    const Configuration = {
-        load(file) {
-            const {index, subsurface} = call("config", file.path);
-            return {index, getDefaultTerrainAndLayerSettings: () => ({getSubsurfaceMaterial: () => subsurface})};
-        },
-        setInstance: config => call("selectConfig", config.index)
-    };
+    let activeConfiguration;
+    class Configuration {
+        constructor(file=null) {
+            const {index,defaults}=call("config",file==null ? null : String(file));
+            this.index=index;
+            this.defaults=defaults;
+            this.terrainSettings={
+                getSubsurfaceMaterial:()=>Terrain.valueOf(defaults.subsurfaceMaterial),
+                setSubsurfaceMaterial:terrain=>{ defaults.subsurfaceMaterial=terrain.name(); }
+            };
+            for (const key of ["topLayerMinDepth","topLayerVariation","bottomless","populate","borderSize"])
+                configField(this.terrainSettings,defaults,key,"");
+            for (const key of ["maxHeight","allowCheats","createGoodiesChest","mapFeatures","resourcesMinimumLevel",
+                    "gridSize","gridEnabled","contourSeparation","contoursEnabled"])
+                configField(this,defaults,key,"Default");
+            configField(this,defaults,"worldFileBackups","");
+        }
+        static getConfigDir() {
+            const paths=call("configPaths",__version.endsWith("-SNAPSHOT"));
+            return paths ? new File(paths[0]) : null;
+        }
+        static getConfigFile() {
+            const dir=Configuration.getConfigDir();
+            return dir && new File(dir,"config");
+        }
+        static load(file) {
+            if (arguments.length===0) {
+                const path=call("configPaths",__version.endsWith("-SNAPSHOT"))?.[1];
+                return path ? new Configuration(path) : null;
+            }
+            return new Configuration(file);
+        }
+        static getInstance() { return activeConfiguration; }
+        static setInstance(value) { activeConfiguration=value; }
+        getDefaultGameType() { return GameType.valueOf(this.defaults.gameType); }
+        setDefaultGameType(mode) { this.defaults.gameType=GameType.valueOf(mode).name(); }
+        getDefaultPlatform() { return Platform.getById(this.defaults.platform); }
+        setDefaultPlatform(platform) { this.defaults.platform=platform.id; }
+        getDefaultTerrainAndLayerSettings() { return this.terrainSettings; }
+    }
+    function configField(target,data,key,prefix) {
+        const suffix=prefix+key[0].toUpperCase()+key.slice(1);
+        const flag=typeof data[key]==="boolean";
+        target[(flag?"is":"get")+suffix]=()=>data[key];
+        target["set"+suffix]=value=>{data[key]=flag ? Boolean(value) : Number(value)|0;};
+    }
     const System = {getenv: key => call("getenv", key), gc: () => __gc()};
     class Color {
         constructor(r,g,b,a=255) {
@@ -1383,7 +1413,7 @@ globalThis.print = (...args) => __print(args.join(" "));
         }
         static create(name,material) {
             if (typeof material === "number") material = Material.get(material);
-            if (name?.id) name = platforms.indexOf(name) >= 2 ? material.toString() : material.toLegacyString();
+            if (name?.id) name = name.capabilities.contains(Capability.NAME_BASED) ? material.toString() : material.toLegacyString();
             return new MixedMaterial(name,new MaterialRow(material,3,1),-1,null);
         }
     }
@@ -1407,7 +1437,7 @@ globalThis.print = (...args) => __print(args.join(" "));
         prepareForExport() {}
         clone() { return this; }
         realise(growth,platform) {
-            const column = __realisePlant(this.index,growth|0,platform === platforms[0] || platform === platforms[1]);
+            const column = __realisePlant(this.index,growth|0,!platform.capabilities.contains(Capability.NAME_BASED));
             if (!column) throw new RangeError("Invalid plant or growth");
             const [height,stateAt] = column;
             return Object.assign(Object.create(Plants.ALL_PLANTS[this.index]),{height,stateAt});
@@ -1608,7 +1638,7 @@ globalThis.print = (...args) => __print(args.join(" "));
         constructor(data) { super("Resources",data); }
         isApplyEverywhere() { return this.data.minimum>0; }
         static defaultSettings(platform,anchor,min,max) {
-            return new ResourceSettings(call("resourceDefaults",anchor,Number(min),Number(max),platforms.findIndex(p=>p.id===platform.id)));
+            return new ResourceSettings(call("resourceDefaults",anchor,Number(min),Number(max),platform.id));
         }
         clone() {
             return new ResourceSettings({...this.data, rows:this.data.rows.map(row => ({...row}))});
@@ -1636,10 +1666,12 @@ globalThis.print = (...args) => __print(args.join(" "));
             this.changed();
         }
         setPlatform(platform) {
-            const i=platforms.findIndex(p=>p.id===platform.id);
-            if (i<0) throw new Error("Unknown platform");
-            const first={emerald_ore:1,ancient_debris:2,copper_ore:3};
-            for (const r of this.data.rows) if (i<first[stateMaterial(r.state).simpleName]) r.chance=0;
+            const version=platform.getAttribute(DefaultPlugin.ATTRIBUTE_MC_VERSION);
+            const first={emerald_ore:Constants.V_1_2,ancient_debris:Constants.V_1_15,copper_ore:Constants.V_1_17};
+            for (const r of this.data.rows) {
+                const minimum=first[stateMaterial(r.state).simpleName] ?? Constants.V_1_1;
+                if (!version.isAtLeast(minimum)) r.chance=0;
+            }
             this.changed();
         }
         row(material) {
@@ -2224,6 +2256,11 @@ globalThis.print = (...args) => __print(args.join(" "));
     const populate = wrapLayer(call("getLayer", null, "Populate", null));
     const heightMaps = __heightMaps(call,NoiseSettings,File,BufferedImage);
     delete globalThis.__heightMaps;
+    const platformBindings=__platformBindings(call,enumType,GameType,Role,AttributeKey,readOnlyList,fixedSet,fixedMap,File);
+    delete globalThis.__platformBindings;
+    const {platforms,Platform,DefaultPlugin,Capability,Constants}=platformBindings;
+    Configuration.DEFAULT_PLATFORM=DefaultPlugin.JAVA_ANVIL_26_1;
+    activeConfiguration=Configuration.load() ?? new Configuration();
     const types = new Map([
         ["org.pepsoft.worldpainter.GameType", GameType],
         ["org.pepsoft.worldpainter.World2", {BorderSettings}],
@@ -2231,7 +2268,6 @@ globalThis.print = (...args) => __print(args.join(" "));
         ["org.pepsoft.worldpainter.Dimension", {Anchor,Role}],
         ["org.pepsoft.worldpainter.Dimension$Anchor", Anchor],
         ["org.pepsoft.worldpainter.Dimension$Role", Role],
-        ["org.pepsoft.worldpainter.Constants", {DIM_NORMAL:0,DIM_NETHER:1,DIM_END:2,TILE_SIZE:128,TILE_SIZE_BITS:7,TILE_SIZE_MASK:127}],
         ["java.awt.image.BufferedImage", BufferedImage],
         ["javax.imageio.ImageIO", ImageIO],
         ["java.awt.RenderingHints", RenderingHints],
@@ -2355,6 +2391,7 @@ globalThis.print = (...args) => __print(args.join(" "));
         for (const key of Object.keys(defaults)) if (key!=="minimumLevel")
             layer["getDefault"+key[0].toUpperCase()+key.slice(1)]=()=>defaults[key];
     }
+    platformBindings.register(types);
     heightMaps.register(types);
     const arrayTypes = new Map(Object.entries({
         "byte[]":Int8Array,"short[]":Int16Array,"int[]":Int32Array,"long[]":BigInt64Array,

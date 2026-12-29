@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! WorldIO.load, World2 dimension anchors and Tile's persistent buffers.
+pub mod configuration;
 mod history;
 pub mod import;
 mod layer_settings;
+pub mod platform;
 mod properties;
 mod save;
 pub mod script_combined;

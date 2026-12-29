@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Development only. Regenerate from the WorldPainter distribution with
-// java -Djava.awt.headless=true -cp 'lib/*' tools/WorldSchemas.java src/world_io/schemas.gz
+// Development only. Regenerate with tools/platform-catalog.sh to include the checkout's platform definitions.
 // No world, dimension or tiles are generated. Only Java serialization
 // descriptors, SDK constants and default settings are included.
 import java.io.*;
