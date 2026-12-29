@@ -222,7 +222,9 @@ order so a callback can affect later cells. Deferred notifications are grouped
 by tile. With native filters and no live listeners, Rust can process
 greyscale and constant mappings in parallel even when filters read the
 destination. Each worker reads current layer and terrain values in X-major order within its
-tile. Slope filters also read a one-block border of neighbouring elevations
+tile. For single-level byte masks, Rust scans contiguous raster rows into
+a 2 KiB bitset per active tile and visits only matching cells in that same
+order. Slope filters also read a one-block border of neighbouring elevations
 captured before the mapping starts. Colour mappings stay ordered so errors
 leave earlier writes in place.
 

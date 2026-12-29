@@ -132,8 +132,22 @@ pub struct Plan {
     parallel_safe: bool,
 }
 
+struct Levels {
+    table: Vec<i32>,
+    colours: HashMap<u32, i32>,
+    grey: bool,
+    limit: i32,
+    constant: i32,
+}
+
 impl Mapping {
-    pub fn prepare(self, image: Option<Arc<Heights>>, layer: Option<Layer>) -> Result<Plan> {
+    // MappingOp checks the final mapping table (including overwritten ranges)
+    // before resolving the dimension or asking a scripted map for its extent.
+    pub fn validate(&self, has_image: bool, layer: Option<&str>) -> Result<()> {
+        self.levels(has_image, layer).map(|_| ())
+    }
+
+    fn levels(&self, has_image: bool, layer: Option<&str>) -> Result<Levels> {
         let terrain = self.mode == "terrain";
         if !terrain && layer.is_none() {
             return Err("layer not specified".into());
@@ -172,9 +186,9 @@ impl Mapping {
         }
         let colours: HashMap<_, _> = self.colours.iter().copied().collect();
         let grey = table.iter().any(|&v| v != -1);
-        let limit = match layer.map(|l| l.size) {
-            Some(DataSize::Nibble) => 15,
-            Some(DataSize::Bit | DataSize::BitPerChunk) => 1,
+        let limit = match layer {
+            Some("NIBBLE") => 15,
+            Some("BIT" | "BIT_PER_CHUNK") => 1,
             _ => 255,
         };
         let valid = |n| {
@@ -185,12 +199,16 @@ impl Mapping {
             }
         };
         let constant = if terrain { self.terrain } else { self.value }.unwrap_or(0);
-        if image.is_some() || self.scripted {
+        if has_image {
             if grey && !colours.is_empty() {
                 return Err("Cannot mix grey scale and colour mapping".into());
             }
             if !grey && colours.is_empty() {
                 return Err("mapping not specified".into());
+            }
+            if layer == Some("NONE") {
+                let name = self.layer_name.as_deref().unwrap_or("null");
+                return Err(format!("Layer of unsupported type specified: {name}").into());
             }
             for &v in table.iter().filter(|&&v| v != -1).chain(colours.values()) {
                 if !valid(v) {
@@ -214,6 +232,23 @@ impl Mapping {
         } else if terrain && !valid(constant) {
             return Err("invalid constant value".into());
         }
+        Ok(Levels {
+            table,
+            colours,
+            grey,
+            limit,
+            constant,
+        })
+    }
+
+    pub fn prepare(self, image: Option<Arc<Heights>>, layer: Option<Layer>) -> Result<Plan> {
+        let Levels {
+            table,
+            colours,
+            grey,
+            limit,
+            constant,
+        } = self.levels(image.is_some() || self.scripted, layer.map(size))?;
         let image = image.map(|base| {
             if self.scale == 100 && self.shift == [0; 2] {
                 base
@@ -245,8 +280,11 @@ impl Mapping {
                 let [x, y, w, h] = r.map(i64::from);
                 [x, y, x.wrapping_add(w), y.wrapping_add(h)]
             });
-        let parallel_safe =
-            (image.is_none() || grey) && (image.is_some() || valid(constant) || limit == 1);
+        let parallel_safe = (image.is_none() || grey)
+            && (image.is_some()
+                || layer.is_none()
+                || (0..=limit).contains(&constant)
+                || limit == 1);
         Ok(Plan {
             request: self,
             script_transform,
@@ -260,6 +298,70 @@ impl Mapping {
             limit,
             parallel_safe,
         })
+    }
+}
+
+// A one-level byte mask is common for biomes and object layers. Scan
+// contiguous source rows, then consume the bits in MappingOp's x-major
+// order. Only the source is snapshotted: filters see every prior write.
+struct LevelMask<'a> {
+    data: &'a [u8],
+    width: usize,
+    shift: [i32; 2],
+    level: u8,
+    value: i32,
+}
+
+impl<'a> LevelMask<'a> {
+    fn new(
+        (source, dx, dy): (&'a dyn wp_slope::HeightRaster, i32, i32),
+        table: &[i32],
+    ) -> Option<Self> {
+        let (data, width) = source.byte_grid()?;
+        let mut mapped = table
+            .iter()
+            .take(256)
+            .enumerate()
+            .filter(|(_, v)| **v != -1);
+        let (level, &value) = mapped.next()?;
+        if mapped.next().is_some() {
+            return None;
+        }
+        Some(Self {
+            data,
+            width,
+            shift: [dx, dy],
+            level: level as u8,
+            value,
+        })
+    }
+
+    fn columns(&self, x: i64, y: i64, width: usize, height: usize) -> Option<[u128; 128]> {
+        let sx = usize::try_from(x - i64::from(self.shift[0])).ok()?;
+        let sy = usize::try_from(y - i64::from(self.shift[1])).ok()?;
+        if sx.checked_add(width)? > self.width
+            || sy.checked_add(height)? > self.data.len() / self.width
+        {
+            return None;
+        }
+        let mut result = [0u128; 128];
+        for (i, row) in self.data[sy * self.width..]
+            .chunks_exact(self.width)
+            .take(height)
+            .enumerate()
+        {
+            let samples = &row[sx..sx + width];
+            if !samples.contains(&self.level) {
+                continue;
+            }
+            let bit = 1u128 << i;
+            for (column, &sample) in result.iter_mut().zip(samples) {
+                if sample == self.level {
+                    *column |= bit;
+                }
+            }
+        }
+        Some(result)
     }
 }
 
@@ -377,6 +479,7 @@ impl Plan {
             // x-major traversal within a tile, including chunk-sized masks.
             let context = MappingContext::new(d, bounds, filter.needs_target_slopes());
             let raster = self.raster();
+            let mask = raster.and_then(|r| LevelMask::new(r, &self.table));
             d.edit_tiles_in_parallel(bounds, |tile| -> std::result::Result<(), String> {
                 let local = context.tile(tile.x, tile.y);
                 let mut changes = None;
@@ -385,46 +488,72 @@ impl Plan {
                 let [x1, y1, x2, y2] = bounds.unwrap_or([left, top, left + 128, top + 128]);
                 // Preserve x-major order for BIT_PER_CHUNK, whose cells alias.
                 let rows = top.max(y1)..(top + 128).min(y2);
-                if rows.is_empty() {
+                let cols = left.max(x1)..(left + 128).min(x2);
+                if rows.is_empty() || cols.is_empty() {
                     return Ok(());
                 }
-                let mut levels = [-1; 128];
-                let column = &mut levels[..(rows.end - rows.start) as usize];
-                for x in left.max(x1)..(left + 128).min(x2) {
-                    let x = x as i32;
-                    let mapped = raster.is_some_and(|(source, dx, dy)| {
-                        source.map_column(
-                            x.wrapping_sub(dx),
-                            (rows.start as i32).wrapping_sub(dy),
-                            &self.table,
-                            column,
-                        )
-                    });
-                    for (i, y) in rows.clone().enumerate() {
-                        let y = y as i32;
-                        let value = if mapped {
-                            if column[i] == -1 {
+                let mut apply = |x: i32, y: i32, value: i32| -> std::result::Result<(), String> {
+                    let Some(out) = ScriptFilter::scale_value(
+                        filter.strength(Some(FilterSource::Tile(tile, local)), x, y, 1.0),
+                        value,
+                        self.grey,
+                        self.layer,
+                    ) else {
+                        return Ok(());
+                    };
+                    if let Some(changed) = self
+                        .write(tile, (x & 127) as usize, (y & 127) as usize, out)
+                        .map_err(|e| e.to_string())?
+                    {
+                        *changes.get_or_insert(0) += u64::from(changed);
+                    }
+                    Ok(())
+                };
+                let matches = mask.as_ref().and_then(|mask| {
+                    let bits = mask.columns(
+                        cols.start,
+                        rows.start,
+                        (cols.end - cols.start) as usize,
+                        (rows.end - rows.start) as usize,
+                    )?;
+                    Some((bits, mask.value))
+                });
+                if let Some((bits, value)) = matches {
+                    for (x, mut column) in cols.zip(bits) {
+                        while column != 0 {
+                            let y = rows.start + i64::from(column.trailing_zeros());
+                            apply(x as i32, y as i32, value)?;
+                            column &= column - 1;
+                        }
+                    }
+                } else {
+                    let mut levels = [-1; 128];
+                    let column = &mut levels[..(rows.end - rows.start) as usize];
+                    for x in cols {
+                        let x = x as i32;
+                        let mapped = raster.is_some_and(|(source, dx, dy)| {
+                            source.map_column(
+                                x.wrapping_sub(dx),
+                                (rows.start as i32).wrapping_sub(dy),
+                                &self.table,
+                                column,
+                            )
+                        });
+                        for (i, y) in rows.clone().enumerate() {
+                            let y = y as i32;
+                            let value = if mapped {
+                                if column[i] == -1 {
+                                    continue;
+                                }
+                                column[i]
+                            } else if let Some(value) =
+                                self.sample(x, y).map_err(|e| e.to_string())?
+                            {
+                                value
+                            } else {
                                 continue;
-                            }
-                            column[i]
-                        } else if let Some(value) = self.sample(x, y).map_err(|e| e.to_string())? {
-                            value
-                        } else {
-                            continue;
-                        };
-                        let Some(out) = ScriptFilter::scale_value(
-                            filter.strength(Some(FilterSource::Tile(tile, local)), x, y, 1.0),
-                            value,
-                            self.grey,
-                            self.layer,
-                        ) else {
-                            continue;
-                        };
-                        if let Some(changed) = self
-                            .write(tile, (x & 127) as usize, (y & 127) as usize, out)
-                            .map_err(|e| e.to_string())?
-                        {
-                            *changes.get_or_insert(0) += u64::from(changed);
+                            };
+                            apply(x, y, value)?;
                         }
                     }
                 }

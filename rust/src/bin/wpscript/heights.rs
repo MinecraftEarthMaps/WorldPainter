@@ -32,6 +32,12 @@ impl HeightRaster for View {
         let (x, y) = self.coords(x, y);
         self.bitmap.band(x, y, self.channel)
     }
+    fn byte_grid(&self) -> Option<(&[u8], usize)> {
+        if self.repeat || self.channel != 0 {
+            return None;
+        }
+        self.bitmap.byte_grid()
+    }
     fn map_column(&self, x: i32, y: i32, table: &[i32], out: &mut [i32]) -> bool {
         let (x, y) = self.coords(x, y);
         // Runs crossing a repeat seam fall back to per-pixel wrapping.

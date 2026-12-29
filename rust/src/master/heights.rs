@@ -18,6 +18,11 @@ pub trait HeightRaster: Send + Sync {
         self.sample(x as i32, y as i32)
     }
     fn sample(&self, x: i32, y: i32) -> f64;
+    /// Finite, single-band integer samples in row-major order, starting at
+    /// (0, 0). The second value is the width in bytes. No wrapping or scaling.
+    fn byte_grid(&self) -> Option<(&[u8], usize)> {
+        None
+    }
     /// Optional bulk read for MappingOp. Return false to use scalar sampling.
     /// Outputs are destination levels, with -1 for unmapped input samples.
     fn map_column(&self, _x: i32, _y: i32, _table: &[i32], _out: &mut [i32]) -> bool {

@@ -1358,6 +1358,11 @@ impl Host {
                 )?;
                 Ok(json!(filters.strength(None, x, y, strength)))
             }
+            "validateMapping" => {
+                let request: super::mapping::Mapping = serde_json::from_value(a[1].clone())?;
+                request.validate(a[2] == true, a[3].as_str())?;
+                Ok(Value::Null)
+            }
             "mapping" => {
                 let request: super::mapping::Mapping = serde_json::from_value(a[1].clone())?;
                 let layer = request

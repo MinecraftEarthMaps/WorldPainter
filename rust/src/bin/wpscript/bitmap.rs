@@ -285,6 +285,14 @@ impl Bitmap {
         }
         range
     }
+    pub fn byte_grid(&self) -> Option<(&[u8], usize)> {
+        match &self.samples {
+            DecodingResult::U8(data) if self.stride == 1 && self.width > 0 => {
+                Some((data, self.width))
+            }
+            _ => None,
+        }
+    }
     // Integer samples already equal Math.round(getHeight(...)). Resolve
     // the sample format and bounds once for each vertical run of the mask.
     pub fn map_column(

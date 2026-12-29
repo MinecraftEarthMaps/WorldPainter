@@ -25,7 +25,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
                 const cause=projectIO.ioError(new Error(response.error));
                 throw new ScriptException("I/O error saving file (message: "+cause.getMessage()+")",cause);
             }
-            if (["mapping","getWorld","getLayer","getTerrain","biomeId","createWorld","exportWorld","saveWorld","heightMap"].includes(args[0]))
+            if (["mapping","validateMapping","getWorld","getLayer","getTerrain","biomeId","createWorld","exportWorld","saveWorld","heightMap"].includes(args[0]))
                 throw new ScriptException(response.error);
             throw new Error(response.error);
         }
@@ -2562,6 +2562,10 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         const builder = operation(operationName, [], () => {
             if (req.mode!=="terrain" && !outputLayer) throw new ScriptException("layer not specified");
             if (!destination) throw new ScriptException("world not specified");
+            req.layerName=outputLayer?.getName();
+            call("validateMapping",req,operationName==="applyHeightMap",outputLayer?.size);
+            const dimension=destination.getDimension(req.dimension);
+            if (!dimension) throw new ScriptException("Non existent dimension specified");
             let sampler=null;
             if (operationName === "applyHeightMap") {
                 if (source instanceof heightMaps.AbstractHeightMap && heightMaps.nativeTree(source)) {
@@ -2578,10 +2582,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
                     };
                 }
             }
-            const dimension=destination.getDimension(req.dimension);
-            if (!dimension) throw new ScriptException("Non existent dimension specified");
             if (filter instanceof DefaultFilter) filter.setDimension(dimension);
-            req.layerName=outputLayer?.getName();
             const specs=sampler ? null : filter?.specs?.();
             req.filters=specs ?? [];
             return dimensionMappings.get(dimension)(req,outputLayer,specs==null ? filter : null,sampler);
