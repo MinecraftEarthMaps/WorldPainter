@@ -218,16 +218,7 @@ impl Renderer<'_> {
             let mut id = if let Some(&id) = self.cache.get(&(raw, t)) {
                 id
             } else {
-                let state = if self.p.numbered() {
-                    t.numbered_state(self.p.state(raw))
-                } else {
-                    t.state(self.p.state(raw))
-                };
-                let id = if state == self.p.state(raw) {
-                    raw
-                } else {
-                    self.p.intern(&state)?
-                };
+                let id = t.material(self.p, raw, self.p.numbered())?;
                 self.cache.insert((raw, t), id);
                 id
             };

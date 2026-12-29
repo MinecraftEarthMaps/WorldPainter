@@ -87,7 +87,66 @@ impl Object {
     pub fn flag(&self, key: &str, default: bool) -> bool {
         self.attr(key, i32::from(default)) != 0
     }
-    pub fn load(s: &Stream, h: Handle, p: &mut NamedPalette) -> Result<Self> {
+    fn read_attributes(&mut self, s: &Stream, h: Handle, p: &mut NamedPalette) -> Result<bool> {
+        let mut ignore_air = true;
+        for (k, v) in s.entries(s.reference(h, "attributes"))? {
+            let key = s.text(k).ok_or("invalid WPObject attribute")?;
+            match key {
+                "WPObject.offset" => self.offset = s.point(v),
+                "WPObject.replaceWithAirMaterial" => self.replace = Some(s.object_material(p, v)?),
+                "WPObject.replaceWithAir" if self.replace.is_none() => {
+                    if let Node::PrimitiveArray(b'I', ids) = s.node(v) {
+                        if ids.len() == 8 {
+                            self.replace = Some(p.legacy_material(
+                                i32::from_be_bytes(ids[..4].try_into()?) as i64,
+                                i32::from_be_bytes(ids[4..].try_into()?) as i64,
+                            )?);
+                        }
+                    }
+                }
+                "Structure.ignoreAir" => ignore_air = s.int(v, "value", 1) != 0,
+                _ => {
+                    if let Some(n) = s.number(v, "value") {
+                        self.attributes
+                            .insert(key.trim_start_matches("WPObject.").into(), n as i32);
+                    }
+                }
+            }
+        }
+        Ok(ignore_air)
+    }
+
+    pub fn load(s: &Stream, mut h: Handle, p: &mut NamedPalette) -> Result<Self> {
+        let mut wrappers = Vec::new();
+        while matches!(
+            s.class_name(h),
+            Some(
+                "org.pepsoft.worldpainter.objects.RotatedObject"
+                    | "org.pepsoft.worldpainter.objects.MirroredObject"
+                    | "org.pepsoft.worldpainter.objects.SkewedObject"
+            )
+        ) {
+            if wrappers.contains(&h) {
+                return Err("cyclic WPObject wrapper".into());
+            }
+            wrappers.push(h);
+            h = s.reference(h, "object");
+        }
+        let mut object = Self::load_base(s, h, p)?;
+        for wrapper in wrappers.into_iter().rev() {
+            object.apply_wrapper(s, wrapper, p)?;
+            // Wrappers store a new attribute map, including the adjusted
+            // offset. A zero offset is represented by an absent key.
+            object.attributes.clear();
+            object.offset = [0; 3];
+            object.replace = None;
+            object.read_attributes(s, wrapper, p)?;
+        }
+        object.blocks.sort_unstable_by_key(|b| b.pos);
+        Ok(object)
+    }
+
+    fn load_base(s: &Stream, h: Handle, p: &mut NamedPalette) -> Result<Self> {
         let class = s
             .class_name(h)
             .and_then(|c| c.rsplit('.').next())
@@ -107,34 +166,7 @@ impl Object {
             tile_entities: Vec::new(),
             replace: None,
         };
-        let mut ignore_air = true;
-        for (k, v) in s.entries(s.reference(h, "attributes"))? {
-            let key = s.text(k).ok_or("invalid WPObject attribute")?;
-            match key {
-                "WPObject.offset" => object.offset = s.point(v),
-                "WPObject.replaceWithAirMaterial" => {
-                    object.replace = Some(s.object_material(p, v)?)
-                }
-                "WPObject.replaceWithAir" if object.replace.is_none() => {
-                    if let Node::PrimitiveArray(b'I', ids) = s.node(v) {
-                        if ids.len() == 8 {
-                            object.replace = Some(p.legacy_material(
-                                i32::from_be_bytes(ids[..4].try_into()?) as i64,
-                                i32::from_be_bytes(ids[4..].try_into()?) as i64,
-                            )?);
-                        }
-                    }
-                }
-                "Structure.ignoreAir" => ignore_air = s.int(v, "value", 1) != 0,
-                _ => {
-                    if let Some(n) = s.number(v, "value") {
-                        object
-                            .attributes
-                            .insert(key.trim_start_matches("WPObject.").into(), n as i32);
-                    }
-                }
-            }
-        }
+        let ignore_air = object.read_attributes(s, h, p)?;
         let version = s.int(h, "version", 0);
         if class == "Bo2Object" {
             object.migrate_bo2(s, h, version)?;
@@ -314,7 +346,6 @@ impl Object {
         {
             object.guess_connect_blocks(p);
         }
-        object.blocks.sort_unstable_by_key(|b| b.pos);
         Ok(object)
     }
     // WPObject.guessConnectBlocks visits the saved object before placement.

@@ -2,7 +2,13 @@
 //! MirroredObject followed by RotatedObject. Coordinates are relative to the
 //! placement anchor, so the same transform also accounts for the object offset.
 use super::{Object, Point};
-use crate::random::Random;
+use crate::{
+    anvil::Result,
+    chunk_factory::MaterialId,
+    materials::NamedPalette,
+    object_stream::{Handle, Stream},
+    random::Random,
+};
 use fastnbt::Value;
 
 #[derive(Clone, Copy, Debug, Hash, Eq, PartialEq)]
@@ -267,5 +273,123 @@ pub(crate) fn set_position(fields: &mut std::collections::HashMap<String, Value>
         for (key, n) in ["TileX", "TileY", "TileZ"].into_iter().zip(pos) {
             fields.insert(key.into(), Value::Int(n.floor() as i32));
         }
+    }
+}
+
+impl Transform {
+    pub(super) fn material(
+        self,
+        p: &mut NamedPalette,
+        raw: MaterialId,
+        numbered: bool,
+    ) -> Result<MaterialId> {
+        let state = if numbered {
+            self.numbered_state(p.state(raw))
+        } else {
+            self.state(p.state(raw))
+        };
+        if state == p.state(raw) {
+            Ok(raw)
+        } else {
+            p.intern(&state)
+        }
+    }
+}
+
+impl Object {
+    pub(super) fn apply_wrapper(
+        &mut self,
+        s: &Stream,
+        h: Handle,
+        p: &mut NamedPalette,
+    ) -> Result<()> {
+        let size = s.point(s.reference(h, "dimensions"));
+        if size.iter().any(|&n| n <= 0) {
+            return Err("invalid WPObject wrapper dimensions".into());
+        }
+        let transform = match s.class_name(h) {
+            Some("org.pepsoft.worldpainter.objects.MirroredObject") => Transform {
+                mirror: if s.int(h, "mirrorYAxis", 0) != 0 {
+                    Mirror::Y
+                } else {
+                    Mirror::X
+                },
+                turns: 0,
+            },
+            Some("org.pepsoft.worldpainter.objects.RotatedObject") => {
+                let turns = s.int(h, "steps", 0);
+                if !(0..4).contains(&turns) {
+                    return Err("invalid object rotation".into());
+                }
+                Transform {
+                    mirror: Mirror::None,
+                    turns,
+                }
+            }
+            Some("org.pepsoft.worldpainter.objects.SkewedObject") => {
+                if !self.entities.is_empty() || !self.tile_entities.is_empty() {
+                    return Err("SkewedObject does not support entities or tile entities".into());
+                }
+                let skew = ["xSkew", "ySkew"].map(|k| s.real(h, k, 0.) as f32);
+                let delta = ["dx", "dy"].map(|k| s.int(h, k, 0).min(0));
+                // Invert SkewedObject.translate to move only masked blocks.
+                self.blocks.retain_mut(|b| {
+                    for i in 0..2 {
+                        b.pos[i] = b.pos[i]
+                            .wrapping_add((b.pos[2] as f32 * skew[i]) as i32)
+                            .wrapping_sub(delta[i]);
+                    }
+                    (0..3).all(|i| (0..size[i]).contains(&b.pos[i]))
+                });
+                self.size = size;
+                return Ok(());
+            }
+            _ => return Err("invalid WPObject wrapper".into()),
+        };
+        // Translate the rotated or mirrored box back to local coordinates.
+        let corner = transform
+            .block(self.size.map(|n| n - 1), [0; 3], [0; 3])
+            .ok_or("invalid object box")?;
+        if corner.map(|n| n.abs() + 1) != size {
+            return Err("inconsistent object wrapper size".into());
+        }
+        let shift = corner.map(|n| -n.min(0));
+        let local = |pos| {
+            transform
+                .block(pos, [0; 3], shift)
+                .ok_or("wrapped coordinate overflow")
+        };
+        let numbered = match s.string_field(s.reference(h, "platform"), "id") {
+            Some("org.pepsoft.mcregion" | "org.pepsoft.anvil") => true,
+            Some(_) => false,
+            None => p.numbered(),
+        };
+        let mut cache = std::collections::HashMap::new();
+        let mut orient = |id: &mut MaterialId| -> Result<()> {
+            if let Some(&mapped) = cache.get(id) {
+                *id = mapped;
+            } else {
+                let mapped = transform.material(p, *id, numbered)?;
+                cache.insert(*id, mapped);
+                *id = mapped;
+            }
+            Ok(())
+        };
+        for block in &mut self.blocks {
+            block.pos = local(block.pos)?;
+            orient(&mut block.material)?;
+            for (id, _) in &mut block.choices {
+                orient(id)?;
+            }
+        }
+        for (pos, _) in &mut self.tile_entities {
+            *pos = local(*pos)?;
+        }
+        for (pos, tag) in &mut self.entities {
+            *pos = transform.position(*pos, [0; 3], shift);
+            transform.entity(tag);
+        }
+        self.size = size;
+        Ok(())
     }
 }
