@@ -22,8 +22,8 @@ class WorldSchemas {
             for (Class<?> c : new Class<?>[] {HashMap.class, LinkedHashMap.class, LinkedHashSet.class, TreeMap.class, ArrayList.class, BitSet.class, Date.class,
                     WorldExportSettings.class, World2.BorderSettings.class, GameType.class, Generator.class, Dimension.Anchor.class, Dimension.Role.class,
                     Dimension.Border.class, Dimension.WallType.class, Dimension.LayerAnchor.class, Overlay.class,
-                    UUID.class, File.class, Serializable[].class, Integer.class, Float.class, Terrain.class, Boolean.class, java.awt.Point.class, javax.vecmath.Point3i.class,
-                    byte[].class, short[].class, int[].class, long[].class, double[].class, Object[].class,
+                    UUID.class, File.class, Serializable[].class, Integer.class, Float.class, Double.class, Long.class, Short.class, Byte.class, Terrain.class, Boolean.class, java.awt.Point.class, javax.vecmath.Point3i.class,
+                    byte[].class, short[].class, int[].class, long[].class, float[].class, double[].class, Object[].class,
                     MixedMaterial[].class, MixedMaterial.Row[].class, Terrain[].class,
                     org.pepsoft.minecraft.Material[].class,
                     org.pepsoft.worldpainter.layers.plants.PlantLayer.PlantSettings[].class}) {

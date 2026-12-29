@@ -4,6 +4,9 @@ globalThis.argc = argv.length;
 globalThis.arguments = argv.slice(1);
 globalThis.print = (...args) => __print(args.map(String).join(" "));
 (() => {
+    const attributes=__attributeBindings();
+    delete globalThis.__attributeBindings;
+    const {AttributeKey}=attributes;
     const call = (...args) => {
         const response = JSON.parse(__invoke(JSON.stringify(args)));
         if ("error" in response) throw new Error(response.error);
@@ -632,6 +635,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             bindSettings("Resources",resources);
         }
         const callbacks=events.bindDimension(api);
+        attributes.bind(api,(key,edit)=>invoke("attribute",key,edit),api.changed);
         let revision=0;
         dimensionMappings.set(api,(req,layer)=>{
             let mode=dirtyTiles ? "deferred" : "count";
@@ -835,6 +839,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         if (value instanceof Tile) return "tile:"+value.x+","+value.y;
         if (value instanceof Point) return "point:"+value.x+","+value.y;
         if (value instanceof Layer) return "layer:"+value.getId();
+        if (value instanceof AttributeKey) return "attribute:"+value.key;
         if (typeof value==="string") return "string:"+value;
         return value;
     }
@@ -1345,11 +1350,14 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         };
         Object.setPrototypeOf(world,World2.prototype);
         worlds.set(world, index);
+        attributes.bind(world,(key,edit)=>call("worldAttribute",index,key,edit),()=>{ changes++; },true);
         worldBiomeSync.set(world,()=>{
             for (const d of dimensions.values()) biomeSync.get(d)?.();
         });
         worldGeneratorSync.set(world,()=>{
+            attributes.flush(world);
             for (const d of dimensions.values()) {
+                attributes.flush(d);
                 generators.flush(d);
                 themes.flush(d);
                 beans.overlays.get(d).flush();
@@ -2089,7 +2097,9 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
                 // ExportWorldOp also refreshes Terrain's static registry for subsequent script operations.
                 for (let i=0; i<customMaterials.length; i++) Terrain.setCustomMaterial(i,world.getMixedMaterial(i));
                 syncWorld(world);
-                const result = call("exportWorld",index,String(o.toDirectory ?? dir),mcemExports.has(world));
+                const threads=System.getProperty("org.pepsoft.worldpainter.threads") ??
+                    Configuration.getInstance()?.getMaxThreadCount()?.toString() ?? null;
+                const result = call("exportWorld",index,String(o.toDirectory ?? dir),mcemExports.has(world),threads);
                 const file = new File(result.path);
                 if (result.dimension == null)
                     world.addHistoryEntry(HistoryEntry.WORLD_EXPORTED_FULL,world.getName(),file);
@@ -2242,7 +2252,8 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     let activeConfiguration;
     class Configuration {
         constructor(file=null) {
-            const {index,defaults,generator}=call("config",file==null ? null : String(file));
+            const {index,defaults,generator,maxThreadCount=null}=call("config",file==null ? null : String(file));
+            this.maxThreadCount=maxThreadCount;
             this.generator=generators.restore(generator);
             this.index=index;
             this.defaults=defaults;
@@ -2258,8 +2269,18 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
                 configField(this,defaults,key,"Default");
             configField(this,defaults,"worldFileBackups","");
         }
+        getMaxThreadCount() { return this.maxThreadCount; }
+        setMaxThreadCount(value) { this.maxThreadCount=value==null ? null : Number(value)|0; }
+        getAdvancedSetting(key) {
+            const value=System.getProperty(Configuration.ADVANCED_SETTING_PREFIX+"."+key.key);
+            return value==null ? key.defaultValue : key.toValue(value);
+        }
+        static paths() {
+            return call("configPaths",__version.endsWith("-SNAPSHOT"),
+                System.getProperty("org.pepsoft.worldpainter.classifier"),System.getProperty("user.home"));
+        }
         static getConfigDir() {
-            const paths=call("configPaths",__version.endsWith("-SNAPSHOT"));
+            const paths=Configuration.paths();
             return paths ? new File(paths[0]) : null;
         }
         static getConfigFile() {
@@ -2268,7 +2289,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         }
         static load(file) {
             if (arguments.length===0) {
-                const path=call("configPaths",__version.endsWith("-SNAPSHOT"))?.[1];
+                const path=Configuration.paths()?.[1];
                 return path ? new Configuration(path) : null;
             }
             return new Configuration(file);
@@ -2297,7 +2318,24 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         target[(flag?"is":"get")+suffix]=()=>data[key];
         target["set"+suffix]=value=>{data[key]=flag ? Boolean(value) : Number(value)|0;};
     }
-    const System = {getenv: key => call("getenv", key), gc: () => __gc()};
+    let systemProperties;
+    function propertyName(key) {
+        if (key==null) throw new TypeError("NullPointerException");
+        if (String(key)==="") throw new Error("IllegalArgumentException: empty property key");
+        return String(key);
+    }
+    const System = {
+        getenv: key => call("getenv", key), gc: () => __gc(),
+        getProperties() { return systemProperties ??= new Properties(Object.entries(call("systemProperties"))); },
+        setProperties(value) { systemProperties=value; },
+        getProperty(key,fallback=null) { return System.getProperties().getProperty(propertyName(key),fallback); },
+        setProperty(key,value) {
+            if (value==null) throw new TypeError("NullPointerException");
+            return System.getProperties().setProperty(propertyName(key),value);
+        },
+        clearProperty(key) { return System.getProperties().remove(propertyName(key)); },
+        lineSeparator:()=>System.getProperty("line.separator")
+    };
     class Color {
         constructor(r,g,b,a=255) {
             this.rgb = b == null ? r & 0xffffff : (r << 16) | (g << 8) | b;
@@ -2950,7 +2988,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             return this.aliases?.get(equalityKey(key)) ?? key;
         }
         set(key,value) {
-            if (key instanceof Layer || key instanceof Point || key instanceof Tile || key instanceof Path) {
+            if (key instanceof Layer || key instanceof Point || key instanceof Tile || key instanceof Path || key instanceof AttributeKey) {
                 this.aliases ??= new Map();
                 const token=equalityKey(key);
                 if (this.aliases.has(token)) key=this.aliases.get(token);
@@ -3038,11 +3076,6 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         constructor(x,y,z) { Object.assign(this,{x,y,z}); }
     }
     const Integer = {TYPE:"int", valueOf: n => Number(n) | 0};
-    class AttributeKey {
-        constructor(key,defaultValue=null) { Object.assign(this,{key,defaultValue}); }
-        get(attributes) { return attributes?.get(this.key) ?? this.defaultValue; }
-        toString() { return this.key; }
-    }
     const WPObject = {
         COLLISION_MODE_ALL:1, COLLISION_MODE_SOLID:2, COLLISION_MODE_NONE:3,
         LEAF_DECAY_NO_CHANGE:1, LEAF_DECAY_ON:2, LEAF_DECAY_OFF:3,
@@ -3737,6 +3770,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     const {platforms,Platform,DefaultPlugin,Capability,Constants}=platformBindings;
     const generators=__generatorBindings(call,enumType,ArrayList,HashMap,platformBindings);
     delete globalThis.__generatorBindings;
+    Configuration.ADVANCED_SETTING_PREFIX="org.pepsoft.worldpainter";
     Configuration.DEFAULT_PLATFORM=DefaultPlugin.JAVA_ANVIL_26_1;
     activeConfiguration=Configuration.load() ?? new Configuration();
     const entities=__entityBindings(call,HashMap,ArrayList,readOnlyList);
@@ -3933,6 +3967,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     platformBindings.register(types);
     const beans=__propertyBindings({File,ArrayList,HashSet,types});
     delete globalThis.__propertyBindings;
+    attributes.register(types,{equal:beans.equal,ArrayList,HashSet,HashMap,File,Point,JavaFloat});
     __brushBindings(types,enumType,heightMaps.Rectangle);
     delete globalThis.__brushBindings;
     generators.register(types);

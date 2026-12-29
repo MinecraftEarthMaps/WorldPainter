@@ -340,6 +340,11 @@ impl Host {
                     .set_script_export_settings(&a[2])?;
                 Ok(Value::Null)
             }
+            "worldAttribute" => self
+                .worlds
+                .get_mut(index(&a[1])?)
+                .ok_or("missing world")?
+                .script_attribute(None, string(&a[2])?, &a[3]),
             "worldProperties" => Ok(self
                 .worlds
                 .get(index(&a[1])?)
@@ -1211,6 +1216,7 @@ impl Host {
                 self.bitmaps.push(Some(std::sync::Arc::new(image)));
                 Ok(result)
             }
+            "systemProperties" => Ok(super::configuration::properties()),
             "getenv" => Ok(json!(env::var(string(&a[1])?).ok())),
             "exists" => Ok(json!(Path::new(string(&a[1])?).exists())),
             "isDirectory" => Ok(json!(Path::new(string(&a[1])?).is_dir())),
@@ -1235,7 +1241,9 @@ impl Host {
                 a[2] == true
             ))),
             "configPaths" => Ok(json!(super::configuration::paths(
-                a[1].as_bool().unwrap_or(false)
+                a[1].as_bool().unwrap_or(false),
+                a[2].as_str(),
+                a[3].as_str()
             ))),
             "config" => {
                 use wp_slope::world_io::configuration::ImportDefaults;
@@ -1253,8 +1261,7 @@ impl Host {
                 let defaults = ImportDefaults::read(&s);
                 let generator =
                     wp_slope::world_io::generator::config_generator(&s, root, &defaults.platform)?;
-                let result =
-                    json!({"index":self.configs.len(),"defaults":defaults,"generator":generator});
+                let result = json!({"index":self.configs.len(),"defaults":defaults,"generator":generator,"maxThreadCount":s.number(s.reference(root,"maxThreadCount"),"value")});
                 self.configs.push(bytes);
                 Ok(result)
             }
@@ -1391,7 +1398,11 @@ impl Host {
                 }
                 let settings = WorldExportSettings {
                     global_fixups: mcem_engine() || a[3] == true,
-                    threads: env::var("WP_THREADS").ok().map(|s| s.parse()).transpose()?,
+                    threads: a[4]
+                        .as_str()
+                        .map(str::parse::<i32>)
+                        .transpose()?
+                        .map(|n| n.max(1) as usize),
                     data_packs: self
                         .script_packs
                         .get(&index(&a[1])?)
@@ -1399,9 +1410,6 @@ impl Host {
                         .unwrap_or_default(),
                     ..world.saved_export_settings()?
                 };
-                if settings.threads == Some(0) {
-                    return Err("invalid WP_THREADS".into());
-                }
                 let (report, backup) = world.export_with_backup(
                     &dir.join(&name),
                     &world.name,
@@ -1770,6 +1778,9 @@ impl Host {
                     "setGenerator" => {
                         world.set_script_generator(&anchor, &a[4])?;
                         return Ok(Value::Null);
+                    }
+                    "attribute" => {
+                        return world.script_attribute(Some(&anchor), string(&a[4])?, &a[5])
                     }
                     "getProperty" => return world.dimension_property(&anchor, string(&a[4])?),
                     "setProperty" => {

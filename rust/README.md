@@ -87,6 +87,17 @@ the live overlay list. The image buffer is transient, as in WorldPainter.
 Theme application, undo events and other bulk operations still have gaps in
 change tracking.
 
+Scripts can use `AttributeKey` on worlds and dimensions. World reads return
+a Java-style `Optional`, while dimension reads return the value or default.
+The native serializer supports scalar values, points, files, UUIDs, arrays
+and common Java collections. Arbitrary plugin classes cannot be exposed to
+scripts. Editing other keys preserves their serialized values.
+
+System properties are local to the script. Configuration directory lookup
+uses the classifier and home properties. Export uses the WorldPainter
+threads property (initially set from `WP_THREADS` when present), then the
+configuration's maximum thread count, then automatic selection.
+
 Scripts can create and edit `TunnelLayer` objects, including their ordered
 floor and roof decoration lists. The floor update methods operate on an
 existing cave or floating floor dimension. They use WorldPainter's separate

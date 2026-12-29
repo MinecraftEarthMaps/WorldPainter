@@ -36,10 +36,42 @@ fn directory(home: &Path, classifier: &str) -> PathBuf {
         .join(format!("worldpainter{suffix}"))
 }
 
-pub fn paths(snapshot: bool) -> Option<(PathBuf, Option<PathBuf>)> {
-    let home = env::home_dir()?;
-    let classifier = env::var("org.pepsoft.worldpainter.classifier").unwrap_or_default();
-    let classifier = match classifier.trim() {
+pub fn properties() -> serde_json::Value {
+    use serde_json::json;
+    let mut props = json!({
+        "os.name": match env::consts::OS { "linux"=>"Linux","macos"=>"Mac OS X","windows"=>"Windows",other=>other },
+        "os.arch": match env::consts::ARCH {"x86_64"=>"amd64",other=>other},
+        "user.home":env::home_dir(),
+        "user.dir":env::current_dir().ok(),
+        "user.name":env::var("USER").or_else(|_|env::var("USERNAME")).ok(),
+        "java.io.tmpdir":env::temp_dir(),
+        "file.separator":std::path::MAIN_SEPARATOR_STR,
+        "path.separator":if cfg!(windows) {";"} else {":"},
+        "line.separator":if cfg!(windows) {"\r\n"} else {"\n"},
+        "file.encoding":"UTF-8",
+        "java.awt.headless":"true"
+    });
+    props.as_object_mut().unwrap().retain(|_, v| !v.is_null());
+    for (key, value) in env::vars_os() {
+        if let (Some(key), Some(value)) = (key.to_str(), value.to_str()) {
+            if key.starts_with("org.pepsoft.worldpainter.") {
+                props[key] = json!(value);
+            }
+        }
+    }
+    if let Ok(threads) = env::var("WP_THREADS") {
+        props["org.pepsoft.worldpainter.threads"] = json!(threads);
+    }
+    props
+}
+
+pub fn paths(
+    snapshot: bool,
+    classifier: Option<&str>,
+    home: Option<&str>,
+) -> Option<(PathBuf, Option<PathBuf>)> {
+    let home = home.map(PathBuf::from).or_else(env::home_dir)?;
+    let classifier = match classifier.unwrap_or_default().trim() {
         "" if snapshot => "snapshot",
         s => s,
     };

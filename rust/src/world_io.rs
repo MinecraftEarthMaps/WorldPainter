@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! WorldIO.load, World2 dimension anchors and Tile's persistent buffers.
+mod attributes;
 pub mod configuration;
 pub mod custom_biomes;
 pub mod generator;

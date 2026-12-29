@@ -252,7 +252,10 @@ impl Graph {
             if name == Handle::default() {
                 name = self.text("Surface");
             }
-            let attributes = self.map(vec![])?;
+            let attributes = match self.s.reference(h, "managedAttributes") {
+                a if a == Handle::default() => self.map(vec![])?,
+                a => a,
+            };
             let overlays = match self.s.reference(h, "overlays") {
                 a if a == Handle::default() => self.list(vec![])?,
                 a => a,
