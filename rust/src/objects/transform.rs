@@ -105,6 +105,60 @@ impl Transform {
         value.into()
     }
     pub fn state(self, state: &str) -> String {
+        self.apply_scheme(state, None)
+    }
+
+    /// Material.determineLegacyHorizontalOrientationsForMirroring/Rotating
+    /// checks each independent property against all alternatives. Mirroring
+    /// runs first, so rotation starts from the already mirrored material.
+    pub(crate) fn numbered_state(self, state: &str) -> String {
+        let mut result = state.to_owned();
+        if self.mirror != Mirror::None {
+            let axes = [Mirror::X, Mirror::Y].map(|mirror| Self { mirror, turns: 0 });
+            result = Self { turns: 0, ..self }.legacy_step(&result, &axes);
+        }
+        if self.turns != 0 {
+            let turns = [1, 2, 3].map(|turns| Self {
+                mirror: Mirror::None,
+                turns,
+            });
+            result = Self {
+                mirror: Mirror::None,
+                ..self
+            }
+            .legacy_step(&result, &turns);
+        }
+        result
+    }
+    fn legacy_step(self, state: &str, alternatives: &[Self]) -> String {
+        let Some((_, props)) = state.split_once('[') else {
+            return state.into();
+        };
+        let mut result = state.to_owned();
+        for scheme in [
+            "north", "axis", "facing", "rotation", "shape", "type", "hinge",
+        ] {
+            if !props
+                .split(',')
+                .any(|field| field.split_once('=').is_some_and(|(k, _)| k == scheme))
+            {
+                continue;
+            }
+            let target = self.apply_scheme(&result, Some(scheme));
+            if target != result
+                && alternatives.iter().all(|t| {
+                    crate::numbered::numeric(&t.apply_scheme(state, Some(scheme))).is_some()
+                })
+            {
+                result = target;
+            }
+        }
+        result
+    }
+    fn apply_scheme(self, state: &str, scheme: Option<&str>) -> String {
+        if self.mirror == Mirror::None && self.turns == 0 {
+            return state.into();
+        }
         let Some((name, props)) = state.split_once('[') else {
             return state.into();
         };
@@ -117,6 +171,16 @@ impl Transform {
             let Some((key, value)) = field.split_once('=') else {
                 continue;
             };
+            // The four cardinal properties form a single orientation scheme.
+            let group = if cardinal && SIDES.contains(&key) {
+                "north"
+            } else {
+                key
+            };
+            if scheme.is_some_and(|s| s != group) {
+                fields.push(field.to_owned());
+                continue;
+            }
             let key = if cardinal {
                 self.side(key).unwrap_or(key)
             } else {

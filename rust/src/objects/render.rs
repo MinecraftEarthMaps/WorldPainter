@@ -187,7 +187,11 @@ impl Renderer<'_> {
             let mut id = if let Some(&id) = self.cache.get(&(raw, t)) {
                 id
             } else {
-                let state = t.state(self.p.state(raw));
+                let state = if self.p.numbered() {
+                    t.numbered_state(self.p.state(raw))
+                } else {
+                    t.state(self.p.state(raw))
+                };
                 let id = if state == self.p.state(raw) {
                     raw
                 } else {
