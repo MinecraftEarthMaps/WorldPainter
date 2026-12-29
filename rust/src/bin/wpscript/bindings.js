@@ -42,8 +42,11 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         }
         for (const key in value) yield value[key];
     }});
-    function loadBitmap(path, channel) {
-        const b = call("heightMap", path, channel);
+    function loadBitmap(path) {
+        let b;
+        try { b=call("heightMap",path); }
+        catch (error) { throw projectIO.ioError(error); }
+        if (b==null) return null;
         b.handle = __lease(b.index);
         b.file = path;
         return b;
@@ -3044,7 +3047,17 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         getHeightMap() {
             let channel;
             const builder = operation("getHeightMap", ["fromFile"], o => {
-                return heightMaps.BitmapHeightMap.fromFile(loadBitmap(o.fromFile,channel));
+                let bitmap;
+                try { bitmap=loadBitmap(o.fromFile); }
+                catch (cause) { throw new ScriptException("I/O error while loading image "+o.fromFile,cause); }
+                if (bitmap==null) throw new TypeError("ImageIO.read returned null for "+o.fromFile);
+                // GetHeightMapOp checks the BufferedImage type. The selected
+                // band belongs to the height map, never the underlying image.
+                const map=heightMaps.BitmapHeightMap.fromFile(bitmap,channel);
+                const type=map.getImage().getType();
+                if (channel!=null && (type===BufferedImage.TYPE_BYTE_BINARY || type===BufferedImage.TYPE_BYTE_GRAY))
+                    throw new ScriptException("Colour channel selected for grey scale image");
+                return map;
             });
             ["Red","Green","Blue"].forEach((color, i) => {
                 builder["select" + color + "Channel"] = function() { channel = i; return builder; };
@@ -4950,10 +4963,16 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         }
         dispose() { this.image = null; }
     }
-    const ImageIO = {read:file => BufferedImage.fromBitmap(loadBitmap(String(file),null)),write(image,format,file) {
-        if (String(format).toLowerCase() !== "png") return false;
-        return image.bitmap ? call("writeBitmap",image.bitmap.handle(),String(file)) : call("writePng",image.handle(),String(file));
-    }};
+    const ImageIO = {
+        read(file) {
+            const bitmap=loadBitmap(String(file));
+            return bitmap==null ? null : BufferedImage.fromBitmap(bitmap);
+        },
+        write(image,format,file) {
+            if (String(format).toLowerCase() !== "png") return false;
+            return image.bitmap ? call("writeBitmap",image.bitmap.handle(),String(file)) : call("writePng",image.handle(),String(file));
+        }
+    };
     class CustomBiome {
         constructor(name,id,colour=CustomBiome.pickColour(id)) {
             this.setName(name);
@@ -5286,7 +5305,8 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         ["org.pepsoft.worldpainter.Configuration", Configuration],
         // The native exporter constructs its per-seed mesa palette synchronously.
         ["org.mcearthmaps.WorldPainterSupport", {treeSlopeFilter(directory, x, y) {
-            const image = loadBitmap(directory + "/tree_slope_allowed.tif", null);
+            const image = loadBitmap(directory + "/tree_slope_allowed.tif");
+            if (!image) throw new Error("Unrecognised tree slope mask");
             return new MaskFilter(image, Number(x), Number(y));
         }, finish(d, ...args) {
             d.finish(...args);
@@ -5537,4 +5557,6 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         if (!types.has(name)) throw new Error("No native binding for " + name);
         return types.get(name);
     }};
+    // ScriptingTool checks its original context even if the script rebinds wp.
+    return wp.checkGoCalled.bind(wp,null);
 })();

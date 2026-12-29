@@ -12,7 +12,6 @@ pub struct Bitmap {
     pub bits: u8,
     samples: DecodingResult,
     pub stride: usize,
-    pub channel: usize,
     palette: Option<Vec<u32>>,
     pub alpha: bool,
 }
@@ -84,8 +83,13 @@ fn budget_tiff<R: std::io::Read + std::io::Seek>(
 }
 
 impl Bitmap {
-    pub fn load(file: &str, channel: Option<usize>) -> Result<Self> {
-        Self::decode(reader(file)?, channel)
+    pub fn load(file: &str) -> Result<Self> {
+        Self::read_image(file)?.ok_or_else(|| format!("Unsupported image: {file}").into())
+    }
+    // ImageIO.read returns null when no reader recognises the stream.
+    // Errors from a recognised decoder must still reach the script.
+    pub fn read_image(file: &str) -> Result<Option<Self>> {
+        Self::decode(reader(file)?)
     }
     pub fn terrain_icon(key: &str) -> Result<Option<Self>> {
         use std::io::{Cursor, Read};
@@ -98,14 +102,14 @@ impl Bitmap {
         };
         let mut data = Vec::new();
         entry.read_to_end(&mut data)?;
-        Ok(Some(Self::decode(Cursor::new(data), None)?))
+        Self::decode(Cursor::new(data))
     }
-    fn decode(mut input: impl BufRead + std::io::Seek, channel: Option<usize>) -> Result<Self> {
+    fn decode(mut input: impl BufRead + std::io::Seek) -> Result<Option<Self>> {
         let header = input.fill_buf()?;
         let mut palette = None;
         let mut indexed_alpha = false;
         let (w, h, bits, stride, samples) =
-            if header.starts_with(b"II") || header.starts_with(b"MM") {
+            if matches!(header, [73, 73, 42 | 43, 0, ..] | [77, 77, 0, 42 | 43, ..]) {
                 let mut image = Decoder::new(input)?;
                 let (w, h) = image.dimensions()?;
                 let color = image.colortype()?;
@@ -194,9 +198,14 @@ impl Bitmap {
                 };
                 (info.width, info.height, bits, stride, samples)
             } else {
-                let image = image::ImageReader::new(input)
-                    .with_guessed_format()?
-                    .decode()?;
+                let reader = image::ImageReader::new(input).with_guessed_format()?;
+                if !reader
+                    .format()
+                    .is_some_and(|format| format.reading_enabled())
+                {
+                    return Ok(None);
+                }
+                let image = reader.decode()?;
                 let (w, h) = (image.width(), image.height());
                 let stride = image.color().channel_count() as usize;
                 let bits = (image.color().bits_per_pixel() as usize / stride) as u8;
@@ -213,10 +222,6 @@ impl Bitmap {
                 };
                 (w, h, bits, stride, samples)
             };
-        if channel.is_some() && stride == 1 && (bits < 8 || (bits == 8 && palette.is_none())) {
-            return Err("Colour channel selected for grey scale image".into());
-        }
-        let channel = channel.unwrap_or(0);
         let n = match &samples {
             DecodingResult::U8(v) if bits <= 8 => v.len(),
             DecodingResult::U16(v) => v.len(),
@@ -226,7 +231,7 @@ impl Bitmap {
             DecodingResult::F64(v) => v.len(),
             _ => return Err("unsupported height map sample type".into()),
         };
-        if channel >= stride
+        if stride == 0
             || (w as usize)
                 .checked_mul(h as usize)
                 .and_then(|n| n.checked_mul(stride))
@@ -234,16 +239,15 @@ impl Bitmap {
         {
             return Err("invalid height map raster".into());
         }
-        Ok(Self {
+        Ok(Some(Self {
             width: w as usize,
             height: h as usize,
             bits,
             samples,
             stride,
-            channel,
             palette,
             alpha: indexed_alpha || matches!(stride, 2 | 4),
-        })
+        }))
     }
     pub fn limits(&self) -> [f64; 2] {
         match self.samples {
@@ -266,7 +270,6 @@ impl Bitmap {
             bits: 8,
             samples: DecodingResult::U8(pixels),
             stride: 4,
-            channel: 0,
             palette: None,
             alpha: true,
         }
@@ -324,7 +327,7 @@ impl Bitmap {
         true
     }
     pub fn sample(&self, x: i32, y: i32) -> f64 {
-        self.band(x, y, self.channel)
+        self.band(x, y, 0)
     }
     pub fn band(&self, x: i32, y: i32, channel: usize) -> f64 {
         let (x, y) = (x as usize, y as usize);
@@ -470,7 +473,6 @@ impl Clone for Bitmap {
             height: self.height,
             bits: self.bits,
             stride: self.stride,
-            channel: self.channel,
             alpha: self.alpha,
             palette: self.palette.clone(),
             samples,
@@ -503,7 +505,6 @@ impl Bitmap {
             height,
             bits,
             stride,
-            channel: 0,
             alpha: stride == 4,
             palette: rgb::default_palette(kind),
             samples,

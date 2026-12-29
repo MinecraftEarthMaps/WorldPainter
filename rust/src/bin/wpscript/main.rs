@@ -408,14 +408,14 @@ fn run(args: Vec<String>, dir: String) -> Result<()> {
             ctx.eval::<(), _>(include_str!("inputs.js"))?;
             ctx.eval::<(), _>(include_str!("project_io.js"))?;
             ctx.eval::<(), _>(include_str!("operations.js"))?;
-            ctx.eval::<(), _>(include_str!("bindings.js"))?;
+            let finish: rquickjs::Function = ctx.eval(include_str!("bindings.js"))?;
             let name = Path::new(&script)
                 .file_name()
                 .unwrap()
                 .to_string_lossy()
                 .into_owned();
             evaluate(ctx.clone(), name, fs::read_to_string(script)?, None)?;
-            ctx.eval::<(), _>("wp.checkGoCalled(null)")?;
+            finish.call::<_, ()>(())?;
             Ok(())
         };
         execute().catch(&ctx).map_err(|e| format!("{e}").into())

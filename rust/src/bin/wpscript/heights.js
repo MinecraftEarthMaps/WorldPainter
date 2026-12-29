@@ -160,8 +160,8 @@ globalThis.__heightMaps = function(call,NoiseSettings,File,BufferedImage) {
             this.image = image;
             this.file = file;
         }
-        static fromFile(b) {
-            return new BitmapHeightMap(BufferedImage.fromBitmap(b),b.name,b.channel,b.file,false);
+        static fromFile(b,channel=0) {
+            return new BitmapHeightMap(BufferedImage.fromBitmap(b),b.name,channel,b.file,false);
         }
         static build() { return new BitmapHeightMapBuilder(); }
         static getDeclaredField(name) {

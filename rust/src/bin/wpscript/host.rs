@@ -1538,13 +1538,13 @@ impl Host {
                     (canvas.snapshot(), None)
                 } else {
                     let file = string(&a[1])?;
-                    (
-                        super::bitmap::Bitmap::load(file, a[2].as_u64().map(|n| n as usize))?,
-                        Path::new(file).file_name().and_then(|s| s.to_str()),
-                    )
+                    let Some(image) = super::bitmap::Bitmap::read_image(file)? else {
+                        return Ok(Value::Null);
+                    };
+                    (image, Path::new(file).file_name().and_then(|s| s.to_str()))
                 };
                 let result = json!({"index":self.bitmaps.len(),"width":image.width,"height":image.height,"bitDepth":image.bits,
-                    "channel":image.channel,"bands":image.stride,"indexed":image.indexed(),"palette":image.palette(),"limits":image.limits(),"alpha":image.alpha,"floating":image.floating(),"name":name});
+                    "bands":image.stride,"indexed":image.indexed(),"palette":image.palette(),"limits":image.limits(),"alpha":image.alpha,"floating":image.floating(),"name":name});
                 self.bitmaps.push(Some(std::sync::Arc::new(image)));
                 Ok(result)
             }

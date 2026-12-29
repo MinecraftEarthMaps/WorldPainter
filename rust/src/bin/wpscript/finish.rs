@@ -55,10 +55,7 @@ pub struct Finish {
 
 pub fn prepare(dir: &str, origin: [i32; 2]) -> Result<Finish> {
     let load = |name: &str| {
-        Bitmap::load(
-            Path::new(dir).join(name).to_str().ok_or("invalid path")?,
-            None,
-        )
+        Bitmap::load(Path::new(dir).join(name).to_str().ok_or("invalid path")?)
     };
     let surface = load("surface_finish.tif")?;
     let beds = load("water_profiles.tif")?;

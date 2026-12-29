@@ -59,6 +59,11 @@ pub fn properties() -> serde_json::Value {
             }
         }
     }
+    if let Some(overrides) = super::launcher::properties() {
+        for (key, value) in overrides {
+            props[key] = json!(value);
+        }
+    }
     if let Some(cp) = super::launcher::classpath() {
         props["java.class.path"] = json!(cp);
     }

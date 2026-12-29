@@ -137,10 +137,7 @@ pub struct Forest {
 
 pub fn prepare(world: &mut World2, dir: &str, origin: [i32; 2]) -> Result<Forest> {
     let load = |name: &str| {
-        Bitmap::load(
-            Path::new(dir).join(name).to_str().ok_or("invalid path")?,
-            None,
-        )
+        Bitmap::load(Path::new(dir).join(name).to_str().ok_or("invalid path")?)
     };
     let plants = load("forest_plants.tif")?;
     let ground = load("forest_ground.tif")?;
