@@ -19,32 +19,6 @@ impl Graph {
             &[("x", Number(x.into())), ("y", Number(y.into()))],
         )
     }
-    fn import_history(&mut self, source: Handle) -> Result<Handle> {
-        let path = self.s.reference(source, "importFile");
-        if path == Handle::default() {
-            return self.list(vec![]);
-        }
-        let timestamp = self.s.number(source, "importTimestamp").unwrap_or(0);
-        let user = self.text(&std::env::var("USER").unwrap_or_default());
-        let surface = self.text("Surface");
-        let file = self.file(path)?;
-        let mut history = vec![];
-        for (key, args) in [(5, vec![file]), (21, vec![surface, file])] {
-            let args = self.objects("[Ljava.io.Serializable;", args)?;
-            history.push(self.object(
-                "org.pepsoft.worldpainter.history.HistoryEntry",
-                &[
-                    ("key", Number(key)),
-                    ("timestamp", Number(timestamp)),
-                    ("wpVersion", Ref(self.get("version")?)),
-                    ("wpBuild", Ref(self.get("build")?)),
-                    ("userId", Ref(user)),
-                    ("args", Ref(args)),
-                ],
-            )?);
-        }
-        self.list(history)
-    }
     fn metadata(&mut self, name: Handle) -> Result<Handle> {
         let date = self.date()?;
         let mut fields = vec![];
@@ -330,6 +304,13 @@ impl Graph {
 
 impl World2 {
     pub fn save(&self, out: impl Write) -> Result<()> {
+        self.save_with_history(out, None)
+    }
+    pub fn save_with_history(
+        &self,
+        out: impl Write,
+        history: Option<&[serde_json::Value]>,
+    ) -> Result<()> {
         let source = self.source;
         if self.stream.legacy_world(source) {
             return Err("pre-World2 projects require migration before saving".into());
@@ -355,6 +336,9 @@ impl World2 {
             seeds.insert(h, local);
         }
         let mut graph = Graph::new(&self.stream, roots, &dims)?;
+        if let Some(items) = history {
+            graph.apply_history(source, items)?;
+        }
         let name = graph.text(&self.name);
         let spawn = graph.point(self.spawn)?;
         let metadata = graph.metadata(name)?;
@@ -367,12 +351,7 @@ impl World2 {
                 .string_field(platform, "id")
                 .ok_or("missing platform id")?;
             let platform = graph.get(id)?;
-            let history = graph.import_history(source)?;
-            for (k, v) in [
-                ("platform", platform),
-                ("history", history),
-                ("upIs", graph.get("north")?),
-            ] {
+            for (k, v) in [("platform", platform), ("upIs", graph.get("north")?)] {
                 graph.s.set_field(source, k, Ref(v))?;
             }
             if graph.s.reference(source, "borderSettings") == Handle::default() {

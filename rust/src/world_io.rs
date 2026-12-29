@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! WorldIO.load, World2 dimension anchors and Tile's persistent buffers.
+mod history;
 pub mod import;
 mod layer_settings;
 mod properties;
@@ -597,7 +598,7 @@ impl World2 {
             migrate_floating_floors(&s, &mut dimensions, &layers)?;
         }
         crate::combined::register_children(&s, &mut layers)?;
-        Ok(Self {
+        let mut world = Self {
             name,
             spawn,
             dimensions,
@@ -605,7 +606,11 @@ impl World2 {
             source,
             stream: s,
             repaired_terrains,
-        })
+        };
+        if version < 3 && !world.stream.legacy_world(source) {
+            world.init_history(true)?;
+        }
+        Ok(world)
     }
 }
 

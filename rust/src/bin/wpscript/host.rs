@@ -578,12 +578,19 @@ impl Host {
                 self.worlds.push(world);
                 Ok(result)
             }
+            "historyDefaults" => World2::history_defaults(),
+            "worldHistory" => Ok(json!(self
+                .worlds
+                .get(index(&a[1])?)
+                .ok_or("unknown world")?
+                .script_history()?)),
             "saveWorld" => {
                 let w = self.worlds.get(index(&a[1])?).ok_or("unknown world")?;
                 super::save::save(
                     w,
                     string(&a[2])?,
                     self.selected.map_or(3, |i| self.configs[i].1),
+                    a.get(3).and_then(Value::as_array).map(Vec::as_slice),
                 )?;
                 Ok(Value::Null)
             }
@@ -611,7 +618,7 @@ impl Host {
                     return Err("invalid WP_THREADS".into());
                 }
                 let (report, backup) = world.export_with_backup(
-                    &dir.join(name),
+                    &dir.join(&name),
                     &world.name,
                     &settings,
                     &Backup::Automatic,
@@ -622,7 +629,12 @@ impl Host {
                 for pending in report.pending {
                     eprintln!("Incomplete export: {pending}")
                 }
-                Ok(Value::Null)
+                let dimension = if settings.explicit_tiles || !settings.tiles.is_empty() {
+                    settings.dimensions.iter().next().copied()
+                } else {
+                    None
+                };
+                Ok(json!({"path":dir.join(name),"dimension":dimension}))
             }
             "dimension" => {
                 let wi = index(&a[1])?;

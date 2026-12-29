@@ -9,7 +9,12 @@ use std::{
 use tempfile::NamedTempFile;
 use wp_slope::{anvil::Result, world_io::World2};
 
-pub fn save(world: &World2, file: &str, backups: usize) -> Result<()> {
+pub fn save(
+    world: &World2,
+    file: &str,
+    backups: usize,
+    history: Option<&[serde_json::Value]>,
+) -> Result<()> {
     let path = Path::new(file);
     let dir = path
         .parent()
@@ -35,7 +40,7 @@ pub fn save(world: &World2, file: &str, backups: usize) -> Result<()> {
     let mut tmp = NamedTempFile::new_in(dir)?;
     {
         let mut out = BufWriter::new(tmp.as_file_mut());
-        world.save(&mut out)?;
+        world.save_with_history(&mut out, history)?;
         out.flush()?;
     }
     if let Some(m) = &existing {

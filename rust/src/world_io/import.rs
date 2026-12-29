@@ -281,6 +281,7 @@ impl World2 {
             let values = world.script_settings(&anchor, "Resources", false)?;
             world.set_script_settings(&anchor, "Resources", &values)?;
         }
+        world.init_history(false)?;
         Ok(world)
     }
 }

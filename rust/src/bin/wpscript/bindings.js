@@ -464,6 +464,101 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
         worldMaterials.get(world)[Terrain.VALUES[paletteIndex].getCustomTerrainIndex()] = material;
         return paletteIndex;
     }
+    let historyDefaults;
+    const historyLists = new WeakMap(), historyRefs = new WeakMap();
+    class HistoryEntry {
+        constructor(key,...args) {
+            historyDefaults ??= call("historyDefaults");
+            Object.assign(this, historyDefaults, {key:Number(key)|0,timestamp:Date.now(),
+                args:args.length ? args : null});
+            Object.freeze(this);
+        }
+        getText() {
+            const {key,args,wpVersion} = this;
+            switch (key) {
+                case HistoryEntry.WORLD_LEGACY_PRE_0_2: return "World created with WorldPainter older than 0.2";
+                case HistoryEntry.WORLD_LEGACY_PRE_2_0_0: return "World created with WorldPainter older than 2.0.0";
+                case HistoryEntry.WORLD_CREATED: return `World created with WorldPainter ${wpVersion}`;
+                case HistoryEntry.WORLD_IMPORTED_FROM_MINECRAFT_MAP: return `World imported from Minecraft map ${args[0]} at ${args[1]} with WorldPainter ${wpVersion}`;
+                case HistoryEntry.WORLD_IMPORTED_FROM_HEIGHT_MAP: return `World imported from height map ${args[0]} with WorldPainter ${wpVersion}`;
+                case HistoryEntry.WORLD_RECOVERED: return `World recovered from corrupted file with WorldPainter ${wpVersion}`;
+                case HistoryEntry.WORLD_LOADED: return `World loaded from file ${args[0]}`;
+                case HistoryEntry.WORLD_SAVED: return `World saved to file ${args[0]}`;
+                case HistoryEntry.WORLD_EXPORTED_FULL: return `World fully exported as Minecraft map named ${args[0]} at ${args[1]} with WorldPainter ${wpVersion}`;
+                case HistoryEntry.WORLD_EXPORTED_PARTIAL: return `World partially exported as Minecraft map named ${args[0]} at ${args[1]} with WorldPainter ${wpVersion}`;
+                case HistoryEntry.WORLD_MERGED_FULL: return `World fully merged with Minecraft map named ${args[0]} at ${args[1]} with WorldPainter ${wpVersion}`;
+                case HistoryEntry.WORLD_MERGED_PARTIAL: return `World partially merged with Minecraft map named ${args[0]} at ${args[1]} with WorldPainter ${wpVersion}`;
+                case HistoryEntry.WORLD_DIMENSION_ADDED: return `Dimension ${args[0]} added to world`;
+                case HistoryEntry.WORLD_DIMENSION_REMOVED: return `Dimension ${args[0]} removed from world`;
+                case HistoryEntry.WORLD_TILES_ADDED: return `${args[1]} tiles added to dimension ${args[0]}`;
+                case HistoryEntry.WORLD_TILES_REMOVED: return `${args[1]} tiles removed from dimension ${args[0]}`;
+                case HistoryEntry.WORLD_DIMENSION_SHIFTED_HORIZONTALLY: return `Dimension ${args[0]} shifted ${args[1]} blocks east and ${args[2]} blocks south`;
+                case HistoryEntry.WORLD_DIMENSION_SHIFTED_VERTICALLY: return `Dimension ${args[0]} shifted ${args[1]} blocks up`;
+                case HistoryEntry.WORLD_DIMENSION_ROTATED: return `Dimension ${args[0]} rotated ${args[1]} degrees`;
+                case HistoryEntry.WORLD_MIN_HEIGHT_CHANGED: return `Minimum height of world changed to ${args[0]}`;
+                case HistoryEntry.WORLD_MAX_HEIGHT_CHANGED: return `Maximum height of world changed to ${args[0]}`;
+                case HistoryEntry.WORLD_HEIGHT_MAP_IMPORTED_TO_DIMENSION: return `Height map ${args[1]} imported into dimension ${args[0]}`;
+                case HistoryEntry.WORLD_MASK_IMPORTED_TO_DIMENSION: return `Mask ${args[1]} imported into dimension ${args[0]} as layer ${args[2]}`;
+                case HistoryEntry.WORLD_RECOVERED_FROM_AUTOSAVE: return `World recovered from autosave with WorldPainter ${wpVersion}`;
+                case HistoryEntry.WORLD_RETARGETED: return `World retargeted from map format ${args[0]} to ${args[1]}`;
+                case HistoryEntry.WORLD_DIMENSION_SCALED: return `Dimension ${args[0]} scaled by ${args[1]}%`;
+                default: return `Unknown event ID ${key} by WorldPainter ${key} (${wpVersion})`;
+            }
+        }
+    }
+    Object.assign(HistoryEntry, {
+        WORLD_LEGACY_PRE_0_2: 1,
+        WORLD_LEGACY_PRE_2_0_0: 2,
+        WORLD_CREATED: 3,
+        WORLD_IMPORTED_FROM_MINECRAFT_MAP: 4,
+        WORLD_IMPORTED_FROM_HEIGHT_MAP: 5,
+        WORLD_RECOVERED: 6,
+        WORLD_LOADED: 7,
+        WORLD_SAVED: 8,
+        WORLD_EXPORTED_FULL: 9,
+        WORLD_EXPORTED_PARTIAL: 10,
+        WORLD_MERGED_FULL: 11,
+        WORLD_MERGED_PARTIAL: 12,
+        WORLD_DIMENSION_ADDED: 13,
+        WORLD_DIMENSION_REMOVED: 14,
+        WORLD_TILES_ADDED: 15,
+        WORLD_TILES_REMOVED: 16,
+        WORLD_DIMENSION_SHIFTED_HORIZONTALLY: 17,
+        WORLD_DIMENSION_SHIFTED_VERTICALLY: 18,
+        WORLD_DIMENSION_ROTATED: 19,
+        WORLD_MAX_HEIGHT_CHANGED: 20,
+        WORLD_HEIGHT_MAP_IMPORTED_TO_DIMENSION: 21,
+        WORLD_MASK_IMPORTED_TO_DIMENSION: 22,
+        WORLD_RECOVERED_FROM_AUTOSAVE: 23,
+        WORLD_MIN_HEIGHT_CHANGED: 24,
+        WORLD_RETARGETED: 25,
+        WORLD_DIMENSION_SCALED: 26,
+    });
+    function historyData(entry) {
+        if (!(entry instanceof HistoryEntry)) throw new TypeError("Expected HistoryEntry");
+        const args = (entry.args ?? []).map(v => v instanceof File ? {file:v.getPath()} : v);
+        return {...entry,args};
+    }
+    function worldHistory(world) {
+        if (!historyLists.has(world)) {
+            const entries = call("worldHistory",worlds.get(world));
+            historyLists.set(world,ArrayList.from(entries, ({original,args,...fields}) => {
+                const entry = Object.create(HistoryEntry.prototype);
+                Object.assign(entry,fields,{args:args.length ? args.map(v =>
+                    v?.file != null ? new File(v.file) : v) : null});
+                Object.freeze(entry);
+                historyRefs.set(entry,{world,original,snapshot:JSON.stringify(historyData(entry))});
+                return entry;
+            }));
+        }
+        return historyLists.get(world);
+    }
+    function savedHistory(world) {
+        return historyLists.get(world)?.map(entry => {
+            const ref = historyRefs.get(entry), data = historyData(entry);
+            return ref?.world === world && ref.snapshot === JSON.stringify(data) ? ref.original : data;
+        }) ?? null;
+    }
     function wrapWorld({index}) {
         const props = call("worldProperties",index);
         const anchors = props.anchors.map(Anchor.from);
@@ -481,6 +576,10 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
         let spawnDim = props.spawnPointDimension && Anchor.from(props.spawnPointDimension);
         const world = {
             getName: () => props.name,
+            getHistory: () => worldHistory(world),
+            addHistoryEntry(key,...args) {
+                worldHistory(world).add(new HistoryEntry(key,...args));
+            },
             setName(n) {
                 if (n == null) throw new TypeError("name required");
                 update("name",String(n));
@@ -757,7 +856,7 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
         saveWorld: world => operation("saveWorld", ["toFile"], o => {
             if (o.toFile == null) throw new Error("Missing project filename");
             syncWorld(world);
-            call("saveWorld", worlds.get(world), String(o.toFile));
+            call("saveWorld", worlds.get(world), String(o.toFile), savedHistory(world));
         }),
         exportWorld(world) {
             if (!worlds.has(world)) throw new Error("world may not be null");
@@ -767,7 +866,14 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
                 // ExportWorldOp also refreshes Terrain's static registry for subsequent script operations.
                 for (let i=0; i<customMaterials.length; i++) Terrain.setCustomMaterial(i,world.getMixedMaterial(i));
                 syncWorld(world);
-                return call("exportWorld",index,String(o.toDirectory ?? dir));
+                const result = call("exportWorld",index,String(o.toDirectory ?? dir));
+                const file = new File(result.path);
+                if (result.dimension == null)
+                    world.addHistoryEntry(HistoryEntry.WORLD_EXPORTED_FULL,world.getName(),file);
+                else
+                    world.addHistoryEntry(HistoryEntry.WORLD_EXPORTED_PARTIAL,world.getName(),file,
+                        world.getDimension(result.dimension).getName());
+                return null;
             });
         },
         createWorld() {
@@ -994,7 +1100,27 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
         }
         contains(value) { return this.some(item => item === value || item?.equals?.(value)); }
         toArray() { return Array.from(this); }
-        add(value) { this.push(value); return true; }
+        add(value,item) {
+            if (arguments.length === 1) { this.push(value); return true; }
+            if (!Number.isInteger(value) || value < 0 || value > this.length) throw new RangeError("Invalid index");
+            this.splice(value,0,item);
+        }
+        set(index,value) {
+            if (!Number.isInteger(index) || index < 0 || index >= this.length) throw new RangeError("Invalid index");
+            const previous = this[index];
+            this[index] = value;
+            return previous;
+        }
+        remove(value) {
+            const byIndex = Number.isInteger(value);
+            const index = byIndex ? value : this.findIndex(item => item === value || item?.equals?.(value));
+            if (index < 0 || index >= this.length) {
+                if (byIndex) throw new RangeError("Invalid index");
+                return false;
+            }
+            const [removed] = this.splice(index,1);
+            return byIndex ? removed : true;
+        }
         get(i) { return this[i]; }
         isEmpty() { return this.length === 0; }
         size() { return this.length; }
@@ -1192,6 +1318,7 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
         ["java.util.Set",{of:fixedSet,copyOf:values => fixedSet(...new LinkedHashSet(values))}],
         ["java.util.Collections",{emptySet:() => fixedSet(),singleton:v => fixedSet(v)}],
         ["java.util.EnumSet",EnumSet],
+        ["org.pepsoft.worldpainter.history.HistoryEntry",HistoryEntry],
         ["org.pepsoft.worldpainter.exporting.WorldExportSettings",WorldExportSettings],
         ["org.pepsoft.worldpainter.exporting.WorldExportSettings$Step",ExportStep],
         ["org.pepsoft.minecraft.Material", Material],
