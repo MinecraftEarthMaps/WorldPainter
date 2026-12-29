@@ -1,0 +1,45 @@
+"""Replay the production compositor and export from an isolated project capture."""
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import time
+
+here = Path(__file__).resolve().parent.parent
+
+
+def export(root, dest, native):
+    recipe = json.loads((root / 'recipe.json').read_text())
+    args = recipe['args']
+    args[1] = str(root / 'inputs')
+    wp = Path(args[13]).parent
+    jars = sorted((wp / 'lib').glob('*.jar'))
+    if not jars:
+        raise FileNotFoundError(wp)
+    dest.mkdir(parents=True)
+    env = dict(os.environ, **recipe['env'])
+    env.update(WP_CONFIG_FILE=str(root / 'inputs/worldpainter.config'),
+               MCEM_EXPORT_DIRECTORY=str(dest))
+    classes = [here / 'target/mcem'] if native else []
+    cmd = ['java', '-Xmx4G', '-XX:ActiveProcessorCount=1', '-Djava.awt.headless=true',
+           '-Dorg.pepsoft.worldpainter.threads=1', f'-Djava.library.path={here}/target/release',
+           f'-Duser.home={dest}/home', '-cp', os.pathsep.join(map(str, classes+jars)),
+           'org.pepsoft.worldpainter.tools.ScriptingTool', *args]
+    with (dest / 'export.log').open('w') as log:
+        start = time.perf_counter()
+        subprocess.run(cmd, cwd=recipe['cwd'], env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
+        seconds = time.perf_counter()-start
+    if not list(dest.rglob('r.*.mca')):
+        raise ValueError('No region files')
+    print(dest, seconds, flush=True)
+    return seconds
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('capture', type=Path)
+    parser.add_argument('dest', type=Path)
+    parser.add_argument('--native', action='store_true')
+    options = parser.parse_args()
+    export(options.capture.resolve(), options.dest.resolve(), options.native)
