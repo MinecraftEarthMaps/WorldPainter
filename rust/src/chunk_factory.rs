@@ -59,6 +59,7 @@ pub struct Chunk {
     pub heights: [i32; 256],
     pub biomes: Vec<[u8; 16]>,
     pub terrain_populated: bool,
+    pub nbt: crate::mc118::ChunkData,
     pub land_area: u16,
     pub water_area: u16,
 }
@@ -203,6 +204,7 @@ impl<'a> WorldPainterChunkFactory<'a> {
             biomes: vec![[0; 16]; ((max - 1).div_euclid(4) - min.div_euclid(4) + 1) as usize],
             terrain_populated: !(self.supports_population
                 && (d.populate || tile.bit(tile::POPULATE, ox, oy))),
+            nbt: Default::default(),
             land_area: 0,
             water_area: 0,
         };

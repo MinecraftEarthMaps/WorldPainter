@@ -5,7 +5,7 @@ mod noise;
 mod plants;
 mod resources;
 mod trees;
-use fastnbt::{nbt, LongArray, Value};
+use fastnbt::{nbt, Value};
 use flate2::{
     write::{GzEncoder, ZlibEncoder},
     Compression,
@@ -19,6 +19,7 @@ use std::{
 use tiff::decoder::{Decoder, DecodingResult};
 use wp_slope::anvil::{self, Result};
 use wp_slope::dimension::{prevalent, TopLayer};
+use wp_slope::mc118::packed;
 #[derive(Clone, Copy)]
 struct Grid {
     w: usize,
@@ -619,42 +620,6 @@ impl Map {
         zip.finish()?;
         Ok(())
     }
-}
-fn packed(
-    ids: impl IntoIterator<Item = u16>,
-    min: u32,
-    lookup: impl Fn(u16) -> Result<Value>,
-) -> Result<Value> {
-    let mut palette = vec![];
-    let mut indices = Vec::new();
-    for id in ids {
-        let idx = palette.iter().position(|&v| v == id).unwrap_or_else(|| {
-            palette.push(id);
-            palette.len() - 1
-        });
-        indices.push(idx)
-    }
-    let bits = min.max(usize::BITS - (palette.len() - 1).leading_zeros()) as usize;
-    let values = palette
-        .into_iter()
-        .map(lookup)
-        .collect::<Result<Vec<_>>>()?;
-    let uniform = values.len() == 1;
-    let mut tag = nbt!({"palette":values});
-    if !uniform {
-        let data = Value::LongArray(LongArray::new(
-            indices
-                .chunks(64 / bits)
-                .map(|part| {
-                    part.iter()
-                        .enumerate()
-                        .fold(0i64, |word, (i, &v)| word | ((v as i64) << (i * bits)))
-                })
-                .collect(),
-        ));
-        insert(&mut tag, "data", data);
-    }
-    Ok(tag)
 }
 fn main() -> Result<()> {
     let mut args: Vec<_> = std::env::args().skip(1).collect();
