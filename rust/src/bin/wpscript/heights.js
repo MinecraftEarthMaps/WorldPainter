@@ -383,7 +383,7 @@ globalThis.__heightMaps = function(call,NoiseSettings,File,BufferedImage) {
             return (input-Math.trunc(Math.imul(z-this.fullEnd,input)/(this.end-this.fullEnd+1)))|0;
         }
     }
-    function mapRows(root) {
+    function mapRows(root,extra) {
         const rows=[],ids=new Map(),visiting=new Set();
         function visit(map) {
             if (ids.has(map)) return ids.get(map);
@@ -397,10 +397,11 @@ globalThis.__heightMaps = function(call,NoiseSettings,File,BufferedImage) {
                 offset:map.seedOffset==null?null:String(map.seedOffset),children});
             return id;
         }
-        visit(root);
+        const first=visit(root);
+        if (extra) return {rows,root:first,maps:extra.map(m=>m==null?null:visit(m))};
         return rows;
     }
-    function restoreMap(rows) {
+    function restoreMap(rows,all=false) {
         const maps=[];
         const binary={Sum:SumHeightMap,Difference:DifferenceHeightMap,Product:ProductHeightMap,
             Minimising:MinimisingHeightMap,Maximising:MaximisingHeightMap};
@@ -423,7 +424,7 @@ globalThis.__heightMaps = function(call,NoiseSettings,File,BufferedImage) {
             Object.assign(map,{name,node:n,seed:BigInt(seed)});
             maps.push(map);
         }
-        return maps.at(-1);
+        return all ? maps : maps.at(-1);
     }
     function register(types) {
         types.set("org.pepsoft.worldpainter.HeightTransform",HeightTransform);
@@ -441,5 +442,5 @@ globalThis.__heightMaps = function(call,NoiseSettings,File,BufferedImage) {
         types.set(prefix+"BitmapHeightMap$BitmapHeightMapBuilder",BitmapHeightMapBuilder);
         types.set(prefix+"TransformingHeightMap$TransformingHeightMapBuilder",TransformingHeightMapBuilder);
     }
-    return {register,Rectangle,AbstractHeightMap,TransformingHeightMap,mapRows,restoreMap,ConstantHeightMap,NoiseHeightMap,SumHeightMap,BitmapHeightMap,tileCache,HeightTransform,HeightFilter,ThemeFilter,changed() { generation++; }};
+    return {register,Rectangle,AbstractHeightMap,TransformingHeightMap,mapRows,restoreMap,ConstantHeightMap,NoiseHeightMap,SumHeightMap,ProductHeightMap,MaximisingHeightMap,NinePatchHeightMap,DisplacementHeightMap,BitmapHeightMap,tileCache,HeightTransform,HeightFilter,ThemeFilter,changed() { generation++; }};
 };

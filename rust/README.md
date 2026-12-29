@@ -54,6 +54,12 @@ exporter's orientation rules. As in WorldPainter, skewed objects do not expose
 entity or tile entity lists. These constructors currently require a model
 loaded by the engine.
 
+The native `TileFactoryFactory` implements flat, noise and fancy terrain.
+`FancyTheme` can also be selected as the height-map import default.
+`FancyPostGenerationTheme` reads slopes from an existing dimension and
+installs mountain snow and custom gravel mixtures there. These themes use
+the same terrain and vegetation evaluator as native project export.
+
 Scripts can use `CoordinateTransform` and `Translation` with points, rectangles,
 height maps, tiles, dimensions and worlds. As in WorldPainter, scaling applies
 to dimensions and worlds, while individual tiles support quarter turns and

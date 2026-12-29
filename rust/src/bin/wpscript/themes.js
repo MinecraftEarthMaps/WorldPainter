@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Keep Java collections and layer identities live in script space. Rust
 // constructs the actual tile factory theme and evaluates its layer caches.
-globalThis.__themes=function(call,Terrain,HashMap,ArrayList,wrapLayer,dimensionIds,local,newTile,{HeightTransform,HeightFilter,ThemeFilter,Rectangle,tileCache,AbstractHeightMap,mapRows,restoreMap,ConstantHeightMap,NoiseHeightMap,SumHeightMap}) {
+globalThis.__themes=function(call,Terrain,HashMap,ArrayList,wrapLayer,dimensionIds,local,newTile,{HeightTransform,HeightFilter,ThemeFilter,Rectangle,tileCache,AbstractHeightMap,mapRows,restoreMap,ConstantHeightMap,NoiseHeightMap,SumHeightMap,
+    ProductHeightMap,MaximisingHeightMap,NinePatchHeightMap,DisplacementHeightMap},
+    {GroundCoverLayer,MixedMaterial,Material,Color,worldObjects,Anchor}) {
     function compare(a,b) {
         if (a==null || b==null) throw new TypeError("Null TreeMap key");
         return a.compareTo ? a.compareTo(b) : a<b ? -1 : a>b ? 1 : 0;
@@ -145,6 +147,129 @@ globalThis.__themes=function(call,Terrain,HashMap,ArrayList,wrapLayer,dimensionI
             return theme;
         }
     }
+    // TileFactoryFactory and FancyTheme each create a separate Random.
+    // Keep nextLong results as signed 64-bit values across the script bridge.
+    const offsets=seed=>call("fancyOffsets",String(BigInt.asIntN(64,BigInt(seed)))).map(BigInt);
+    function snowLayer() {
+        const layer=new GroundCoverLayer("Mountain Snow",MixedMaterial.create("Deep Snow",Material.SNOW_BLOCK),Color.WHITE);
+        layer.setThickness(5);
+        layer.setEdgeWidth(15);
+        layer.setEdgeShape(GroundCoverLayer.EdgeShape.SMOOTH);
+        return layer;
+    }
+    class FancyTheme extends Theme {
+        constructor(min,max,water,height,base) {
+            super();
+            const [temp,humidity,forest]=offsets(height?.getSeed() ?? call("randomSeed"));
+            this.setMinMaxHeight(min,max);
+            this.setWaterHeight(water);
+            this.desert=(this.water+20)|0;
+            this.rocky=Math.fround(1.5);
+            this.height=height;
+            this.temperature=new SumHeightMap(new NoiseHeightMap(60,10,2,temp),new ConstantHeightMap(-20));
+            this.humidity=new NoiseHeightMap(100,10,2,humidity);
+            this.forest=new NoiseHeightMap(1,1,3,forest);
+            this.noise=new SumHeightMap(new ConstantHeightMap(-5),new NoiseHeightMap(10,1,3));
+            this.base=base;
+            this.dirt=Terrain.CUSTOM_1;
+            this.stone=Terrain.CUSTOM_2;
+            this.snow=snowLayer();
+            this.compiled=new Map();
+        }
+        getClass() { return this.constructor; }
+        getMinHeight() { return this.min; }
+        getMaxHeight() { return this.max; }
+        setMinMaxHeight(min,max) { this.min=min|0; this.max=max|0; }
+        getWaterHeight() { return this.water; }
+        setWaterHeight(z) { this.water=z|0; }
+        getSeed() { return this.humidity.getSeed(); }
+        setSeed(seed) { this.humidity.setSeed(seed); this.temperature.setSeed(seed); }
+        getRockySlope() { return this.rocky; }
+        setRockySlope(n) { this.rocky=Math.fround(n); }
+        getDesertMaxHeight() { return this.desert; }
+        setDesertMaxHeight(n) { this.desert=n|0; }
+        getBaseTerrain() { return this.base; }
+        setBaseTerrain(t) { this.base=t; }
+        clone() {
+            // FancyTheme.clone shares the temperature and random noise maps.
+            return Object.assign(Object.create(Object.getPrototypeOf(this)),this,{
+                compiled:new Map(),forest:this.forest.clone(),height:this.height?.clone() ?? null,humidity:this.humidity.clone()
+            });
+        }
+        definition(factoryMap) {
+            const maps=[this.height,this.humidity,this.temperature,this.forest,this.noise];
+            return {fancy:true,min:this.min,max:this.max,water:this.water,rocky:this.rocky,desert:this.desert,
+                snow:this.snow.index,terrain:[this.base,this.dirt,this.stone].map(t=>t.name()),
+                dimension:this.dimension?.getAnchor() ?? null,
+                ...(factoryMap ? mapRows(factoryMap,maps) : {maps:maps.map(m=>m?.nativeId() ?? null)})};
+        }
+        compiledId(world) {
+            // apply() may run for every column. Only cross the bridge to
+            // recompile when the input maps or painting settings changed.
+            const cached=this.compiled.get(world);
+            if (cached && cached.base===this.base && cached.dirt===this.dirt &&
+                cached.stone===this.stone && cached.snow===this.snow &&
+                cached.water===this.water && cached.desert===this.desert &&
+                cached.maps[0]===(this.height?.nativeId() ?? null) &&
+                cached.maps[1]===this.humidity.nativeId() && cached.maps[2]===this.temperature.nativeId() &&
+                cached.maps[3]===this.forest.nativeId() && cached.maps[4]===this.noise.nativeId()) return cached.lease();
+            const data=this.definition();
+            const lease=__lease(call("compileFancy",world,data),5);
+            this.compiled.set(world,{lease,maps:data.maps,water:this.water,desert:this.desert,
+                base:this.base,dirt:this.dirt,stone:this.stone,snow:this.snow});
+            return lease();
+        }
+        apply(tile,x,y) {
+            const [world,anchor]=dimensionIds.get(tile.d);
+            call("applyCompiledTheme",world,anchor,this.compiledId(world),tile.x*128+local(x),tile.y*128+local(y));
+        }
+        static restore(data,factory) {
+            const theme=Object.create(data.dimension ? FancyPostGenerationTheme.prototype : FancyTheme.prototype);
+            const maps=restoreMap(data.rows,true);
+            if (factory) factory.map=maps[data.root];
+            [theme.height,theme.humidity,theme.temperature,theme.forest,theme.noise]=data.maps.map(i=>i==null?null:maps[i]);
+            [theme.base,theme.dirt,theme.stone]=data.terrain.map(Terrain.valueOf);
+            for (const k of ["min","max","water","desert","rocky"]) theme[k]=data[k];
+            theme.snow=wrapLayer(data.snow);
+            if (data.dimension) theme.dimension=worldObjects.get(factory.world).getDimension(Anchor.from(data.dimension));
+            theme.compiled=new Map();
+            return theme;
+        }
+    }
+    for (const name of ["Height","Humidity","Temperature","Forest"]) {
+        const key=name.toLowerCase();
+        FancyTheme.prototype["get"+name+"Map"]=function() { return this[key]; };
+        FancyTheme.prototype["set"+name+"Map"]=function(m) { this[key]=m; };
+    }
+    function mountainTerrain(name,material) {
+        const found=Terrain.getConfiguredValues().find(t=>t.getName()===name);
+        if (found) return found;
+        const mix=new MixedMaterial(name,[new MixedMaterial.Row(material,750,1),
+            new MixedMaterial.Row(Material.GRAVEL,250,1)],1,null,1);
+        for (let i=0;i<Terrain.CUSTOM_TERRAIN_COUNT;i++) {
+            if (Terrain.isCustomMaterialConfigured(i)) continue;
+            Terrain.setCustomMaterial(i,mix);
+            return Terrain.getCustomTerrain(i);
+        }
+        throw new Error("No empty custom terrain slots available");
+    }
+    class FancyPostGenerationTheme extends FancyTheme {
+        constructor(d,base) {
+            super(d.getMinHeight(),d.getMaxHeight(),d.getTileFactory().getWaterHeight(),null,base);
+            this.dimension=d;
+        }
+        install() {
+            const layers=this.dimension.getCustomLayers();
+            this.snow=layers.find(l=>l instanceof GroundCoverLayer && l.getName()==="Mountain Snow");
+            if (!this.snow) {
+                this.snow=snowLayer();
+                layers.add(this.snow);
+                this.dimension.setCustomLayers(layers);
+            }
+            this.dirt=mountainTerrain("Mountain Dirt/Gravel",Material.DIRT);
+            this.stone=mountainTerrain("Mountain Stone/Gravel",Material.STONE);
+        }
+    }
     class TileFactory {}
     class AbstractTileFactory extends TileFactory {
         getTile(x,y) {
@@ -190,8 +315,9 @@ globalThis.__themes=function(call,Terrain,HashMap,ArrayList,wrapLayer,dimensionI
         }
         getTheme() {
             if (!this.theme) {
-                this.theme=SimpleTheme.restore(this.invoke("factoryTheme"));
-                this.snapshot=JSON.stringify(this.theme.definition());
+                const data=this.invoke("factoryTheme");
+                this.theme=data.fancy ? FancyTheme.restore(data,this) : SimpleTheme.restore(data);
+                this.snapshot=JSON.stringify(this.theme.definition(this.map));
             }
             return this.theme;
         }
@@ -204,6 +330,7 @@ globalThis.__themes=function(call,Terrain,HashMap,ArrayList,wrapLayer,dimensionI
         setWaterHeight(water) { this.getTheme().setWaterHeight(water); }
         isFloodWithLava() { return this.lava; }
         getHeightMap() {
+            if (this.fancy && !this.theme) this.getTheme();
             if (!this.map) {
                 const rows=this.invoke("factoryMapRows");
                 if (rows) {
@@ -218,6 +345,7 @@ globalThis.__themes=function(call,Terrain,HashMap,ArrayList,wrapLayer,dimensionI
         }
         transform(transform) { this.setHeightMap(transform.transform(this.getHeightMap())); }
         setHeightMap(map) {
+            if (this.fancy && !this.theme) this.getTheme();
             if (!(map instanceof AbstractHeightMap)) throw new TypeError("Expected HeightMap");
             this.map=map;
         }
@@ -246,6 +374,14 @@ globalThis.__themes=function(call,Terrain,HashMap,ArrayList,wrapLayer,dimensionI
         }
         applyTheme(tile,x,y) { this.getTheme().apply(tile,x,y); }
         flush() {
+            if (this.theme instanceof FancyTheme) {
+                const data=this.theme.definition(this.getHeightMap()), snapshot=JSON.stringify(data);
+                if (snapshot!==this.snapshot) {
+                    this.invoke("factorySetFancy",data);
+                    this.snapshot=snapshot;
+                }
+                return;
+            }
             if (this.map && !this.map.reload) {
                 const rows=mapRows(this.map), snapshot=JSON.stringify(rows);
                 if (rows.some(row=>row.node.kind==="Bitmap")) {
@@ -265,6 +401,22 @@ globalThis.__themes=function(call,Terrain,HashMap,ArrayList,wrapLayer,dimensionI
         }
     }
     class TileFactoryFactory {
+        static createFancyTileFactory(seed,terrain,min,max,base,water,lava,range,scale) {
+            const [a,b,c,d,e,f]=offsets(seed);
+            const ocean=new ConstantHeightMap("Ocean Floor",(water-22)|0);
+            const patch=new NinePatchHeightMap("Continent",0,500,50,(base-water+22)|0);
+            const hills=new ProductHeightMap("Hills",new NoiseHeightMap(1,10,1,a),
+                new NoiseHeightMap(Math.fround(range),scale,2,b));
+            const continent=new SumHeightMap(new SumHeightMap(ocean,patch),hills);
+            const limit=new NinePatchHeightMap(0,500,200,1);
+            const peaks=new ProductHeightMap(new ProductHeightMap(new NoiseHeightMap(1,10,1,c),limit),
+                new NoiseHeightMap(256,5,5,d));
+            const mountains=new DisplacementHeightMap("Mountains",peaks,
+                new NoiseHeightMap(Math.fround(Math.PI*2),2.5,1,e),new NoiseHeightMap(25,2.5,1,f));
+            const map=new MaximisingHeightMap(continent,mountains);
+            // WPCore uses DEFAULT_WATER_LEVEL and false here, regardless of the arguments.
+            return new HeightMapTileFactory(seed,map,min,max,false,new FancyTheme(min,max,62,map,terrain));
+        }
         static createFlatTileFactory(seed,terrain,min,max,height,water,lava,beaches) {
             return new HeightMapTileFactory(seed,new ConstantHeightMap(height),min,max,lava,
                 SimpleTheme.createDefault(terrain,min,max,water,false,beaches));
@@ -284,9 +436,14 @@ globalThis.__themes=function(call,Terrain,HashMap,ArrayList,wrapLayer,dimensionI
         }
         return factories.get(d);
     }
-    return {SimpleTheme,HeightTransform,factory,factories,register(types) {
+    return {Theme,SimpleTheme,HeightTransform,factory,factories,
+        fromConfiguration(data) { return data?.fancy ? FancyTheme.restore(data) : SimpleTheme.restore(data); },
+        forImport(theme) { return theme instanceof FancyTheme ? theme.definition(theme.height) : theme.definition(); },
+        register(types) {
         for (const type of [TileFactory,AbstractTileFactory,HeightMapTileFactory,TileFactoryFactory])
             types.set("org.pepsoft.worldpainter."+type.name,type);
+        types.set("org.pepsoft.worldpainter.themes.impl.fancy.FancyTheme",FancyTheme);
+        types.set("org.pepsoft.worldpainter.themes.impl.fancy.FancyPostGenerationTheme",FancyPostGenerationTheme);
         types.set("java.util.TreeMap",TreeMap);
         types.set("org.pepsoft.worldpainter.themes.Theme",Theme);
         types.set("org.pepsoft.worldpainter.themes.SimpleTheme",SimpleTheme);

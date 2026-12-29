@@ -12,7 +12,7 @@ impl Host {
             "heightMapDefaultTheme",
         );
         let mut members = HashMap::new();
-        s.read_simple_theme(h, |key| {
+        s.read_script_theme(h, |key| {
             if let Some(info) = members.get(&key) {
                 return Ok(Value::clone(info));
             }
@@ -29,8 +29,23 @@ impl Host {
         })
     }
     pub(super) fn bind_theme(&mut self, wi: usize, data: &Value) -> Result<Handle> {
+        if data["fancy"] == true {
+            return self.bind_fancy(wi, None, data);
+        }
         let (settings, keys) = self.theme_members(wi, data)?;
         self.worlds[wi].build_simple_theme(settings, &keys)
+    }
+    fn bind_fancy(&mut self, wi: usize, factory: Option<Handle>, data: &Value) -> Result<Handle> {
+        let settings: wp_slope::world_io::script_theme::FancySettings =
+            serde_json::from_value(data.clone())?;
+        let snow = self.bind_layer(wi, settings.snow)?;
+        self.worlds[wi].build_fancy_theme(
+            factory,
+            settings,
+            snow,
+            serde_json::from_value(data["rows"].clone())?,
+            index(&data["root"])?,
+        )
     }
     pub(super) fn theme_members(
         &mut self,
@@ -65,6 +80,7 @@ impl Host {
         let s = &world.stream;
         match method {
             "factoryInfo" => Ok(json!({
+                "fancy":s.class_name(s.reference(f,"theme")).is_some_and(|n|n.contains(".themes.impl.fancy.")),
                 "seed":s.number(f,"seed").unwrap_or(0).to_string(),
                 "min":s.number(f,"minHeight").unwrap_or(0),
                 "max":s.number(f,"maxHeight").unwrap_or(256),
@@ -99,6 +115,9 @@ impl Host {
                     );
                     Ok(())
                 };
+                if data["fancy"] == true {
+                    resolve(&mut data["snow"])?;
+                }
                 for row in data
                     .get_mut("layers")
                     .and_then(Value::as_array_mut)
@@ -116,6 +135,11 @@ impl Host {
                     resolve(&mut row[0])?;
                 }
                 Ok(data)
+            }
+            "factorySetFancy" => {
+                self.bind_fancy(wi, Some(f), arg)?;
+                self.themes.remove(&(wi, anchor));
+                Ok(Value::Null)
             }
             "factorySetTheme" => {
                 let theme = self.bind_theme(wi, arg)?;

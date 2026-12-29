@@ -69,7 +69,7 @@ pub struct MapRow {
 }
 
 impl Stream {
-    fn read_map(
+    pub(super) fn read_map(
         &self,
         h: Handle,
         rows: &mut Vec<MapRow>,
@@ -181,7 +181,7 @@ impl Stream {
         Some(id)
     }
 
-    fn write_map(&mut self, rows: Vec<MapRow>) -> Result<Handle> {
+    pub(super) fn write_maps(&mut self, rows: Vec<MapRow>) -> Result<Vec<Handle>> {
         use HeightNode::*;
         let sdk = Graph::new(&Stream::empty(), vec![], &Default::default())?;
         let mut nodes = Vec::new();
@@ -333,7 +333,7 @@ impl Stream {
             }
             nodes.push(h);
         }
-        nodes.pop().ok_or_else(|| "empty height map".into())
+        Ok(nodes)
     }
     pub(super) fn set_noise_seed(&mut self, noise: Handle, seed: i64) -> Result<()> {
         self.set_field(noise, "seed", Number(seed))?;
@@ -361,7 +361,7 @@ impl World2 {
     }
     pub fn set_factory_map(&mut self, f: Handle, rows: Vec<MapRow>) -> Result<()> {
         let mut temp = Stream::empty();
-        let root = temp.write_map(rows)?;
+        let root = temp.write_maps(rows)?.pop().ok_or("empty height map")?;
         let map = self.stream.import_graph(&temp, root)?;
         self.stream.set_field(f, "heightMap", Ref(map))?;
         self.stream.raster_factories.remove(&f);

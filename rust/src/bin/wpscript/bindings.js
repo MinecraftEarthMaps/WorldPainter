@@ -73,6 +73,8 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     Terrain.CUSTOM_TERRAIN_COUNT = 96;
     const customMaterials = Array(Terrain.CUSTOM_TERRAIN_COUNT).fill(null);
     Terrain.getCustomMaterial = i => customMaterials[i];
+    Terrain.isCustomMaterialConfigured = i => customMaterials[i]!=null;
+    Terrain.getConfiguredCustomMaterialCount = () => customMaterials.filter(m=>m!=null).length;
     Terrain.setCustomMaterial = (i,m) => {
         if (i<0 || i>=customMaterials.length) throw new RangeError("Invalid custom material index");
         customMaterials[i]=m;
@@ -1758,7 +1760,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
                 const configuration=Configuration.getInstance();
                 const world=wrapWorld(call("createWorld",image.nativeId(),name,
                     {...opts,imageFile:image.file,defaults:configuration.defaults},configuration.index,
-                    configuration.theme===undefined ? null : configuration.theme?.definition() ?? false));
+                    configuration.theme===undefined ? null : configuration.theme ? themes.forImport(configuration.theme) : false));
                 if (configuration.theme) {
                     const d=world.getDimension(0);
                     d.getTileFactory().setTheme(configuration.theme);
@@ -1926,11 +1928,11 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         static getInstance() { return activeConfiguration; }
         static setInstance(value) { activeConfiguration=value; }
         getHeightMapDefaultTheme() {
-            if (this.theme===undefined) this.theme=this.index==null?null:themes.SimpleTheme.restore(call("configTheme",this.index));
+            if (this.theme===undefined) this.theme=this.index==null?null:themes.fromConfiguration(call("configTheme",this.index));
             return this.theme;
         }
         setHeightMapDefaultTheme(theme) {
-            if (theme!=null && !(theme instanceof themes.SimpleTheme)) throw new TypeError("Expected a SimpleTheme");
+            if (theme!=null && !(theme instanceof themes.Theme)) throw new TypeError("Expected a Theme");
             this.theme=theme ?? null;
         }
         getDefaultGenerator() { return this.generator; }
@@ -3376,7 +3378,8 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     TileRenderer.LightOrigin = Object.fromEntries(["NORTHWEST","NORTHEAST","SOUTHEAST","SOUTHWEST","ABOVE"].map(k => [k,k]));
     const heightMaps = __heightMaps(call,NoiseSettings,File,BufferedImage);
     delete globalThis.__heightMaps;
-    const themes=__themes(call,Terrain,HashMap,ArrayList,wrapLayer,dimensionIds,local,newTile,heightMaps);
+    const themes=__themes(call,Terrain,HashMap,ArrayList,wrapLayer,dimensionIds,local,newTile,heightMaps,
+        {GroundCoverLayer,MixedMaterial,Material,Color,worldObjects,Anchor});
     delete globalThis.__themes;
     const platformBindings=__platformBindings(call,enumType,GameType,Role,AttributeKey,readOnlyList,fixedSet,fixedMap,File);
     delete globalThis.__platformBindings;

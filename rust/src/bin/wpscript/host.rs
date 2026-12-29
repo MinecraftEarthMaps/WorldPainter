@@ -1049,6 +1049,12 @@ impl Host {
                 )?;
                 Ok(Value::Null)
             }
+            "fancyOffsets" => {
+                let mut random = wp_slope::random::Random::new(string(&a[1])?.parse()?);
+                Ok(json!(std::array::from_fn::<_, 6, _>(|_| random
+                    .next_long()
+                    .to_string())))
+            }
             "randomSeed" => Ok(json!(wp_slope::random::Random::unseeded()
                 .next_long()
                 .to_string())),
@@ -1174,6 +1180,25 @@ impl Host {
             }
             "tileRegistry" => self.tile_registry(),
             "newTile" => self.new_tile(&a),
+            "compileFancy" => {
+                let wi = index(&a[1])?;
+                let settings: wp_slope::world_io::script_theme::FancySettings =
+                    serde_json::from_value(a[2].clone())?;
+                let snow = self.bind_layer(wi, settings.snow)?;
+                let mut maps = std::array::from_fn(|_| None);
+                for (out, id) in maps.iter_mut().zip(settings.maps) {
+                    if let Some(id) = id {
+                        *out = Some((**self.height_maps.get(id)?).clone());
+                    }
+                }
+                let theme = self
+                    .worlds
+                    .get(wi)
+                    .ok_or("unknown world")?
+                    .compile_fancy_theme(&settings, snow, maps)?;
+                self.compiled_themes.push(Some((wi, theme)));
+                Ok(json!(self.compiled_themes.len() - 1))
+            }
             "compileTheme" => {
                 let wi = index(&a[1])?;
                 let (settings, keys) = self.theme_members(wi, &a[2])?;
@@ -1192,18 +1217,11 @@ impl Host {
                     .ok_or("unknown compiled theme")?;
                 let x: i32 = serde_json::from_value(a[4].clone())?;
                 let y: i32 = serde_json::from_value(a[5].clone())?;
-                let d = if let Some(id) = a[2].get("detached") {
-                    self.detached.get(index(id)?, wi)?
-                } else {
-                    &mut self.worlds[wi]
-                        .dimensions
-                        .get_mut(&anchor)
-                        .ok_or("unknown dimension")?
-                        .dimension
-                };
-                if let Some((tile, u, v)) = d.at_mut(x, y) {
-                    theme.apply(tile, u, v);
-                }
+                let detached = a[2]
+                    .get("detached")
+                    .map(|id| self.detached.get(index(id)?, wi))
+                    .transpose()?;
+                theme.apply_at(&mut self.worlds[wi], &anchor, detached, x, y)?;
                 Ok(Value::Null)
             }
             "configTheme" => self.config_theme(index(&a[1])?),
@@ -1533,15 +1551,7 @@ impl Host {
                                 e.insert(world.dimension_theme(&anchor)?)
                             }
                         };
-                        if let Some((t, u, v)) = world
-                            .dimensions
-                            .get_mut(&anchor)
-                            .unwrap()
-                            .dimension
-                            .at_mut(x, y)
-                        {
-                            theme.apply(t, u, v);
-                        }
+                        theme.apply_at(world, &anchor, None, x, y)?;
                         return Ok(Value::Null);
                     }
                     "getDistancesToEdge" | "getEdgeHeights" => {

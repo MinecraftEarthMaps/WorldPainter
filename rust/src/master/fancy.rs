@@ -8,7 +8,32 @@ use crate::{
 
 enum Elevation {
     Map(Heights),
-    Saved(Box<Dimension>),
+    Saved(crate::world_io::Anchor, Box<Dimension>),
+}
+
+pub(crate) struct Paint {
+    terrain: Terrain,
+    shore_jungle: bool,
+    trees: Option<Layer>,
+    frost: bool,
+    snow: Option<Layer>,
+}
+impl Paint {
+    pub(crate) fn apply(self, t: &mut Tile, u: usize, v: usize) {
+        t.set_terrain(u, v, self.terrain.0);
+        if self.shore_jungle {
+            t.set_value(JUNGLE, u, v, 8);
+        }
+        if let Some(layer) = self.trees {
+            t.set_value(layer, u, v, 8);
+        }
+        if self.frost {
+            t.set_value(FROST, u, v, 1);
+        }
+        if let Some(layer) = self.snow {
+            t.set_value(layer, u, v, 1);
+        }
+    }
 }
 
 pub(crate) struct Fancy {
@@ -62,12 +87,12 @@ impl Fancy {
             .is_some_and(|name| name.ends_with(".FancyPostGenerationTheme"))
         {
             let source = s.reference(h, "dimension");
-            let saved = w
+            let (anchor, saved) = w
                 .dimensions
-                .values()
-                .find(|d| d.source == source)
+                .iter()
+                .find(|(_, d)| d.source == source)
                 .ok_or("missing FancyPostGenerationTheme dimension")?;
-            Elevation::Saved(Box::new(saved.dimension.clone()))
+            Elevation::Saved(anchor.clone(), Box::new(saved.dimension.clone()))
         } else {
             Elevation::Map(map("heightMap")?)
         };
@@ -102,8 +127,20 @@ impl Fancy {
     }
 
     pub fn apply(&self, t: &mut Tile, u: usize, v: usize) {
-        let (x, y) = (t.x * 128 + u as i32, t.y * 128 + v as i32);
-        let h = t.height(u, v);
+        let (x, y) = ((t.x << 7) | u as i32, (t.y << 7) | v as i32);
+        self.paint(None, x, y, t.height(u, v)).apply(t, u, v);
+    }
+    // A script can alter neighbouring heights between successive apply calls.
+    // Read them before taking the mutable borrow of the destination tile.
+    pub(crate) fn paint(&self, world: Option<&World2>, x: i32, y: i32, h: f32) -> Paint {
+        let source = match &self.elevation {
+            Elevation::Saved(anchor, saved) => Some(
+                world
+                    .and_then(|w| w.dimensions.get(anchor))
+                    .map_or(&**saved, |p| &p.dimension),
+            ),
+            _ => None,
+        };
         let water = self.water as f32;
         let noise = self.noise.sample(x, y);
         let temp = self.temperature.sample(x, y) - f64::from((h - water).max(0.) / 2.) + noise;
@@ -112,7 +149,7 @@ impl Fancy {
             let (a, b) = (x.wrapping_add(dx), y.wrapping_add(dy));
             match &self.elevation {
                 Elevation::Map(m) => m.sample(a, b) as f32,
-                Elevation::Saved(d) => d.height_at(a, b),
+                Elevation::Saved(..) => source.unwrap().height_at(a, b),
             }
         };
         let slope = [(0, 1), (1, -1), (1, 0), (1, 1)]
@@ -123,6 +160,7 @@ impl Fancy {
             || height(0, 0) < water || (-5..=5).any(|a| (-5..=5).any(|b| height(a, b) < water));
         let low = slope < 0.75 && h < self.desert_max;
         let forest = slope <= 2. && h > water - 4. && self.forest.sample(x, y) > f64::from(0.35f32);
+        let mut shore_jungle = false;
         let terrain = if slope > 2. {
             self.stone
         } else if slope > 1.5 {
@@ -133,7 +171,7 @@ impl Fancy {
             // A warm shore may carry both Jungle and SwampLand.
             if temp > 20. && humidity > 55. && low && self.forest.sample(x, y) > f64::from(0.35f32)
             {
-                t.set_value(JUNGLE, u, v, 8);
+                shore_jungle = true;
             }
             Terrain::BEACHES
         } else if temp < -5. {
@@ -147,28 +185,60 @@ impl Fancy {
         } else {
             self.base
         };
-        t.set_terrain(u, v, terrain.0);
-        if forest {
-            let trees = if temp > 20. && humidity > 55. {
-                Some(if h < water + 2. { SWAMP } else { JUNGLE })
-            } else if (temp > 20. && humidity > 40.) || (temp > 10. && humidity > 50.) {
-                Some(DECIDUOUS)
-            } else if temp > -20. && humidity > 50. {
-                Some(PINE)
-            } else {
-                None
-            };
-            if let Some(l) = trees {
-                t.set_value(l, u, v, 8);
-            }
+        let trees = if !forest {
+            None
+        } else if temp > 20. && humidity > 55. {
+            Some(if h < water + 2. { SWAMP } else { JUNGLE })
+        } else if (temp > 20. && humidity > 40.) || (temp > 10. && humidity > 50.) {
+            Some(DECIDUOUS)
+        } else if temp > -20. && humidity > 50. {
+            Some(PINE)
+        } else {
+            None
+        };
+        let snow = self
+            .snow
+            .filter(|_| temp < -10. && humidity > 50. && h > water && slope < 1.5);
+        Paint {
+            terrain,
+            shore_jungle,
+            trees,
+            frost: temp < 0.,
+            snow,
         }
-        if temp < 0. {
-            t.set_value(FROST, u, v, 1);
-            if temp < -10. && humidity > 50. && h > water && slope < 1.5 {
-                if let Some(l) = self.snow {
-                    t.set_value(l, u, v, 1);
-                }
-            }
-        }
+    }
+}
+
+impl Fancy {
+    pub(crate) fn script(
+        world: &World2,
+        settings: &crate::world_io::script_theme::FancySettings,
+        snow: Layer,
+        maps: [Option<Heights>; 5],
+    ) -> Result<Self> {
+        let [height, humidity, temperature, forest, noise] = maps;
+        let elevation = if let Some(anchor) = &settings.dimension {
+            let d = world
+                .dimensions
+                .get(anchor)
+                .ok_or("unknown post-generation dimension")?;
+            Elevation::Saved(anchor.clone(), Box::new(d.dimension.clone()))
+        } else {
+            Elevation::Map(height.ok_or("missing fancy elevation map")?)
+        };
+        let [base, dirt, stone] = settings.terrains()?;
+        Ok(Self {
+            elevation,
+            humidity: humidity.ok_or("missing humidity map")?,
+            temperature: temperature.ok_or("missing temperature map")?,
+            forest: forest.ok_or("missing forest map")?,
+            noise: noise.ok_or("missing noise map")?,
+            water: settings.water,
+            desert_max: settings.desert as f32,
+            base,
+            dirt,
+            stone,
+            snow: Some(snow),
+        })
     }
 }

@@ -159,9 +159,52 @@ impl Stream {
 
 // A script can call Dimension.applyTheme for every column. Keep the decoded
 // noise generator and height-filter tables alive across those calls.
-pub struct DimensionTheme(crate::master::theme::Theme);
+pub struct DimensionTheme(pub(super) crate::master::theme::Theme);
 
 impl DimensionTheme {
+    pub fn apply_at(
+        &self,
+        world: &mut World2,
+        anchor: &Anchor,
+        detached: Option<&mut Dimension>,
+        x: i32,
+        y: i32,
+    ) -> Result<()> {
+        let paint = if let crate::master::theme::Theme::Fancy(fancy) = &self.0 {
+            let d = match detached.as_deref() {
+                Some(grid) => grid,
+                None => {
+                    &world
+                        .dimensions
+                        .get(anchor)
+                        .ok_or("unknown dimension")?
+                        .dimension
+                }
+            };
+            Some(fancy.paint(Some(world), x, y, d.height_at(x, y)))
+        } else {
+            None
+        };
+        let d = match detached {
+            Some(grid) => grid,
+            None => {
+                &mut world
+                    .dimensions
+                    .get_mut(anchor)
+                    .ok_or("unknown dimension")?
+                    .dimension
+            }
+        };
+        if let Some((tile, u, v)) = d.at_mut(x, y) {
+            if let Some(p) = paint {
+                p.apply(tile, u, v);
+            } else {
+                self.apply(tile, u, v);
+            }
+        }
+        Ok(())
+    }
+
     pub fn apply(&self, tile: &mut Tile, x: usize, y: usize) {
         self.0.apply(tile, x, y)
     }

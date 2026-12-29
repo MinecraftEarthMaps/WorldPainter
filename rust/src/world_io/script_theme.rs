@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! SimpleTheme settings exchanged with scripts. Layer IDs are resolved in
+//! SimpleTheme and FancyTheme settings exchanged with scripts. Layer IDs are resolved in
 //! the destination world before building the serialized theme graph.
 use super::*;
 use crate::object_stream::{
@@ -35,7 +35,7 @@ impl SimpleTheme {
 }
 
 impl Stream {
-    pub fn read_simple_theme(
+    pub fn read_script_theme(
         &self,
         h: Handle,
         mut layer: impl FnMut(Handle) -> Result<Value>,
@@ -43,8 +43,13 @@ impl Stream {
         if h == Handle::default() {
             return Ok(Value::Null);
         }
+        if self.class_name(h) == Some(FANCY) {
+            let mut data = self.fancy_data(h, h, None)?;
+            data["snow"] = layer(self.reference(h, "snowLayer"))?;
+            return Ok(data);
+        }
         if self.class_name(h) != Some(SIMPLE) {
-            return Err("expected SimpleTheme".into());
+            return Err("expected SimpleTheme or FancyTheme".into());
         }
         let terrain = |t| self.text(t).unwrap_or("BARE_GRASS");
         let mut result = json!({"seed":self.number(h,"seed").unwrap_or(0).to_string(),
@@ -222,8 +227,11 @@ impl World2 {
     pub fn factory_theme_data(&mut self, factory: Handle) -> Result<(Value, Vec<Layer>)> {
         let s = &self.stream;
         let h = crate::master::factory_theme(s, factory);
+        if matches!(s.class_name(h), Some(FANCY | POST)) {
+            return self.read_fancy(factory, h);
+        }
         let mut keys = vec![];
-        let data = s.read_simple_theme(h, |node| {
+        let data = s.read_script_theme(h, |node| {
             let key = layer(s, node, &mut self.layers)?;
             keys.push(key);
             Ok(json!(keys.len() - 1))
@@ -265,5 +273,159 @@ impl World2 {
             }
         }
         s.set_field(factory, "seed", Number(seed))
+    }
+}
+
+const FANCY: &str = "org.pepsoft.worldpainter.themes.impl.fancy.FancyTheme";
+const POST: &str = "org.pepsoft.worldpainter.themes.impl.fancy.FancyPostGenerationTheme";
+const MAP_FIELDS: [&str; 5] = [
+    "heightMap",
+    "humidityMap",
+    "temperatureMap",
+    "forestMap",
+    "randomNoiseMap",
+];
+
+#[derive(Deserialize)]
+pub struct FancySettings {
+    min: i32,
+    max: i32,
+    pub(crate) water: i32,
+    pub(crate) desert: i32,
+    rocky: f32,
+    terrain: [String; 3],
+    pub snow: usize,
+    pub(crate) dimension: Option<Anchor>,
+    pub maps: [Option<usize>; 5],
+}
+
+impl FancySettings {
+    pub(crate) fn terrains(&self) -> Result<[Terrain; 3]> {
+        let [a, b, c] = self
+            .terrain
+            .each_ref()
+            .map(|name| Terrain::from_enum_name(name).ok_or("unknown fancy terrain"));
+        Ok([a?, b?, c?])
+    }
+}
+impl World2 {
+    pub fn compile_fancy_theme(
+        &self,
+        settings: &FancySettings,
+        snow: Layer,
+        maps: [Option<crate::Heights>; 5],
+    ) -> Result<super::import_theme::DimensionTheme> {
+        let fancy = crate::master::fancy::Fancy::script(self, settings, snow, maps)?;
+        Ok(super::import_theme::DimensionTheme(
+            crate::master::theme::Theme::Fancy(Box::new(fancy)),
+        ))
+    }
+
+    /// The factory and FancyTheme often share the elevation map. Encode the
+    /// entire forest of roots together to preserve that identity on reload.
+    pub fn build_fancy_theme(
+        &mut self,
+        factory: Option<Handle>,
+        settings: FancySettings,
+        snow: Layer,
+        rows: Vec<super::script_heights::MapRow>,
+        root: usize,
+    ) -> Result<Handle> {
+        settings.terrains()?;
+        let snow = self.member_handle(snow)?;
+        let dimension = settings
+            .dimension
+            .as_ref()
+            .map(|a| {
+                self.dimensions
+                    .get(a)
+                    .map(|d| d.source)
+                    .ok_or("missing theme dimension")
+            })
+            .transpose()?;
+        let s = &mut self.stream;
+        let nodes = s.write_maps(rows)?;
+        let at = |id: usize| nodes.get(id).copied().ok_or("unknown fancy height map");
+        let mut fields = vec![
+            ("minHeight", Number(settings.min.into())),
+            ("maxHeight", Number(settings.max.into())),
+            ("waterHeight", Number(settings.water.into())),
+            ("desertMaxHeight", Number(settings.desert.into())),
+            (
+                "rockySlope",
+                crate::object_stream::Field::Float(settings.rocky.into()),
+            ),
+            ("snowLayer", Ref(snow)),
+        ];
+        for (key, id) in MAP_FIELDS.into_iter().zip(settings.maps) {
+            fields.push((key, Ref(id.map(at).transpose()?.unwrap_or_default())));
+        }
+        for (key, name) in [
+            "baseTerrain",
+            "terrainDirtAndGravel",
+            "terrainStoneAndGravel",
+        ]
+        .into_iter()
+        .zip(settings.terrain)
+        {
+            fields.push((key, Ref(s.text_node(&name))));
+        }
+        if let Some(d) = dimension {
+            fields.push(("dimension", Ref(d)));
+        }
+        let h = s.object(if dimension.is_some() { POST } else { FANCY }, &fields);
+        if let Some(factory) = factory {
+            s.set_field(factory, "heightMap", Ref(at(root)?))?;
+            s.raster_factories.remove(&factory);
+            s.set_field(factory, "theme", Ref(h))?;
+        }
+        Ok(h)
+    }
+
+    fn read_fancy(&mut self, factory: Handle, h: Handle) -> Result<(Value, Vec<Layer>)> {
+        let s = &self.stream;
+        let dimension = if s.class_name(h) == Some(POST) {
+            Some(
+                self.dimensions
+                    .iter()
+                    .find(|(_, d)| d.source == s.reference(h, "dimension"))
+                    .ok_or("unknown theme dimension")?
+                    .0,
+            )
+        } else {
+            None
+        };
+        let snow = layer(s, s.reference(h, "snowLayer"), &mut self.layers)?;
+        let data = s.fancy_data(factory, h, dimension)?;
+        Ok((data, vec![snow]))
+    }
+}
+impl Stream {
+    fn fancy_data(&self, factory: Handle, h: Handle, dimension: Option<&Anchor>) -> Result<Value> {
+        let s = self;
+        let mut rows = vec![];
+        let mut ids = HashMap::new();
+        let mut read = |map| {
+            s.read_map(map, &mut rows, &mut ids, 0)
+                .ok_or("unsupported FancyTheme height map")
+        };
+        let root = read(s.reference(factory, "heightMap"))?;
+        let mut maps = vec![];
+        for key in MAP_FIELDS {
+            let map = s.reference(h, key);
+            maps.push(if map == Handle::default() {
+                None
+            } else {
+                Some(read(map)?)
+            });
+        }
+        let data = json!({"fancy":true,"root":root,"rows":rows,"maps":maps,"dimension":dimension,
+            "min":s.int(h,"minHeight",0),"max":s.int(h,"maxHeight",256),
+            "water":s.int(h,"waterHeight",62),"desert":s.int(h,"desertMaxHeight",82),
+            "rocky":s.real(h,"rockySlope",1.5),"snow":0,
+            "terrain":[s.string_field(h,"baseTerrain").unwrap_or("GRASS"),
+                s.string_field(h,"terrainDirtAndGravel").unwrap_or("CUSTOM_1"),
+                s.string_field(h,"terrainStoneAndGravel").unwrap_or("CUSTOM_2")]});
+        Ok(data)
     }
 }
