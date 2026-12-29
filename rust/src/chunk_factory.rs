@@ -280,6 +280,9 @@ impl<'a> WorldPainterChunkFactory<'a> {
         self.exporters.sort_by(|a, b| a.order().compare(b.order()));
     }
     fn copy_biomes(&self, d: &Dimension, c: &mut Chunk) {
+        if d.inverted || self.mc_region {
+            return;
+        }
         let default = match d.realm {
             Realm::Normal => 1,
             Realm::Nether => 8,
@@ -295,6 +298,7 @@ impl<'a> WorldPainterChunkFactory<'a> {
                     v => v,
                 }
             })));
+            return;
         }
         // The 1.15 platform requests 2D samples, but MC115AnvilChunk
         // implements only set3DBiome. BiomeUtils fills the vertical column

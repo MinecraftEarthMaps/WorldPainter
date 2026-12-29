@@ -81,19 +81,19 @@ impl FirstPassLayerExporter for Floating {
                 factory.apply_column(f, t, c, [u, v], ColumnMode::Floating(bottom), &mut rng, p)?;
                 if self.below || self.above > 0 {
                     // FloatingLayerExporter.applyBiomes queries the floor dimension at chunk-local X/Z.
-                    let Some(height) = f.int_height_at(i, j) else {
-                        continue;
-                    };
-                    let start = height - f.top_layer.depth(i, j, height);
+                    // Dimension returns Integer.MIN_VALUE for a missing tile.
+                    // Preserve Java's subtraction, then clip writes to the chunk.
+                    let height = f.int_height_at(i, j).unwrap_or(i32::MIN);
+                    let start = height.wrapping_sub(f.top_layer.depth(i, j, height));
                     let id = biome(f, i, j);
                     if self.below {
                         let underground = f.underground_biome.unwrap_or(id);
-                        for z in bottom..start.min(c.max) {
+                        for z in bottom.max(c.min)..start.min(c.max) {
                             self.shape.set_biome(c, i, j, z, underground)?;
                         }
                     }
                     if self.above > 0 {
-                        for z in start.max(c.min)..height.saturating_add(self.above).min(c.max) {
+                        for z in start.max(c.min)..height.wrapping_add(self.above).min(c.max) {
                             self.shape.set_biome(c, i, j, z, id)?;
                         }
                     }
