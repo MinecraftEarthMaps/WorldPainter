@@ -34,7 +34,7 @@ impl<'a> Chain<'a> {
         specs: &[Spec],
         target: Option<(usize, i32)>,
         worlds: &'a mut [World2],
-        layers: &mut [LayerAsset],
+        layers: &mut Vec<LayerAsset>,
         bitmaps: &'a [Option<Bitmap>],
     ) -> Result<(Self, Option<&'a mut Dimension>)> {
         let key = |(world, id)| -> Result<Key> { Ok((world, anchor(id)?)) };
@@ -57,21 +57,15 @@ impl<'a> Chain<'a> {
                     // MappingOp binds only top-level DefaultFilter instances.
                     // A nested selector retains its own setDimension binding.
                     let (id, dim) = dimension.clone().ok_or("filter has no dimension")?;
-                    let world = worlds.get_mut(id).ok_or("unknown filter world")?;
                     let mut filter = ScriptFilter::default();
                     for (name, n, i) in steps {
                         let layer = match i {
-                            Some(i) => Some(
-                                layers
-                                    .get_mut(*i)
-                                    .ok_or("unknown filter layer")?
-                                    .bind(id, world)?,
-                            ),
+                            Some(i) => Some(LayerAsset::bind(layers, *i, id, worlds)?),
                             None => None,
                         };
                         filter.push(name, *n, layer)?;
                     }
-                    filter.bind_world(world);
+                    filter.bind_world(worlds.get(id).ok_or("unknown filter world")?);
                     let source = (id, dim);
                     if Some(&source) != dest.as_ref() {
                         sources.push((stages.len(), source));

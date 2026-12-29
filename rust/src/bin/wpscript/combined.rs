@@ -80,7 +80,7 @@ impl Host {
         explicit: &Value,
     ) -> Result<Value> {
         use std::collections::{HashMap, HashSet};
-        let w = self.worlds.get_mut(wi).ok_or("unknown world")?;
+        self.worlds.get(wi).ok_or("unknown world")?;
         let mut defs = HashMap::new();
         let mut pending = Vec::new();
         if !explicit.is_null() {
@@ -101,7 +101,7 @@ impl Host {
             let Some(&def) = defs.get(&i) else {
                 continue;
             };
-            let key = self.layers[i].bind(wi, w)?;
+            let key = LayerAsset::bind(&mut self.layers, i, wi, &mut self.worlds)?;
             let ids: Vec<usize> = serde_json::from_value(def[2].clone())?;
             let weights: Vec<(usize, f32)> = serde_json::from_value(def[3].clone())?;
             pending.extend(ids.iter().copied());
@@ -109,13 +109,13 @@ impl Host {
             if self.combined_snapshots.get(&(wi, i)) == Some(def) {
                 continue;
             }
-            let mut bind = |n: usize| self.layers.get_mut(n).ok_or("unknown member")?.bind(wi, w);
+            let mut bind = |n| LayerAsset::bind(&mut self.layers, n, wi, &mut self.worlds);
             let children = ids.into_iter().map(&mut bind).collect::<Result<Vec<_>>>()?;
             let factors = weights
                 .into_iter()
                 .map(|(k, v)| Ok((bind(k)?, v)))
                 .collect::<Result<Vec<_>>>()?;
-            w.configure_combined(
+            self.worlds[wi].configure_combined(
                 key,
                 serde_json::from_value(def[1].clone())?,
                 children,

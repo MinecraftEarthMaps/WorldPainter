@@ -259,12 +259,26 @@ impl Stream {
     /// Transfer a script asset without copying the world's unrelated tiles.
     /// Reserve handles before following edges to preserve cycles and aliases.
     pub(crate) fn import_graph(&mut self, source: &Stream, root: Handle) -> Result<Handle> {
+        self.import_graph_with(source, root, &mut HashMap::new())
+    }
+
+    /// Pre-existing handles preserve layer identity when a child of a
+    /// combined layer has already been bound to the destination project.
+    pub(crate) fn import_graph_with(
+        &mut self,
+        source: &Stream,
+        root: Handle,
+        copied: &mut HashMap<Handle, Handle>,
+    ) -> Result<Handle> {
         if root == Handle::default() {
             return Ok(root);
         }
+        if let Some(&local) = copied.get(&root) {
+            return Ok(local);
+        }
         let start = self.checkpoint();
         let mut roots = [self.append_node(Node::Null)];
-        let mut copied = HashMap::from([(root, roots[0])]);
+        copied.insert(root, roots[0]);
         let mut pending = vec![root];
         while let Some(old) = pending.pop() {
             let mut node = source.node(old).clone();
@@ -281,6 +295,9 @@ impl Stream {
         }
         self.resolve_materials(start, &mut roots)?;
         Ok(roots[0])
+    }
+    pub(crate) fn added_since(&self, h: Handle, start: usize) -> bool {
+        h.0 >= start && h.0 < self.nodes.len()
     }
     pub(crate) fn checkpoint(&self) -> usize {
         self.nodes.len()

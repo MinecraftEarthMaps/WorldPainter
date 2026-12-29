@@ -177,11 +177,18 @@ impl LayerAsset {
             info,
         ))
     }
-    pub fn bind(&mut self, id: usize, world: &mut World2) -> Result<Layer> {
-        if let Some(&l) = self.bound.get(&id) {
-            return Ok(l);
+    pub fn bind(
+        assets: &mut Vec<Self>,
+        index: usize,
+        id: usize,
+        worlds: &mut [World2],
+    ) -> Result<Layer> {
+        let asset = assets.get_mut(index).ok_or("unknown layer")?;
+        if let Some(&key) = asset.bound.get(&id) {
+            return Ok(key);
         }
-        let layer = match &self.source {
+        let world = worlds.get_mut(id).ok_or("unknown layer world")?;
+        let layer = match &asset.source {
             Source::Objects(config, objects, order) => world.object_layer(
                 config,
                 &order.iter().map(|&i| &objects[i]).collect::<Vec<_>>(),
@@ -195,14 +202,29 @@ impl LayerAsset {
             Source::Combined(id, name) => world.new_combined(id, name)?,
             Source::Plants(config) => world.plant_layer(config, None)?,
             Source::Builtin(l) => *l,
-            Source::Project(i, l) if *i == id => *l,
-            Source::Project(..) => return Err("layer belongs to another world".into()),
+            Source::Project(source, key) => {
+                let (local, children) = if *source == id {
+                    (*key, vec![])
+                } else {
+                    let [origin, destination] = worlds
+                        .get_disjoint_mut([*source, id])
+                        .map_err(|_| "missing layer world")?;
+                    destination.import_project_layer(origin, *key)?
+                };
+                let source = *source;
+                asset.bound.insert(id, local);
+                for (child, dest) in children {
+                    let i = Self::reference(assets, source, child);
+                    assets[i].bound.insert(id, dest);
+                }
+                return Ok(local);
+            }
             Source::File(data) => world.import_layer(data)?,
         };
-        for edit in self.edits.values() {
+        for edit in asset.edits.values() {
             world.update_cover(layer, edit)?;
         }
-        self.bound.insert(id, layer);
+        asset.bound.insert(id, layer);
         Ok(layer)
     }
     pub fn cover(id: String, name: String, material: String, colour: i32, bytes: Vec<u8>) -> Self {

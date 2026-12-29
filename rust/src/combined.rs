@@ -36,7 +36,10 @@ impl Stream {
 
 /// Children saved only in the CombinedLayer list still need a stable project ID.
 pub(crate) fn register_children(s: &Stream, layers: &mut Layers) -> Result<()> {
-    let mut stack: Vec<_> = layers.values().map(|&(_, h)| h).collect();
+    let roots = layers.values().map(|&(_, h)| h).collect();
+    register_from(s, layers, roots)
+}
+pub(crate) fn register_from(s: &Stream, layers: &mut Layers, mut stack: Vec<Handle>) -> Result<()> {
     while let Some(parent) = stack.pop() {
         // An excluded tunnel can still be painted on a custom floor.
         let children = match s.class_name(parent) {

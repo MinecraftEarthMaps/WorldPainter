@@ -142,6 +142,9 @@ pub(super) fn reader(file: &str) -> Result<BufReader<File>> {
     ))
 }
 impl Host {
+    fn bind_layer(&mut self, wi: usize, layer: usize) -> Result<wp_slope::tile::Layer> {
+        super::assets::LayerAsset::bind(&mut self.layers, layer, wi, &mut self.worlds)
+    }
     fn material_bytes(&self, value: &Value) -> Result<Vec<u8>> {
         if let Some(reference) = value.get("reference").filter(|v| !v.is_null()) {
             let &(wi, h) = self
@@ -588,12 +591,8 @@ impl Host {
             "syncCombined" => self.sync_combined(index(&a[1])?, &a[2], &a[3]),
             "applyCombined" => {
                 let wi = index(&a[1])?;
+                let key = self.bind_layer(wi, index(&a[3])?)?;
                 let w = self.worlds.get_mut(wi).ok_or("unknown world")?;
-                let key = self
-                    .layers
-                    .get_mut(index(&a[3])?)
-                    .ok_or("unknown layer")?
-                    .bind(wi, w)?;
                 let added = w.apply_combined(
                     &serde_json::from_value(a[2].clone())?,
                     key,
@@ -700,15 +699,9 @@ impl Host {
             }
             "mapping" => {
                 let request: super::mapping::Mapping = serde_json::from_value(a[1].clone())?;
-                let w = self.worlds.get_mut(request.world).ok_or("unknown world")?;
                 let layer = request
                     .layer
-                    .map(|i| {
-                        self.layers
-                            .get_mut(i)
-                            .ok_or("unknown layer")?
-                            .bind(request.world, w)
-                    })
+                    .map(|i| self.bind_layer(request.world, i))
                     .transpose()?;
                 let image = request
                     .image
@@ -895,7 +888,6 @@ impl Host {
             }
             "dimension" => {
                 let wi = index(&a[1])?;
-                let world = self.worlds.get_mut(wi).ok_or("unknown world")?;
                 let method = string(&a[3])?;
                 let layer = if matches!(
                     method,
@@ -910,29 +902,20 @@ impl Host {
                         | "getBitLayerCount"
                         | "getDistanceToEdge"
                 ) {
-                    Some(
-                        self.layers
-                            .get_mut(index(&a[4])?)
-                            .ok_or("unknown layer")?
-                            .bind(wi, world)?,
-                    )
+                    Some(self.bind_layer(wi, index(&a[4])?)?)
                 } else {
                     None
                 };
+                let mut additional = vec![];
+                if method == "tileLayers" {
+                    for item in a[6].as_array().into_iter().flatten() {
+                        additional.push(self.bind_layer(wi, index(item)?)?);
+                    }
+                }
+                let world = self.worlds.get_mut(wi).ok_or("unknown world")?;
                 let anchor: Anchor = serde_json::from_value(a[2].clone())?;
                 match method {
                     "getLayersAt" | "tileLayers" | "getAllLayers" => {
-                        let mut additional = vec![];
-                        if method == "tileLayers" {
-                            for item in a[6].as_array().into_iter().flatten() {
-                                additional.push(
-                                    self.layers
-                                        .get_mut(index(item)?)
-                                        .ok_or("unknown additional layer")?
-                                        .bind(wi, world)?,
-                                );
-                            }
-                        }
                         let d = &world
                             .dimensions
                             .get(&anchor)

@@ -353,6 +353,52 @@ impl World2 {
         }
         Ok(terrain.script_index())
     }
+    /// Layer.equals compares the persistent ID. Walking only the asset's
+    /// reachable graph keeps unrelated dimensions and tile buffers out of
+    /// the destination. Report transferred children for live script edits.
+    pub fn import_project_layer(
+        &mut self,
+        source: &World2,
+        key: Layer,
+    ) -> Result<(Layer, Vec<(Layer, Layer)>)> {
+        let root = source.script_layer_handle(key);
+        if root == Handle::default() {
+            return Err("missing source layer".into());
+        }
+        let id = source.stream.layer_id(root)?;
+        if let Some(&(local, _)) = self.layers.get(id) {
+            if local.size != key.size {
+                return Err(format!("incompatible data size for layer {id}").into());
+            }
+            return Ok((local, vec![]));
+        }
+        let mut copied = HashMap::new();
+        for (name, &(_, old)) in &source.layers {
+            if let Some(&(_, local)) = self.layers.get(name) {
+                copied.insert(old, local);
+            }
+        }
+        let start = self.stream.checkpoint();
+        let h = self
+            .stream
+            .import_graph_with(&source.stream, root, &mut copied)?;
+        let local = layer(&self.stream, h, &mut self.layers)?;
+        crate::combined::register_from(&self.stream, &mut self.layers, vec![h])?;
+        let mut children = Vec::new();
+        for (name, &(child, old)) in &source.layers {
+            if child == key || matches!(child.id, LayerId::Builtin(_)) {
+                continue;
+            }
+            if let Some(&new) = copied.get(&old) {
+                if self.stream.added_since(new, start) {
+                    if let Some(&(bound, _)) = self.layers.get(name) {
+                        children.push((child, bound));
+                    }
+                }
+            }
+        }
+        Ok((local, children))
+    }
     pub fn import_layer(&mut self, data: &[u8]) -> Result<Layer> {
         let s = &mut self.stream;
         let root = *s
