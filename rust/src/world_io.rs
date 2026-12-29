@@ -10,7 +10,7 @@ use crate::{
 use flate2::read::GzDecoder;
 use std::{
     collections::{BTreeMap, HashMap},
-    io::Read,
+    io::{Cursor, Read, Seek},
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -274,8 +274,79 @@ fn read_dimension(
 }
 
 impl World2 {
-    pub fn load(input: impl Read) -> Result<Self> {
-        let s = Stream::read(GzDecoder::new(input))?;
+    pub fn load(mut input: impl Read) -> Result<Self> {
+        let mut prefix = [0; 2];
+        input.read_exact(&mut prefix)?;
+        let mut input = Cursor::new(prefix).chain(input);
+        if &prefix == b"PK" {
+            let mut bytes = Vec::new();
+            input.read_to_end(&mut bytes)?;
+            return Self::load_zip(Cursor::new(bytes));
+        }
+        Self::decode(Stream::read(GzDecoder::new(input))?, None)
+    }
+    pub fn load_file(mut input: impl Read + Seek) -> Result<Self> {
+        let mut prefix = [0; 2];
+        input.read_exact(&mut prefix)?;
+        input.rewind()?;
+        if &prefix == b"PK" {
+            Self::load_zip(input)
+        } else {
+            Self::load(input)
+        }
+    }
+    fn load_zip(input: impl Read + Seek) -> Result<Self> {
+        let mut zip = zip::ZipArchive::new(input)?;
+        let mut stream = Stream::read(zip.by_name("world-data.bin")?)?;
+        let mut parts = BTreeMap::new();
+        let names: Vec<_> = zip
+            .file_names()
+            .map(|name| name.map(|s| s.into_owned()))
+            .collect::<std::result::Result<_, _>>()?;
+        for name in &names {
+            if let Some(path) = name.strip_suffix("/dim-data.bin") {
+                let roots = stream.read_part(zip.by_name(name)?)?;
+                let [dim] = roots.as_slice() else {
+                    return Err("invalid dimension stream".into());
+                };
+                if stream.class_name(*dim) != Some("org.pepsoft.worldpainter.Dimension") {
+                    return Err("invalid dimension root".into());
+                }
+                parts.insert(path, (*dim, Vec::new()));
+            }
+        }
+        for name in &names {
+            let Some((path, filename)) = name.rsplit_once('/') else {
+                continue;
+            };
+            let Some(region) = filename
+                .strip_prefix("region-data-")
+                .and_then(|v| v.strip_suffix(".bin"))
+            else {
+                continue;
+            };
+            let (rx, ry) = region.split_once(',').ok_or("invalid region name")?;
+            let coords = (rx.parse::<i32>()?, ry.parse::<i32>()?);
+            let (_, tiles) = parts.get_mut(path).ok_or("region has no dimension")?;
+            let roots = stream.read_part(zip.by_name(name)?)?;
+            let [list] = roots.as_slice() else {
+                return Err("invalid tile list stream".into());
+            };
+            if stream.class_name(*list) != Some("java.util.ArrayList") {
+                return Err("invalid region root".into());
+            }
+            for tile in stream.list(*list)? {
+                if stream.class_name(tile) != Some("org.pepsoft.worldpainter.Tile")
+                    || (stream.int(tile, "x", 0) >> 2, stream.int(tile, "y", 0) >> 2) != coords
+                {
+                    return Err(format!("invalid tile in {name}").into());
+                }
+                tiles.push(tile);
+            }
+        }
+        Self::decode(stream, Some(parts.into_values().collect()))
+    }
+    fn decode(s: Stream, parts: Option<Vec<(Handle, Vec<Handle>)>>) -> Result<Self> {
         let source = s
             .roots
             .iter()
@@ -294,8 +365,25 @@ impl World2 {
         if map == Handle::default() {
             map = s.reference(source, "dimensions");
         }
-        for (_, h) in s.entries(map)? {
+        let parts = match parts {
+            Some(parts) => parts,
+            None => s
+                .entries(map)?
+                .into_iter()
+                .map(|(_, h)| (h, vec![]))
+                .collect(),
+        };
+        for (h, tiles) in parts {
             let (anchor, mut d) = read_dimension(&s, h, &mut layers)?;
+            for tile in tiles {
+                if d.dimension
+                    .tile(s.int(tile, "x", 0), s.int(tile, "y", 0))
+                    .is_some()
+                {
+                    return Err("duplicate region tile".into());
+                }
+                read_tile(&s, tile, &mut d.dimension, &mut layers)?;
+            }
             for (terrain, material) in s.custom_terrains(source) {
                 d.dimension
                     .set_terrain_biome(terrain, u8::try_from(s.int(material, "biome", -1)).ok());

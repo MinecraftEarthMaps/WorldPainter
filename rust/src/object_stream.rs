@@ -41,7 +41,17 @@ pub struct Stream {
     pub roots: Vec<Handle>,
 }
 impl Stream {
-    pub fn read(mut input: impl Read) -> Result<Self> {
+    pub fn read(input: impl Read) -> Result<Self> {
+        let mut stream = Self {
+            nodes: vec![Node::Null],
+            roots: vec![],
+        };
+        stream.roots = stream.read_part(input)?;
+        Ok(stream)
+    }
+    // Each ObjectOutputStream has its own wire handles. Keep the decoded
+    // objects in one arena so layer and material references remain valid.
+    pub(crate) fn read_part(&mut self, mut input: impl Read) -> Result<Vec<Handle>> {
         let mut header = [0; 4];
         input.read_exact(&mut header)?;
         if header != [0xac, 0xed, 0, 5] {
@@ -49,7 +59,7 @@ impl Stream {
         }
         let mut parser = Parser {
             input,
-            nodes: vec![Node::Null],
+            nodes: std::mem::take(&mut self.nodes),
             handles: Vec::new(),
             depth: 0,
         };
@@ -62,10 +72,8 @@ impl Stream {
             }
             roots.push(parser.content(token[0])?);
         }
-        Ok(Self {
-            nodes: parser.nodes,
-            roots,
-        })
+        self.nodes = parser.nodes;
+        Ok(roots)
     }
     pub fn node(&self, h: Handle) -> &Node {
         &self.nodes[h.0]

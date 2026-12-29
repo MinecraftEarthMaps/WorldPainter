@@ -47,7 +47,7 @@ fn main() -> Result<()> {
         return Err("--saved-settings cannot be combined with explicit selections".into());
     }
     eprintln!("Partial WorldPainter port. Layer export and post-processing are incomplete.");
-    let world = World2::load(BufReader::new(File::open(input)?))?;
+    let world = World2::load_file(BufReader::new(File::open(input)?))?;
     if saved {
         let packs = options.data_packs;
         options = world.saved_export_settings()?;
