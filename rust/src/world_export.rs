@@ -168,6 +168,56 @@ impl World2 {
         Ok(root)
     }
 
+    pub(crate) fn first_layers(
+        &self,
+        d: &crate::dimension::Dimension,
+        h: crate::object_stream::Handle,
+        palette: &mut NamedPalette,
+    ) -> Result<Vec<Box<dyn crate::chunk_factory::FirstPassLayerExporter>>> {
+        let s = &self.stream;
+        let mut out: Vec<Box<dyn crate::chunk_factory::FirstPassLayerExporter>> = Vec::new();
+        if let Some(resources) = crate::resources::ResourcesExporter::load(d, s, h, palette)? {
+            out.push(Box::new(resources));
+        }
+        for cover in crate::ground_cover::GroundCover::load(self, d, palette)? {
+            out.push(Box::new(cover));
+        }
+        out.sort_by_key(|l| {
+            (
+                l.export_index().is_none(),
+                l.export_index().unwrap_or(l.priority()),
+            )
+        });
+        Ok(out)
+    }
+    pub(crate) fn feature_layers(
+        &self,
+        d: &crate::dimension::Dimension,
+        h: crate::object_stream::Handle,
+        palette: &mut NamedPalette,
+    ) -> Result<Vec<Box<dyn crate::export::SecondPassLayerExporter>>> {
+        let s = &self.stream;
+        let mut second_pass = crate::trees::TreesExporter::load(s, h, d)?;
+        second_pass.extend(crate::caves::Carver::load(s, h, d)?);
+        second_pass.extend(crate::surface_layers::load(self, h, d)?);
+        second_pass.extend(crate::plants::PlantLayer::load(self, d)?);
+        if let Some(river) = crate::river::River::load(d, palette)? {
+            second_pass.push(Box::new(river));
+        }
+        second_pass.extend(crate::objects::layer::Bo2LayerExporter::load(
+            self, d, palette,
+        )?);
+        if let Some(frost) = crate::frost::FrostExporter::load(s, h, d)? {
+            second_pass.push(Box::new(frost));
+        }
+        second_pass.sort_by_key(|l| {
+            (
+                l.export_index().is_none(),
+                l.export_index().unwrap_or(l.priority()),
+            )
+        });
+        Ok(second_pass)
+    }
     fn passes<'a>(
         &self,
         project: &ProjectDimension,
@@ -185,32 +235,15 @@ impl World2 {
         factory.subsurface_relative = s.string_field(h, "subsurfaceLayerAnchor") == Some("TERRAIN");
         let mut palette = NamedPalette::new(d.seed());
         palette.load_custom(self)?;
-        if let Some(resources) = crate::resources::ResourcesExporter::load(d, s, h, &mut palette)? {
-            factory.add_exporter(Box::new(resources));
-        }
-        for cover in crate::ground_cover::GroundCover::load(self, d, &mut palette)? {
-            factory.add_exporter(Box::new(cover));
+        for layer in self.first_layers(d, h, &mut palette)? {
+            factory.add_exporter(layer);
         }
         factory.roof = match s.string_field(h, "roofType") {
             Some("BEDROCK") => Some(palette.intern("bedrock")?),
             Some("BARIER") => Some(palette.intern("barrier")?),
             _ => None,
         };
-        let mut second_pass = crate::trees::TreesExporter::load(s, h, d)?;
-        second_pass.extend(crate::caves::Carver::load(s, h, d)?);
-        second_pass.extend(crate::surface_layers::load(self, h, d)?);
-        second_pass.extend(crate::plants::PlantLayer::load(self, d)?);
-        if let Some(river) = crate::river::River::load(d, &mut palette)? {
-            second_pass.push(Box::new(river));
-        }
-        second_pass.extend(crate::objects::layer::Bo2LayerExporter::load(
-            self,
-            d,
-            &mut palette,
-        )?);
-        if let Some(frost) = crate::frost::FrostExporter::load(s, h, d)? {
-            second_pass.push(Box::new(frost));
-        }
+        let second_pass = self.feature_layers(d, h, &mut palette)?;
         Ok((factory, palette, second_pass))
     }
     /// Export into a new directory so a failed export cannot overwrite an existing world.

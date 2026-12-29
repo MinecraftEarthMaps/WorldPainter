@@ -117,6 +117,11 @@ pub trait FirstPassLayerExporter {
     ) -> Result<()>;
 }
 
+pub(crate) enum ColumnMode {
+    Surface,
+    CaveFloor,
+    Floating(i32),
+}
 pub struct WorldPainterChunkFactory<'a> {
     pub dimension: &'a Dimension,
     pub roof: Option<MaterialId>,
@@ -189,6 +194,120 @@ impl<'a> WorldPainterChunkFactory<'a> {
             }
         }
     }
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn apply_column(
+        &self,
+        d: &Dimension,
+        tile: &Tile,
+        chunk: &mut Chunk,
+        [u, v]: [usize; 2],
+        mode: ColumnMode,
+        random: &mut Random,
+        palette: &mut dyn TerrainPalette,
+    ) -> Result<()> {
+        let (min, max) = (chunk.min, chunk.max);
+        let normal = matches!(mode, ColumnMode::Surface);
+        let only_solid = matches!(mode, ColumnMode::CaveFloor);
+        let bottom = match mode {
+            ColumnMode::Floating(z) => z,
+            _ => min,
+        };
+        let (x, y) = (tile.x * 128 + u as i32, tile.y * 128 + v as i32);
+        let idx = (u & 15) + (v & 15) * 16;
+        let ids = palette.materials();
+        let h = tile.int_height(u, v);
+        let water = tile.water_level(u, v);
+        let flooded = water > h;
+        let lava = flooded && tile.bit(tile::FLOOD_WITH_LAVA, u, v);
+        if normal && flooded {
+            chunk.water_area += 1;
+        } else if normal {
+            chunk.land_area += 1;
+        }
+        let terrain = Terrain(tile.terrain(u, v));
+        let point = Sample {
+            terrain,
+            x,
+            y,
+            z: tile.height(u, v),
+            surface: h,
+        };
+        let col = &mut chunk.columns[idx];
+        if normal && !d.bottomless {
+            col[0] = ids.bedrock;
+        }
+        let base = bottom.max(min + i32::from(!d.bottomless));
+        let boundary = d
+            .top_layer
+            .subsurface(x, y, h, |a, b| d.int_height_at(a, b));
+        let offset = |terrain, relative: bool| {
+            if relative {
+                palette
+                    .pattern_height(terrain)
+                    .map_or(0, |size| size - 1 - h)
+            } else {
+                0
+            }
+        };
+        let sub = offset(d.subsurface, self.subsurface_relative);
+        let top = offset(terrain, self.top_relative);
+        if !only_solid {
+            for z in base..=boundary.min(max - 1) {
+                col[(z - min) as usize] = palette.material(Sample {
+                    terrain: d.subsurface,
+                    z: (z + sub) as f32,
+                    surface: h + sub,
+                    ..point
+                })?;
+            }
+        }
+        for z in base.max(boundary + 1)..=h.max(water).min(max - 1) {
+            if only_solid && !palette.solid(col[(z - min) as usize]) {
+                continue;
+            }
+            col[(z - min) as usize] = if z > h {
+                if lava {
+                    ids.lava
+                } else {
+                    ids.water
+                }
+            } else {
+                let precise = z == h && top == 0;
+                let id = palette.material(Sample {
+                    z: if precise { point.z } else { (z + top) as f32 },
+                    surface: h + top,
+                    ..point
+                })?;
+                if z == h && !flooded && point.z > h as f32 {
+                    palette.double_slab(id)
+                } else {
+                    id
+                }
+            };
+        }
+        if !only_solid && !lava && (min..max).contains(&h) {
+            let eligible = matches!(
+                terrain,
+                Terrain::GRASS | Terrain::DESERT | Terrain::RED_DESERT | Terrain::BEACHES
+            );
+            let object = if !flooded
+                && eligible
+                && sugar_cane_field(&self.cane, x, y)
+                && adjacent_water(tile, u, v, h)
+                && random.bounded(5) > 0
+                && palette.supports_cane(col[(h - min) as usize])
+            {
+                vec![Some(ids.sugar_cane); random.bounded(3) as usize + 1]
+            } else {
+                palette.surface_object(point, (water - h).max(0))?
+            };
+            chunk.render_object(idx, h + 1, &object, palette);
+        }
+        if normal {
+            chunk.heights[idx] = (h.max(water) + 1).min(max - 1);
+        }
+        Ok(())
+    }
     pub fn create_chunk(
         &mut self,
         cx: i32,
@@ -236,96 +355,17 @@ impl<'a> WorldPainterChunkFactory<'a> {
         for dx in 0..16 {
             for dy in 0..16 {
                 let (u, v) = (ox + dx, oy + dy);
-                let (x, y) = (cx * 16 + dx as i32, cz * 16 + dy as i32);
                 let idx = dx + dy * 16;
                 if !tile.bit(tile::VOID, u, v) {
-                    let h = tile.int_height(u, v);
-                    let water = tile.water_level(u, v);
-                    let flooded = water > h;
-                    let lava = flooded && tile.bit(tile::FLOOD_WITH_LAVA, u, v);
-                    if flooded {
-                        chunk.water_area += 1;
-                    } else {
-                        chunk.land_area += 1;
-                    }
-                    let terrain = Terrain(tile.terrain(u, v));
-                    let point = Sample {
-                        terrain,
-                        x,
-                        y,
-                        z: tile.height(u, v),
-                        surface: h,
-                    };
-                    let col = &mut chunk.columns[idx];
-                    if !d.bottomless {
-                        col[0] = ids.bedrock;
-                    }
-                    let base = min + i32::from(!d.bottomless);
-                    let boundary = d
-                        .top_layer
-                        .subsurface(x, y, h, |a, b| d.int_height_at(a, b));
-                    let offset = |terrain, relative: bool| {
-                        if relative {
-                            palette
-                                .pattern_height(terrain)
-                                .map_or(0, |size| size - 1 - h)
-                        } else {
-                            0
-                        }
-                    };
-                    let sub = offset(d.subsurface, self.subsurface_relative);
-                    let top = offset(terrain, self.top_relative);
-                    for z in base..=boundary.min(max - 1) {
-                        col[(z - min) as usize] = palette.material(Sample {
-                            terrain: d.subsurface,
-                            z: (z + sub) as f32,
-                            surface: h + sub,
-                            ..point
-                        })?;
-                    }
-                    for z in base.max(boundary + 1)..=h.max(water).min(max - 1) {
-                        col[(z - min) as usize] = if z > h {
-                            if lava {
-                                ids.lava
-                            } else {
-                                ids.water
-                            }
-                        } else {
-                            let precise = z == h && top == 0;
-                            let id = palette.material(Sample {
-                                z: if precise { point.z } else { (z + top) as f32 },
-                                surface: h + top,
-                                ..point
-                            })?;
-                            if z == h && !flooded && point.z > h as f32 {
-                                palette.double_slab(id)
-                            } else {
-                                id
-                            }
-                        };
-                    }
-                    if !lava && (min..max).contains(&h) {
-                        let eligible = matches!(
-                            terrain,
-                            Terrain::GRASS
-                                | Terrain::DESERT
-                                | Terrain::RED_DESERT
-                                | Terrain::BEACHES
-                        );
-                        let object = if !flooded
-                            && eligible
-                            && sugar_cane_field(&self.cane, x, y)
-                            && adjacent_water(tile, u, v, h)
-                            && random.bounded(5) > 0
-                            && palette.supports_cane(col[(h - min) as usize])
-                        {
-                            vec![Some(ids.sugar_cane); random.bounded(3) as usize + 1]
-                        } else {
-                            palette.surface_object(point, (water - h).max(0))?
-                        };
-                        chunk.render_object(idx, h + 1, &object, palette);
-                    }
-                    chunk.heights[idx] = (h.max(water) + 1).min(max - 1);
+                    self.apply_column(
+                        d,
+                        tile,
+                        &mut chunk,
+                        [u, v],
+                        ColumnMode::Surface,
+                        &mut random,
+                        palette,
+                    )?;
                 }
                 if let Some(roof) = self.roof {
                     chunk.columns[idx][(max - min - 1) as usize] = roof;
