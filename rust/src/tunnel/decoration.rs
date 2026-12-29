@@ -148,6 +148,36 @@ impl Decorations {
         if columns.is_empty() {
             return Ok(());
         }
+        // TunnelDimension serves terrain queries independently of chunk
+        // presence. TreesExporter.room reads one column past the visited
+        // chunks. These neighbours inform placement but never receive a pass.
+        let mut neighbours = Vec::new();
+        if self
+            .floor
+            .iter()
+            .chain(&self.roof)
+            .any(|i| matches!(i.kind, Kind::Trees(_)))
+        {
+            let mut seen = HashSet::new();
+            for c in &columns {
+                if !matches!(c.x & 15, 0 | 15) && !matches!(c.y & 15, 0 | 15) {
+                    continue;
+                }
+                for dx in -1..=1 {
+                    for dy in -1..=1 {
+                        let (x, y) = (c.x.wrapping_add(dx), c.y.wrapping_add(dy));
+                        if !r.chunks.contains_key(&(x >> 4, y >> 4))
+                            && seen.insert((x, y))
+                            && d.value(shape.layer, x, y) != 0
+                        {
+                            if let Some(adjacent) = shape.column(&mut walls, d, x, y) {
+                                neighbours.push(adjacent);
+                            }
+                        }
+                    }
+                }
+            }
+        }
         for roof in [false, true] {
             let list = if roof {
                 &mut self.roof
@@ -177,7 +207,7 @@ impl Decorations {
                 );
                 flip(r, p)?;
             }
-            for c in &columns {
+            for c in columns.iter().chain(&neighbours) {
                 if let Some((t, u, v)) = view.at_mut(c.x, c.y) {
                     t.set_height(u, v, if roof { axis - c.roof - 1 } else { c.floor } as f32);
                     if !roof {
