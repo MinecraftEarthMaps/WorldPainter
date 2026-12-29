@@ -18,7 +18,7 @@ enum Source {
 }
 pub(crate) struct Pockets {
     layer: Layer,
-    index: Option<i32>,
+    order: crate::layer_order::LayerOrder<String>,
     source: Source,
     noise: PerlinNoise,
     thresholds: [f32; 15],
@@ -49,10 +49,7 @@ impl Pockets {
                     && d.has_layer(l)
             })
             .collect::<Vec<_>>();
-        layers.sort_by_key(|&(_, h)| {
-            let palette = s.string_field(h, "palette");
-            (palette.is_none(), palette, s.string_field(h, "name"))
-        });
+        layers.sort_by_key(|&(layer, _)| layer);
         let mut out = Vec::new();
         for (layer, h) in layers {
             let mixed = s.reference(h, "mixedMaterial");
@@ -90,7 +87,7 @@ impl Pockets {
             });
             out.push(Self {
                 layer,
-                index: s.number(s.reference(h, "index"), "value").map(|v| v as i32),
+                order: crate::layer_order::LayerOrder::load(s, h, 15),
                 source,
                 scale,
                 thresholds,
@@ -107,10 +104,13 @@ impl FirstPassLayerExporter for Pockets {
         self.layer
     }
     fn priority(&self) -> i32 {
-        15
+        self.order.priority
     }
     fn export_index(&self) -> Option<i32> {
-        self.index
+        self.order.index
+    }
+    fn order(&self) -> crate::layer_order::LayerOrder<&str> {
+        self.order.view()
     }
     fn apply_everywhere(&self) -> bool {
         false

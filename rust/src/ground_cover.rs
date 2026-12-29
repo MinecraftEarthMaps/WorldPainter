@@ -10,7 +10,7 @@ use crate::{
     tile::{Layer, Tile},
     world_io::World2,
 };
-use std::{cmp::Reverse, f64::consts::PI};
+use std::f64::consts::PI;
 
 #[derive(PartialEq)]
 enum Edge {
@@ -26,8 +26,7 @@ enum Anchor {
 }
 pub struct GroundCover {
     layer: Layer,
-    index: Option<i32>,
-    priority: i32,
+    order: crate::layer_order::LayerOrder<String>,
     thickness: i32,
     width: i32,
     edge: Edge,
@@ -52,16 +51,8 @@ impl GroundCover {
                     && d.has_layer(l)
             })
             .collect();
-        // Layer.compareTo breaks priority ties by absolute thickness, then palette and name.
-        layers.sort_by_key(|&(_, h)| {
-            let palette = s.string_field(h, "palette");
-            (
-                Reverse(s.int(h, "thickness", 1).unsigned_abs().max(1)),
-                palette.is_none(),
-                palette,
-                s.string_field(h, "name"),
-            )
-        });
+
+        layers.sort_by_key(|&(layer, _)| layer);
         let mut out = Vec::new();
         for (layer, h) in layers {
             out.push(Self::read(w, d, p, layer, h)?);
@@ -118,8 +109,8 @@ impl GroundCover {
         let full_snow = p.intern("snow[layers=8]")?;
         Ok(Self {
             layer,
-            index: s.number(s.reference(h, "index"), "value").map(|i| i as i32),
-            priority: s.int(h, "priority", 30),
+            order: crate::layer_order::LayerOrder::load(s, h, 30),
+
             thickness,
             width,
             edge,
@@ -220,10 +211,13 @@ impl FirstPassLayerExporter for GroundCover {
         self.layer
     }
     fn priority(&self) -> i32 {
-        self.priority
+        self.order.priority
     }
     fn export_index(&self) -> Option<i32> {
-        self.index
+        self.order.index
+    }
+    fn order(&self) -> crate::layer_order::LayerOrder<&str> {
+        self.order.view()
     }
     fn apply_everywhere(&self) -> bool {
         false

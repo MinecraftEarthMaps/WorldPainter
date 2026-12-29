@@ -356,12 +356,7 @@ impl World2 {
         for cover in crate::ground_cover::GroundCover::load(self, d, palette)? {
             out.push(Box::new(cover));
         }
-        out.sort_by_key(|l| {
-            (
-                l.export_index().is_none(),
-                l.export_index().unwrap_or(l.priority()),
-            )
-        });
+        out.sort_by(|a, b| a.order().compare(b.order()));
         Ok(out)
     }
     pub(crate) fn feature_layers(

@@ -155,6 +155,13 @@ impl Chunk {
 pub trait FirstPassLayerExporter {
     fn layer(&self) -> Layer;
     fn priority(&self) -> i32;
+    fn order(&self) -> crate::layer_order::LayerOrder<&str> {
+        crate::layer_order::LayerOrder::builtin(
+            self.priority(),
+            self.export_index(),
+            Some(self.layer()),
+        )
+    }
     fn export_index(&self) -> Option<i32> {
         None
     }
@@ -230,12 +237,7 @@ impl<'a> WorldPainterChunkFactory<'a> {
     }
     pub fn add_exporter(&mut self, exporter: Box<dyn FirstPassLayerExporter + 'a>) {
         self.exporters.push(exporter);
-        self.exporters.sort_by_key(|e| {
-            (
-                e.export_index().is_none(),
-                e.export_index().unwrap_or(e.priority()),
-            )
-        });
+        self.exporters.sort_by(|a, b| a.order().compare(b.order()));
     }
     fn copy_biomes(&self, d: &Dimension, c: &mut Chunk) {
         let default = match d.realm {

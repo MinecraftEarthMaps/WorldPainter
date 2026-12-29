@@ -58,6 +58,7 @@ mod geometry;
 mod goodies;
 pub mod ground_cover;
 pub mod jnbt;
+pub mod layer_order;
 pub mod lighting;
 mod master;
 pub mod materials;

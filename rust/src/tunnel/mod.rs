@@ -188,12 +188,7 @@ impl Loader<'_> {
                 let (nested_first, nested_second) = self.layers(floor_anchor, floor)?;
                 first.extend(nested_first);
                 second.extend(nested_second);
-                first.sort_by_key(|l| {
-                    (
-                        l.export_index().is_none(),
-                        l.export_index().unwrap_or(l.priority()),
-                    )
-                });
+                first.sort_by(|a, b| a.order().compare(b.order()));
                 second.sort_by_key(|l| {
                     (
                         l.export_index().is_none(),
