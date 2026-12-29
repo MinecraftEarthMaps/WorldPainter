@@ -112,12 +112,7 @@ impl BlockPropertiesCalculator {
             if !(y0..=y1).contains(&key.1) {
                 continue;
             }
-            let highest = c
-                .columns
-                .iter()
-                .filter_map(|col| col.iter().rposition(|&id| !p.properties(id).empty))
-                .max()
-                .map_or(min - 1, |h| min + h as i32);
+            let highest = self.highest(c, p);
             heights.insert(key, highest);
         }
         let mut limits = Vec::new();
@@ -130,7 +125,11 @@ impl BlockPropertiesCalculator {
                     }
                 }
             }
-            limits.push((cx, cy, (limit + 15).min(max - 1)));
+            // Empty chunks have no propagation range unless reached by
+            // the 15-block halo of a neighbouring occupied chunk.
+            if limit >= min {
+                limits.push((cx, cy, (limit + 15).min(max - 1)));
+            }
             // Java firstPass includes the upper boundary, while secondPass
             // and finalise use the exclusive upper bound of the box.
             let start = highest.min(end);

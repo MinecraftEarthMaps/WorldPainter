@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! BlockPropertiesCalculator for named-block Anvil worlds.
+//! BlockPropertiesCalculator for WorldPainter block-based platforms.
 //! Propagate from changed cells instead of rescanning the entire dirty volume.
 mod dirty;
 use crate::{
     anvil::Result,
-    chunk_factory::TerrainPalette,
+    chunk_factory::{Chunk, TerrainPalette},
     export::Region,
     materials::NamedPalette,
     object_stream::{Handle, Stream},
@@ -117,6 +117,24 @@ impl BlockPropertiesCalculator {
         }
         Ok(())
     }
+    // Chunk.getHighestNonAirBlock compares against AIR itself. Cave air,
+    // void air and other empty materials still count in named chunks.
+    fn highest(&self, c: &Chunk, p: &NamedPalette) -> i32 {
+        c.columns
+            .iter()
+            .filter_map(|col| {
+                col.iter().rposition(|&id| {
+                    if self.numbered && p.numbered() {
+                        p.numbers()[id as usize].is_some_and(|n| (n >> 4) as u8 != 0)
+                    } else {
+                        id != p.materials().air
+                    }
+                })
+            })
+            .max()
+            .map_or(c.min - 1, |i| c.min + i as i32)
+    }
+
     fn opacity(&self, props: crate::block_properties::Properties) -> u8 {
         if props.opacity == 15 || !props.contains_water {
             props.opacity
@@ -150,8 +168,17 @@ impl BlockPropertiesCalculator {
         let mut daylight = vec![height + 1; count];
         let mut light = vec![0u8; count * stride];
         let mut sources = VecDeque::new();
-        for (&(cx, cy), c) in &r.chunks {
+        for (&(cx, cy), c) in &mut r.chunks {
             let start = positions[&(cx, cy)];
+            // firstPass starts at the top of the highest occupied section.
+            // A column that never receives direct sky keeps the chunk high mark.
+            let top = if self.numbered && self.sky {
+                let highest = self.highest(c, p);
+                c.heights.fill(highest.max(c.min));
+                ((highest - c.min + 1) as usize).next_multiple_of(16)
+            } else {
+                height
+            };
             for (i, col) in c.columns.iter().enumerate() {
                 let index = start + i;
                 let base = index * stride;
@@ -176,6 +203,9 @@ impl BlockPropertiesCalculator {
                     if direct && (loss == 0 || (!self.numbered && water && empty_above)) {
                         light[at] = 15;
                         daylight[index] = j + 1;
+                        if self.numbered && j < top {
+                            c.heights[i] = c.min + j as i32;
+                        }
                     }
                     direct &= loss == 0;
                     empty_above = props.empty;
@@ -227,16 +257,6 @@ impl BlockPropertiesCalculator {
                 continue;
             }
             let start = positions[&coords];
-            if self.numbered && self.sky {
-                for (i, col) in c.columns.iter().enumerate() {
-                    c.heights[i] = col
-                        .iter()
-                        .rposition(|&id| {
-                            p.properties(id).opacity > 0 || p.properties(id).contains_water
-                        })
-                        .map_or(0, |h| ((h + 1) as i32).min(c.max - 1));
-                }
-            }
             let mut above = true;
             for section in (0..height / 16).rev() {
                 let mut sky = vec![0i8; 2048];
