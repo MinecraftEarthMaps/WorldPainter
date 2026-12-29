@@ -387,6 +387,23 @@ pub(crate) fn bicubic(
     repeat: bool,
     sample: impl Fn(f32, f32) -> f64,
 ) -> f64 {
+    bicubic_grid(u, v, [w, h], repeat, sample).interpolate(|z| *z)
+}
+
+/// ScalingHelper interpolates all continuous fields at the same locations.
+/// Keep their source cells together to resolve each tile only once per tap.
+pub(crate) struct BicubicGrid<T> {
+    samples: [[T; 4]; 4],
+    dx: f64,
+    dy: f64,
+}
+pub(crate) fn bicubic_grid<T>(
+    u: f32,
+    v: f32,
+    [w, h]: [i32; 2],
+    repeat: bool,
+    sample: impl Fn(f32, f32) -> T,
+) -> BicubicGrid<T> {
     let shift = |a: f32| if a == 0. { a } else { a - a.signum() / 2. };
     // BicubicHeightMap adds offsets to an int floor before
     // getExtHeight converts each tap to float. Above 2^24 the
@@ -412,19 +429,25 @@ pub(crate) fn bicubic(
             n
         }
     };
-    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
-    let rows = std::array::from_fn(|i| {
-        let row = std::array::from_fn(|j| {
-            let z = sample(extend(xs[i], w), extend(ys[j], h));
-            if (1..=2).contains(&i) && (1..=2).contains(&j) {
-                lo = lo.min(z);
-                hi = hi.max(z);
-            }
-            z
+    let samples = xs.map(|x| ys.map(|y| sample(extend(x, w), extend(y, h))));
+    BicubicGrid { samples, dx, dy }
+}
+impl<T> BicubicGrid<T> {
+    pub(crate) fn interpolate(&self, value: impl Fn(&T) -> f64) -> f64 {
+        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        let rows = std::array::from_fn(|i| {
+            let row = std::array::from_fn(|j| {
+                let z = value(&self.samples[i][j]);
+                if (1..=2).contains(&i) && (1..=2).contains(&j) {
+                    lo = lo.min(z);
+                    hi = hi.max(z);
+                }
+                z
+            });
+            cubic(row, self.dy)
         });
-        cubic(row, dy)
-    });
-    cubic(rows, dx).max(lo).min(hi)
+        cubic(rows, self.dx).max(lo).min(hi)
+    }
 }
 
 impl Heights {

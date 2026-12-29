@@ -47,6 +47,7 @@ impl World2 {
             .map(|p| p.dimension.build_limits())
             .unwrap_or((0, 256));
         json!({
+            "upIs":s.string_field(w,"upIs").unwrap_or(if version<1 {"WEST"} else {"NORTH"}),
             "name":self.name,"spawnPoint":self.spawn,"spawnPointDimension":spawn_anchor,
             "minHeight":s.int(w,"minHeight",lo),"maxHeight":s.int(w,"maxheight",hi),
             "gameType":game,"difficulty":s.int(w,"difficulty",if version<2 && game=="HARDCORE"{3}else{2}),
@@ -66,6 +67,14 @@ impl World2 {
         match key {
             "minHeight" => s.set_field(w, key, Number(int()?.into()))?,
             "maxHeight" => s.set_field(w, "maxheight", Number(int()?.into()))?,
+            "upIs" => {
+                let name = v.as_str().ok_or("direction required")?;
+                if !matches!(name, "NORTH" | "SOUTH" | "WEST" | "EAST") {
+                    return Err("invalid world orientation".into());
+                }
+                let value = s.text_node(name);
+                s.set_field(w, key, Ref(value))?;
+            }
             "name" => self.name = v.as_str().ok_or("name required")?.into(),
             "spawnPoint" => self.spawn = serde_json::from_value(v.clone())?,
             "spawnPointDimension" => {
@@ -270,6 +279,68 @@ impl World2 {
         s.set_field(h, key, field)?;
         if matches!(key, "border" | "wallType" | "borderLevel" | "borderSize") {
             d.border = Border::load(s, h)?;
+        }
+        Ok(())
+    }
+}
+
+impl World2 {
+    /// Dimension.transform places the upper left of the transformed image
+    /// bounds at the new offset. A missing image disables only that overlay.
+    pub fn transform_overlays(
+        &mut self,
+        anchor: &Anchor,
+        turns: u8,
+        dx: i32,
+        dy: i32,
+        scale: f32,
+    ) -> Result<()> {
+        let h = self
+            .dimensions
+            .get(anchor)
+            .ok_or("unknown dimension")?
+            .source;
+        let s = &mut self.stream;
+        let overlays = s.reference(h, "overlays");
+        if overlays == Handle::default() {
+            return Ok(());
+        }
+        for overlay in s.list(overlays)? {
+            let x = s.int(overlay, "offsetX", 0);
+            let y = s.int(overlay, "offsetY", 0);
+            let (a, b) = if turns == 0 && scale == 1. {
+                (x.wrapping_add(dx), y.wrapping_add(dy))
+            } else {
+                let file = s.reference(overlay, "file");
+                let Some((w, h)) = s
+                    .string_field(file, "path")
+                    .and_then(|p| image::image_dimensions(p).ok())
+                else {
+                    s.set_field(overlay, "enabled", Number(0))?;
+                    continue;
+                };
+                let old = s.real(overlay, "scale", 1.) as f32;
+                s.set_field(overlay, "scale", Float((old * scale).into()))?;
+                let transform = |x: i32, y: i32| match turns {
+                    1 => (!y, x),
+                    2 => (!x, !y),
+                    3 => (y, !x),
+                    _ => (
+                        crate::tile::round_height(x as f32 * scale),
+                        crate::tile::round_height(y as f32 * scale),
+                    ),
+                };
+                let end = |start: i32, n: u32| {
+                    start
+                        .wrapping_add(crate::tile::round_height(n as f32 * old))
+                        .wrapping_sub(1)
+                };
+                let (u, v) = transform(x, y);
+                let (p, q) = transform(end(x, w), end(y, h));
+                (u.min(p), v.min(q))
+            };
+            s.set_field(overlay, "offsetX", Number(a.into()))?;
+            s.set_field(overlay, "offsetY", Number(b.into()))?;
         }
         Ok(())
     }

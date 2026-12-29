@@ -2,10 +2,7 @@
 //! A Tile is a script object in its own right. Until Dimension.addTile,
 //! reuse the normal cell and layer operations on an isolated one-tile grid.
 use super::*;
-use wp_slope::{
-    dimension::{Dimension, Realm},
-    tile::FLOOD_WITH_LAVA,
-};
+use wp_slope::dimension::{Dimension, Realm};
 
 #[derive(Default)]
 pub(super) struct Detached {
@@ -20,6 +17,13 @@ impl Detached {
         self.next += 1;
         self.slots.insert(slot, (wi, d));
         json!(slot)
+    }
+    pub(super) fn store_tile(&mut self, wi: usize, tile: wp_slope::tile::Tile) -> Value {
+        let (min, max) = tile.build_limits();
+        let (x, y) = (tile.x, tile.y);
+        let mut d = Dimension::new(Realm::Normal, 0, min, max);
+        d.insert_tile(tile);
+        json!([self.store(wi, d), x, y])
     }
     pub(super) fn release(&mut self, i: usize) {
         self.slots.remove(&i);
@@ -63,21 +67,15 @@ impl Host {
                 .ok_or("unknown compiled theme")?;
             let water: i32 = serde_json::from_value(a[5].clone())?;
             let lava = a[6].as_bool().ok_or("expected lava flag")?;
-            // HeightMapTileFactory.createTile narrows to float before clamping,
-            // then applies the theme after water and lava for each column.
-            for u in 0..128 {
-                for v in 0..128 {
-                    let bx = x.wrapping_shl(7).wrapping_add(u as i32);
-                    let by = y.wrapping_shl(7).wrapping_add(v as i32);
-                    let height = (map.sample(bx, by) as f32).clamp(min as f32, (max - 1) as f32);
-                    t.set_height(u, v, height);
-                    t.set_water_level(u, v, water);
-                    if lava {
-                        t.set_value(FLOOD_WITH_LAVA, u, v, 1);
-                    }
-                    theme.apply(t, u, v);
-                }
+            wp_slope::world_io::scaling::Factory {
+                min,
+                max,
+                water,
+                lava,
+                map,
+                theme,
             }
+            .fill(t);
         }
         Ok(self.detached.store(wi, d))
     }

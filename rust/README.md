@@ -54,6 +54,13 @@ exporter's orientation rules. As in WorldPainter, skewed objects do not expose
 entity or tile entity lists. These constructors currently require a model
 loaded by the engine.
 
+Scripts can use `CoordinateTransform` and `Translation` with points, rectangles,
+height maps, tiles, dimensions and worlds. As in WorldPainter, scaling applies
+to dimensions and worlds, while individual tiles support quarter turns and
+translations. Dimension scaling currently requires a height map tile factory
+with a supported theme. Progress callbacks report completion per dimension.
+They cannot interrupt a native transformation partway through a dimension.
+
 The preview bindings support detail tiles, ARGB image buffers, bilinear scaling
 and PNG output. They implement a subset of Java2D. Pixel equivalence with
 WorldPainter has not been verified.

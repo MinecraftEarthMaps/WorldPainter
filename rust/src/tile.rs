@@ -374,3 +374,83 @@ impl Tile {
         !self.bit(READ_ONLY, x, y) && !self.bit(NOT_PRESENT, x, y)
     }
 }
+
+// Tile.transform rotates around the boundary between block -1 and 0.
+// Complementing an i32 implements -v-1, including at Java's integer limits.
+impl Tile {
+    pub fn transformed(
+        &self,
+        stream: &mut crate::object_stream::Stream,
+        turns: u8,
+        dx: i32,
+        dy: i32,
+    ) -> crate::anvil::Result<Self> {
+        use crate::object_stream::Field::Number;
+        if turns > 3 || (turns != 0 && (dx != 0 || dy != 0)) {
+            return Err("Expected a quarter turn rotation or translation".into());
+        }
+        let transform = |x: i32, y: i32| match turns {
+            1 => (!y, x),
+            2 => (!x, !y),
+            3 => (y, !x),
+            _ => (x.wrapping_add(dx), y.wrapping_add(dy)),
+        };
+        let (x, y) = transform(self.x << 7, self.y << 7);
+        let mut out = if turns == 0 {
+            Self {
+                x: x >> 7,
+                y: y >> 7,
+                ..self.clone()
+            }
+        } else {
+            let mut target = Self::new(x >> 7, y >> 7, self.min, self.max);
+            let local = |u: usize, v: usize| {
+                let (a, b) = transform(u as i32, v as i32);
+                (a as usize & (SIZE - 1), b as usize & (SIZE - 1))
+            };
+            for v in 0..SIZE {
+                for u in 0..SIZE {
+                    let (a, b) = local(u, v);
+                    target.set_raw_height(a, b, self.raw_height(u, v));
+                    target.set_water_level(a, b, self.water_level(u, v));
+                    target.set_terrain(a, b, self.terrain(u, v));
+                }
+            }
+            // Skip defaults even if a painted layer was later cleared.
+            for (&layer, bytes) in &self.layers {
+                let step = if layer.size == DataSize::BitPerChunk {
+                    16
+                } else {
+                    1
+                };
+                for v in (0..SIZE).step_by(step) {
+                    for u in (0..SIZE).step_by(step) {
+                        let (offset, shift, mask) = layer.address(u, v);
+                        let value = (bytes[offset] >> shift) & mask;
+                        if value != layer.default {
+                            let (a, b) = local(u, v);
+                            target.set_value(layer, a, b, value);
+                        }
+                    }
+                }
+            }
+            target
+        };
+        // Java copies the seed set shallowly. Seed.transform mutates each
+        // shared location, leaving its vertical coordinate unchanged.
+        out.seeds = if self.seeds == Default::default() {
+            self.seeds
+        } else {
+            stream.copy_object(self.seeds)?
+        };
+        for seed in stream.set_elements(self.seeds)? {
+            let pos = stream.reference(seed, "location");
+            let x = stream.number(pos, "x").ok_or("missing seed x")? as i32;
+            let y = stream.number(pos, "y").ok_or("missing seed y")? as i32;
+            let (a, b) = transform(x, y);
+            stream.set_field(pos, "x", Number(a.into()))?;
+            stream.set_field(pos, "y", Number(b.into()))?;
+        }
+        Ok(out)
+    }
+}

@@ -216,6 +216,7 @@ globalThis.__themes=function(call,Terrain,HashMap,ArrayList,wrapLayer,dimensionI
             }
             return this.map;
         }
+        transform(transform) { this.setHeightMap(transform.transform(this.getHeightMap())); }
         setHeightMap(map) {
             if (!(map instanceof AbstractHeightMap)) throw new TypeError("Expected HeightMap");
             this.map=map;

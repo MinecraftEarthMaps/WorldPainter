@@ -10,6 +10,7 @@ mod layer_settings;
 pub mod platform;
 mod properties;
 mod save;
+pub mod scaling;
 pub mod script_combined;
 pub mod script_custom;
 pub mod script_heights;

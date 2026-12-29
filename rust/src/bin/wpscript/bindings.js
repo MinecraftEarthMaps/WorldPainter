@@ -116,6 +116,12 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     class Tile {
         constructor(x,y,min,max) { return newTile(null,x,y,min,max); }
         getClass() { return Tile; }
+        transform(t) {
+            if (t.isScaling()) throw new Error("Scaling tiles not supported");
+            const [slot,x,y] = this.invoke("tileTransform",[this.x,this.y,t.turns,t.dx,t.dy]);
+            const copy = Object.assign(Object.create(Tile.prototype),{x,y});
+            return detach(copy,dimensionIds.get(this.d)[0],slot);
+        }
         equals(other) { return other instanceof Tile && other.x===this.x && other.y===this.y; }
         hashCode() { return (Math.imul(17,119+this.x)+this.y)|0; }
         toString() { return "Tile[x="+this.x+",y="+this.y+"]"; }
@@ -477,6 +483,29 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         const tiles = new Map();
         let revision=0;
         api.getTileCount=()=>invoke("tileCount");
+        api.transform = (t,progress) => {
+            progress?.setMessage("transforming "+api.getName()+"...");
+            const factory=api.getTileFactory();
+            const base=factory?.getHeightMap();
+            const mapped=base && t.transform(base);
+            let scaling=null;
+            if (t.isScaling()) {
+                if (!base) throw new Error("Scaling requires a tile factory");
+                const theme=factory.getTheme();
+                mapped.setSeed(factory.getSeed());
+                theme.setSeed(factory.getSeed());
+                scaling=[t.getScale(),factory.getMinHeight(),factory.getMaxHeight(),theme.getWaterHeight(),
+                    factory.isFloodWithLava(),base.nativeId(),mapped.nativeId(),theme.compiledId(world)];
+            }
+            const retained=Array.from(tiles.values(),tile=>[tile.x,tile.y]);
+            const originals=invoke("transformTiles",[t.turns,t.dx,t.dy],retained,scaling);
+            for (const [slot,x,y] of originals) detach(tiles.get(x+","+y),world,slot);
+            tiles.clear();
+            revision++;
+            if (mapped) factory.setHeightMap(mapped);
+            invoke("transformOverlays",[t.turns,t.dx,t.dy,t.scale]);
+            progress?.setProgress(1);
+        };
         api.addTile = t => {
             if (!(t instanceof Tile)) throw new TypeError("Expected a Tile");
             const [owner]=dimensionIds.get(t.d);
@@ -918,6 +947,26 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             },
             getDifficulty: () => props.difficulty,
             setDifficulty(n) { update("difficulty",Number(n)); props.difficulty = Number(n); },
+            getUpIs: () => Direction.valueOf(props.upIs),
+            setUpIs(direction) {
+                update("upIs",direction.name());
+                props.upIs=direction.name();
+            },
+            transform(first,second,third) {
+                if (first instanceof Anchor) {
+                    world.getDimension(first).transform(second,third);
+                    if (first.equals(Anchor.NORMAL_DETAIL)) world.setSpawnPoint(second.transform(spawn));
+                    return;
+                }
+                const all=world.getDimensions();
+                all.forEach((d,i)=>d.transform(first,second && {
+                    setMessage:message=>second.setMessage(message),
+                    setProgress:f=>second.setProgress(Math.fround((i+f)/all.length))
+                }));
+                world.setSpawnPoint(first.transform(spawn));
+                world.setUpIs(first.inverseTransform(world.getUpIs()));
+            },
+            clearLayerData(layer) { for (const d of world.getDimensions()) d.clearLayerData(layer); },
             getSpawnPoint: () => spawn,
             setSpawnPoint(p) {
                 update("spawnPoint",coordinates(p));
@@ -1964,6 +2013,79 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         get class() { return this; },
         parse:str=>Direction.valueOf(String(str).toUpperCase())
     });
+    const halfPi = Math.fround(Math.PI/2), twoPi = Math.fround(Math.PI*2);
+    class CoordinateTransform {
+        constructor(turns=0,scale=1,dx=0,dy=0) {
+            Object.assign(this,{turns,scale,dx,dy});
+            Object.freeze(this);
+        }
+        static getScalingInstance(scale) {
+            scale = Math.fround(scale);
+            return scale===1 ? this.NOOP : new CoordinateTransform(0,scale);
+        }
+        isScaling() { return this.scale!==1; }
+        isRotating() { return this.turns!==0; }
+        getScale() { return this.scale; }
+        transformInPlace(p) {
+            const x=p.x|0, y=p.y|0;
+            if (this.isScaling()) {
+                const round = n=>Math.max(-2147483648,Math.min(2147483647,Math.round(Math.fround(n*this.scale))))|0;
+                p.x=round(x); p.y=round(y);
+            } else switch (this.turns) {
+                case 1: p.x=~y; p.y=x; break;
+                case 2: p.x=~x; p.y=~y; break;
+                case 3: p.x=y; p.y=~x; break;
+                default: p.x=(x+this.dx)|0; p.y=(y+this.dy)|0;
+            }
+        }
+        transform(x,y,z) {
+            if (x instanceof heightMaps.Rectangle) {
+                if (this===CoordinateTransform.NOOP) return x;
+                const a=this.transform(x.x,x.y), b=this.transform(x.x+x.width-1,x.y+x.height-1);
+                return new heightMaps.Rectangle(Math.min(a.x,b.x),Math.min(a.y,b.y),
+                    Math.abs((a.x-b.x)|0)+1,Math.abs((a.y-b.y)|0)+1);
+            }
+            if (x instanceof heightMaps.AbstractHeightMap) {
+                if (this===CoordinateTransform.NOOP) return x;
+                if (this.isScaling()) return x.scaled(this.scale);
+                const builder=heightMaps.TransformingHeightMap.build().withHeightMap(x).withName(x.getName());
+                return (this.isRotating() ? builder.withRotation(Math.fround(halfPi*this.turns)) :
+                    builder.withOffset(this.dx,this.dy)).now();
+            }
+            if (x instanceof Point || x instanceof Point3i) return this.transform(x.x,x.y,x.z);
+            if (typeof x?.ordinal==="function") return x.rotate(this.turns);
+            const point = z===undefined ? new Point(x,y) : new Point3i(x,y,z|0);
+            this.transformInPlace(point);
+            return point;
+        }
+        inverseTransform(direction) { return direction.rotate(-this.turns); }
+        transformScalar(value) { return Math.fround(Math.fround(value)*this.scale); }
+        transformAngle(angle) {
+            angle=Math.fround(angle);
+            if (!this.turns) return angle;
+            const delta=[0,-halfPi,2*halfPi,halfPi][this.turns];
+            angle=Math.fround(angle+delta);
+            // Each step in CoordinateTransform is a Java float operation.
+            const step=this.turns===1 ? twoPi : -twoPi;
+            while (this.turns===1 ? angle<0 : angle>=twoPi) {
+                const next=Math.fround(angle+step);
+                if (next===angle) break;
+                angle=next;
+            }
+            return angle;
+        }
+    }
+    CoordinateTransform.NOOP=new CoordinateTransform();
+    CoordinateTransform.ROTATE_CLOCKWISE_90_DEGREES=new CoordinateTransform(1);
+    CoordinateTransform.ROTATE_180_DEGREES=new CoordinateTransform(2);
+    CoordinateTransform.ROTATE_CLOCKWISE_270_DEGREES=new CoordinateTransform(3);
+    class Translation extends CoordinateTransform {
+        constructor(dx,dy) {
+            dx|=0; dy|=0;
+            if (!dx && !dy) throw new Error("dx and dy may not both be zero");
+            super(0,1,dx,dy);
+        }
+    }
     const orientations = new WeakMap();
     function orient(material,spec) {
         let cache = orientations.get(material);
@@ -3329,6 +3451,8 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         ["org.pepsoft.worldpainter.plugins.CustomObjectManager", CustomObjectManager],
         ["org.pepsoft.worldpainter.Terrain", Terrain],
         ["org.pepsoft.worldpainter.Tile", Tile],
+        ["org.pepsoft.worldpainter.CoordinateTransform", CoordinateTransform],
+        ["org.pepsoft.worldpainter.Translation", Translation],
         ["java.awt.Point",Point],
         ["org.mcearthmaps.ForestFloor", {apply(d, ...args) { d.forestFloor(...args); }}],
         ["java.awt.Color", Color],

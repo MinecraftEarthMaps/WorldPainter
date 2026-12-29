@@ -1374,6 +1374,110 @@ impl Host {
                 let world = self.worlds.get_mut(wi).ok_or("unknown world")?;
                 let anchor: Anchor = serde_json::from_value(a[2].clone())?;
                 let detached = a[2].get("detached").map(index).transpose()?;
+                if method == "transformTiles" {
+                    let (turns, dx, dy): (u8, i32, i32) = serde_json::from_value(a[4].clone())?;
+                    let retained: std::collections::HashSet<(i32, i32)> =
+                        serde_json::from_value(a[5].clone())?;
+                    let scaled = if !a[6].is_null() {
+                        let (scale, min, max, water, lava, original, map, theme): (
+                            f32,
+                            i32,
+                            i32,
+                            i32,
+                            bool,
+                            usize,
+                            usize,
+                            usize,
+                        ) = serde_json::from_value(a[6].clone())?;
+                        let (_, theme) = self
+                            .compiled_themes
+                            .get(theme)
+                            .and_then(Option::as_ref)
+                            .filter(|(owner, _)| *owner == wi)
+                            .ok_or("unknown compiled theme")?;
+                        let factory = wp_slope::world_io::scaling::Factory {
+                            min,
+                            max,
+                            water,
+                            lava,
+                            map: self.height_maps.get(map)?,
+                            theme,
+                        };
+                        Some(world.scaled_tiles(
+                            &anchor,
+                            scale,
+                            self.height_maps.get(original)?,
+                            factory,
+                        )?)
+                    } else {
+                        None
+                    };
+                    let d = &mut world
+                        .dimensions
+                        .get_mut(&anchor)
+                        .ok_or("unknown dimension")?
+                        .dimension;
+                    let mut originals = Vec::new();
+                    let coords = d.ordered_tiles();
+                    let replacement = if let Some(scaled) = scaled {
+                        scaled
+                    } else {
+                        let mut replacement = Vec::with_capacity(coords.len());
+                        let mut seen = std::collections::HashSet::new();
+                        for &(x, y) in &coords {
+                            let t = d.tile(x, y).ok_or("missing tile")?.transformed(
+                                &mut world.stream,
+                                turns,
+                                dx,
+                                dy,
+                            )?;
+                            if !seen.insert((t.x, t.y)) {
+                                return Err("Tile already set".into());
+                            }
+                            replacement.push(t);
+                        }
+                        replacement
+                    };
+                    // A script can retain old Tile objects after Dimension
+                    // replaces its entire grid, even at unchanged coordinates.
+                    for pos in coords {
+                        let old = d.remove_tile(pos.0, pos.1).ok_or("missing original tile")?;
+                        if retained.contains(&pos) {
+                            originals.push(self.detached.store_tile(wi, old));
+                        }
+                    }
+                    for tile in replacement {
+                        d.insert_tile(tile);
+                    }
+                    return Ok(json!(originals));
+                }
+                if method == "transformOverlays" {
+                    let (turns, dx, dy, scale): (u8, i32, i32, f32) =
+                        serde_json::from_value(a[4].clone())?;
+                    return world
+                        .transform_overlays(&anchor, turns, dx, dy, scale)
+                        .map(|_| Value::Null);
+                }
+                if method == "tileTransform" {
+                    let d = if let Some(id) = detached {
+                        &*self.detached.get(id, wi)?
+                    } else {
+                        &world
+                            .dimensions
+                            .get(&anchor)
+                            .ok_or("unknown dimension")?
+                            .dimension
+                    };
+                    let (x, y, turns, dx, dy): (i32, i32, u8, i32, i32) =
+                        serde_json::from_value(a[4].clone())?;
+                    let tile = d.tile(x, y).ok_or("missing tile")?.transformed(
+                        &mut world.stream,
+                        turns,
+                        dx,
+                        dy,
+                    )?;
+                    return Ok(self.detached.store_tile(wi, tile));
+                }
                 if method == "tileClearCell" {
                     let d = if let Some(id) = detached {
                         self.detached.get(id, wi)?

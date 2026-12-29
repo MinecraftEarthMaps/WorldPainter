@@ -362,8 +362,11 @@ impl World2 {
                 .string_field(platform, "id")
                 .ok_or("missing platform id")?;
             let platform = graph.get(id)?;
-            for (k, v) in [("platform", platform), ("upIs", graph.get("north")?)] {
-                graph.s.set_field(source, k, Ref(v))?;
+            graph.s.set_field(source, "platform", Ref(platform))?;
+            if graph.s.reference(source, "upIs") == Handle::default() {
+                graph
+                    .s
+                    .set_field(source, "upIs", Ref(graph.get("north")?))?;
             }
             if graph.s.reference(source, "borderSettings") == Handle::default() {
                 graph
