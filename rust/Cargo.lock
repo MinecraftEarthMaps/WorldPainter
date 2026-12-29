@@ -533,6 +533,7 @@ dependencies = [
  "cesu8",
  "fastnbt",
  "flate2",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

@@ -21,8 +21,8 @@ use std::{
 
 pub(crate) const MC_26_1: i32 = 4786;
 
-fn write_nbt(path: &Path, tag: &Value) -> Result<()> {
-    let mut gz = GzEncoder::new(File::create(path)?, Compression::default());
+fn write_nbt(file: &File, tag: &Value) -> Result<()> {
+    let mut gz = GzEncoder::new(file, Compression::default());
     fastnbt::to_writer(&mut gz, tag)?;
     gz.finish()?;
     Ok(())
@@ -475,10 +475,28 @@ impl World2 {
         fs::create_dir(path)?;
         let lock = path.join("session.lock");
         fs::write(&lock, (time.as_millis() as i64).to_be_bytes())?;
+        self.write_height_pack(path, limits)?;
+        // Hold the same exclusive record lock as Java FileChannel.lock()
+        // until the final session timestamp has been written. Unix flock
+        // locks are independent of Java's fcntl locks.
+        let level_file = File::create_new(path.join("level.dat"))?;
+        #[cfg(unix)]
+        rustix::fs::fcntl_lock(&level_file, rustix::fs::FlockOperation::LockExclusive)?;
+        #[cfg(not(unix))]
+        level_file.lock()?;
+        write_nbt(&level_file, &level)?;
         if version == 0 {
             crate::numbered::height_files(path, limits.1)?;
         }
-        self.write_data_packs(path, limits, options, &mut pending)?;
+        if let Some(generation) = generation {
+            let dir = path.join("data/minecraft");
+            fs::create_dir_all(&dir)?;
+            write_nbt(
+                &File::create_new(dir.join("world_gen_settings.dat"))?,
+                &generation,
+            )?;
+        }
+        self.copy_data_packs(path, options, &mut pending)?;
         let mut used = BTreeSet::new();
         for (a, project) in &self.dimensions {
             if !options.includes(a.dim) {
@@ -631,16 +649,11 @@ impl World2 {
         }) {
             pending.insert(format!("unused floor dimension {a:?}"));
         }
-        if let Some(generation) = generation {
-            let dir = path.join("data/minecraft");
-            fs::create_dir_all(&dir)?;
-            write_nbt(&dir.join("world_gen_settings.dat"), &generation)?;
-        }
-        write_nbt(&path.join("level.dat"), &level)?;
         fs::write(
             lock,
             (SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as i64).to_be_bytes(),
         )?;
+        drop(level_file);
         Ok(ExportReport {
             dimensions,
             pending,

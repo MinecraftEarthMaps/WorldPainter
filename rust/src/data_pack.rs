@@ -76,16 +76,8 @@ fn height_pack(path: &Path, version: i32, min: i32, max: i32) -> Result<()> {
 }
 
 impl World2 {
-    pub(crate) fn write_data_packs(
-        &self,
-        dir: &Path,
-        limits: (i32, i32),
-        options: &crate::export_settings::WorldExportSettings,
-        pending: &mut BTreeSet<String>,
-    ) -> Result<()> {
-        let s = &self.stream;
+    pub(crate) fn write_height_pack(&self, dir: &Path, limits: (i32, i32)) -> Result<()> {
         let path = dir.join("datapacks");
-
         // JavaLevel.save checks the resolved level data version. Through
         // 1.17 only a nonstandard maximum triggers a height pack.
         let version = self.export_version()?;
@@ -97,6 +89,18 @@ impl World2 {
         if required {
             height_pack(&path, version, limits.0, limits.1)?;
         }
+        Ok(())
+    }
+
+    pub(crate) fn copy_data_packs(
+        &self,
+        dir: &Path,
+        options: &crate::export_settings::WorldExportSettings,
+        pending: &mut BTreeSet<String>,
+    ) -> Result<()> {
+        let s = &self.stream;
+        let path = dir.join("datapacks");
+
         // Serialized File paths can refer to arbitrary files on the exporting host.
         // Resolve only against files supplied by the caller, including for Windows projects.
         let mut names = BTreeSet::new();
