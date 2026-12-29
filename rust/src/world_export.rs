@@ -69,6 +69,48 @@ impl World2 {
             .find(|(a, _)| a.dim == dim && a.role == "DETAIL" && !a.invert && a.id == 0)
             .map(|(_, d)| d)
     }
+    // World2.readObject moved the world-wide generator to each detail
+    // dimension in version 9. The Nether and End used terrain seeds.
+    pub(crate) fn generator_settings(&self, id: i32, project: &ProjectDimension) -> (&str, i64) {
+        let s = &self.stream;
+        let generator = s.reference(project.source, "generator");
+        if let Some(kind) = s.string_field(generator, "type") {
+            return (
+                kind,
+                s.number(generator, "seed")
+                    .unwrap_or(project.minecraft_seed),
+            );
+        }
+        let version = s.int(self.source, "wpVersion", 0);
+        let seed = if version < 9 && id != 0 {
+            project.dimension.seed()
+        } else {
+            project.minecraft_seed
+        };
+        let kind = match id {
+            1 => "NETHER",
+            2 => "END",
+            _ if version >= 9 => "LARGE_BIOMES",
+            _ => s.string_field(self.source, "generator").unwrap_or_else(|| {
+                let factory = s.reference(project.source, "tileFactory");
+                let theme = if s.int(factory, "version", 0) < 1 {
+                    factory
+                } else {
+                    s.reference(factory, "theme")
+                };
+                let low = version < 1
+                    && s.class_name(factory)
+                        == Some("org.pepsoft.worldpainter.HeightMapTileFactory")
+                    && s.int(theme, "waterHeight", 62) < 32;
+                if low || s.string_field(self.source, "generatorName") == Some("FLAT") {
+                    "FLAT"
+                } else {
+                    "DEFAULT"
+                }
+            }),
+        };
+        (kind, seed)
+    }
     fn level_tags(&self, options: &WorldExportSettings, ms: i64) -> Result<(Value, Option<Value>)> {
         let s = &self.stream;
         let w = self.source;
@@ -191,12 +233,13 @@ impl World2 {
                 .detail(id)
                 .map(|d| s.reference(d.source, "generator"))
                 .unwrap_or_default();
+            let (kind, generator_seed) = self
+                .detail(id)
+                .map(|d| self.generator_settings(id, d))
+                .unwrap_or((default_generator, seed));
             // The dimension type identifies the destination. JavaLevel selects
             // both noise settings and biome source from the generator itself.
-            let (preset, settings) = match s
-                .string_field(generator, "type")
-                .unwrap_or(default_generator)
-            {
+            let (preset, settings) = match kind {
                 "CUSTOM"
                     if s.class_name(s.reference(generator, "settings"))
                         == Some("org.jnbt.CompoundTag") =>
@@ -222,7 +265,7 @@ impl World2 {
                 other => return Err(format!("unsupported generator {other} for {key}").into()),
             };
             dims.insert(key.to_owned(), {
-                let seed = s.number(generator, "seed").unwrap_or(seed);
+                let seed = generator_seed;
                 if version == 2724 {
                     crate::mc115::dimension(key, settings, seed)
                 } else {

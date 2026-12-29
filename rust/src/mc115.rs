@@ -287,24 +287,10 @@ pub(crate) fn level_settings(
         &surface.dimension,
         s.roof_type(surface.source),
     );
-    let kind = if border.is_some() {
-        "FLAT"
+    let (kind, seed) = if border.is_some() {
+        ("FLAT", surface.minecraft_seed)
     } else {
-        s.string_field(generator, "type")
-            .or_else(|| s.string_field(w.source, "generator"))
-            .unwrap_or_else(|| {
-                if s.string_field(w.source, "generatorName") == Some("FLAT") {
-                    "FLAT"
-                } else {
-                    "DEFAULT"
-                }
-            })
-    };
-    let seed = if border.is_some() {
-        surface.minecraft_seed
-    } else {
-        s.number(generator, "seed")
-            .unwrap_or(surface.minecraft_seed)
+        w.generator_settings(0, surface)
     };
     data.remove("WorldGenSettings");
     data.insert("RandomSeed".into(), Value::Long(seed));
