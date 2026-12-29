@@ -7,3 +7,7 @@ license = "GPL-3.0-or-later"
 [dependencies]
 fastnbt = "2.7.1"
 flate2 = "1.2.0"
+jni = "0.21.1"
+
+[lib]
+crate-type = ["rlib", "cdylib"]

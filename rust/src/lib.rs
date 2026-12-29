@@ -38,3 +38,5 @@ fn diagonal() {
     slopes(&h, 3, &mut out);
     assert_eq!(out[4], 4. / 8f32.sqrt());
 }
+
+mod compositor;

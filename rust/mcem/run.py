@@ -26,6 +26,8 @@ def export(root, dest, native):
            '-Dorg.pepsoft.worldpainter.threads=1', f'-Djava.library.path={here}/target/release',
            f'-Duser.home={dest}/home', '-cp', os.pathsep.join(map(str, classes+jars)),
            'org.pepsoft.worldpainter.tools.ScriptingTool', *args]
+    if native:
+        cmd.insert(1, '-Dmcem.native=true')
     with (dest / 'export.log').open('w') as log:
         start = time.perf_counter()
         subprocess.run(cmd, cwd=recipe['cwd'], env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
