@@ -261,5 +261,6 @@ impl Object {
         Ok(())
     }
 }
+pub mod layer;
 pub mod render;
 pub mod transform;

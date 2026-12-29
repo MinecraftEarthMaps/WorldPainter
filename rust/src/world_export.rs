@@ -201,6 +201,7 @@ impl World2 {
                     s.class_name(*key).and_then(|n| n.rsplit('.').next()),
                     Some(
                         "Resources"
+                            | "Bo2Layer"
                             | "PineForest"
                             | "DeciduousForest"
                             | "SwampLand"
@@ -220,6 +221,11 @@ impl World2 {
                 custom_biomes: project.custom_biomes.clone(),
             };
             let mut second_pass = crate::trees::TreesExporter::load(s, h, d)?;
+            second_pass.extend(crate::objects::layer::Bo2LayerExporter::load(
+                self,
+                d,
+                &mut palette,
+            )?);
             let properties = crate::lighting::BlockPropertiesCalculator::load(s, h);
             let stats = export_regions(
                 &mut factory,

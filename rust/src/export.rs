@@ -56,6 +56,15 @@ pub enum Stage {
 }
 pub trait SecondPassLayerExporter {
     fn priority(&self) -> i32;
+    fn export_index(&self) -> Option<i32> {
+        None
+    }
+    fn margin(&self) -> i32 {
+        1
+    }
+    fn finish(&mut self, _: &Dimension, _: &mut Region, _: &mut NamedPalette) -> Result<()> {
+        Ok(())
+    }
     fn supports(&self, stage: Stage) -> bool;
     fn render(
         &mut self,
@@ -103,7 +112,13 @@ pub fn export_regions(
     mut save: impl FnMut(&mut Region, &mut NamedPalette) -> Result<()>,
 ) -> Result<ExportStats> {
     let mut stats = ExportStats::default();
-    layers.sort_by_key(|l| l.priority());
+    layers.sort_by_key(|l| {
+        (
+            l.export_index().is_none(),
+            l.export_index().unwrap_or(l.priority()),
+        )
+    });
+    let margin = layers.iter().map(|l| l.margin()).max().unwrap_or(1).max(1);
     for (rx, rz) in regions(factory.dimension, selection) {
         let mut region = Region {
             coords: (rx, rz),
@@ -116,20 +131,37 @@ pub fn export_regions(
         };
         let (ox, oz) = (origin(rx)?, origin(rz)?);
         let before = stats.chunks;
-        for x in ox - 1..=ox + 32 {
-            for z in oz - 1..=oz + 32 {
-                if selection.is_some_and(|s| !s.contains(&(x >> 3, z >> 3))) {
-                    continue;
+        // Large objects can reach past the default one-chunk border. Limit the
+        // expanded pass to present tiles and retain chunk X/Y iteration order.
+        let mut candidates = Vec::new();
+        let x0 = ox.saturating_sub(margin);
+        let z0 = oz.saturating_sub(margin);
+        let x1 = (ox + 31).saturating_add(margin);
+        let z1 = (oz + 31).saturating_add(margin);
+        for tile in factory.dimension.tiles() {
+            let (tx, tz) = (tile.x * 8, tile.y * 8);
+            if tx > x1 || tx + 7 < x0 || tz > z1 || tz + 7 < z0 {
+                continue;
+            }
+            for x in x0.max(tx)..=x1.min(tx + 7) {
+                for z in z0.max(tz)..=z1.min(tz + 7) {
+                    candidates.push((x, z));
                 }
-                if let Some(chunk) = factory.create_chunk(x, z, palette)? {
-                    if region.owns(x, z) {
-                        stats.chunks += 1;
-                        stats.land_area += u64::from(chunk.land_area);
-                        stats.water_area += u64::from(chunk.water_area);
-                        stats.surface_area += 256;
-                    }
-                    region.chunks.insert((x, z), chunk);
+            }
+        }
+        candidates.sort_unstable();
+        for (x, z) in candidates {
+            if selection.is_some_and(|s| !s.contains(&(x >> 3, z >> 3))) {
+                continue;
+            }
+            if let Some(chunk) = factory.create_chunk(x, z, palette)? {
+                if region.owns(x, z) {
+                    stats.chunks += 1;
+                    stats.land_area += u64::from(chunk.land_area);
+                    stats.water_area += u64::from(chunk.water_area);
+                    stats.surface_area += 256;
                 }
+                region.chunks.insert((x, z), chunk);
             }
         }
         if stats.chunks == before {
@@ -139,6 +171,14 @@ pub fn export_regions(
             for layer in layers.iter_mut().filter(|l| l.supports(stage)) {
                 layer.render(stage, factory.dimension, &mut region, palette)?;
             }
+        }
+        for layer in layers.iter_mut() {
+            layer.finish(factory.dimension, &mut region, palette)?;
+        }
+        if margin > 1 {
+            region.chunks.retain(|&(x, z), _| {
+                (ox - 1..=ox + 32).contains(&x) && (oz - 1..=oz + 32).contains(&z)
+            });
         }
         save(&mut region, palette)?;
     }
