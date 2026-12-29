@@ -89,6 +89,26 @@ impl Transform {
             .map(|i| SIDES[self.angle(i as i32, 4) as usize])
     }
     fn shape(self, value: &str) -> String {
+        // Material only assigns orientation schemes to these exact values.
+        if !matches!(
+            value,
+            "east_west"
+                | "north_south"
+                | "north_east"
+                | "north_west"
+                | "south_east"
+                | "south_west"
+                | "ascending_north"
+                | "ascending_south"
+                | "ascending_east"
+                | "ascending_west"
+                | "inner_left"
+                | "inner_right"
+                | "outer_left"
+                | "outer_right"
+        ) {
+            return value.into();
+        }
         if let Some(side) = value.strip_prefix("ascending_").and_then(|s| self.side(s)) {
             return format!("ascending_{side}");
         }
@@ -203,7 +223,7 @@ impl Transform {
                 "rotation" => value
                     .parse::<i32>()
                     .ok()
-                    .filter(|i| (0..16).contains(i))
+                    .filter(|i| (0..16).contains(i) && i.to_string() == value)
                     .map(|i| self.angle(i, 16).to_string())
                     .unwrap_or_else(|| value.into()),
                 "shape" => self.shape(value),
