@@ -128,6 +128,9 @@ pub fn packed(
 
 #[derive(Default)]
 pub struct ChunkData {
+    // Source dimensions may assign different names to the same custom ID.
+    // Keys are cell offsets from the chunk bottom, in Y/Z/X order.
+    pub(crate) biome_names: HashMap<i32, String>,
     // Transient view used by InvertedChunk during ceiling feature passes.
     pub(crate) biome_axis: Option<i32>,
     pub(crate) column_ids: Option<Box<[u8; 256]>>,
@@ -192,8 +195,14 @@ impl AnvilWriter {
             )?;
             let mut names = Vec::new();
             let mut ids = Vec::with_capacity(64);
-            for &id in c.biomes[base / 4..base / 4 + 4].iter().flatten() {
+            for (i, &id) in c.biomes[base / 4..base / 4 + 4]
+                .iter()
+                .flatten()
+                .enumerate()
+            {
+                let cell = (base * 4 + i) as i32;
                 let name = modern_id(id)
+                    .or_else(|| extra.biome_names.get(&cell).map(String::as_str))
                     .or_else(|| self.custom_biomes.get(&id).map(String::as_str))
                     .ok_or_else(|| format!("unregistered biome {id}"))?;
                 let i = names.iter().position(|&n| n == name).unwrap_or_else(|| {

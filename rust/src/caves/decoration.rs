@@ -104,7 +104,7 @@ impl Decorations {
             if let Some(h) = d.int_height_at(x, y) {
                 if z < ((h - d.top_layer.depth(x, y, h)) & !3) {
                     let c = r.chunks.get_mut(&(x >> 4, y >> 4)).unwrap();
-                    c.set_volume_biome(x, y, z, if lush { 175 } else { 174 });
+                    c.set_volume_biome(x, y, z, if lush { 175 } else { 174 }, None);
                 }
             }
         }

@@ -24,6 +24,12 @@ fn sections(map: std::collections::HashMap<i32, ByteArray>) -> Vec<LightSection>
         .collect()
 }
 
+#[derive(Serialize, Deserialize)]
+struct BiomeName {
+    cell: i32,
+    name: String,
+}
+
 // Palette indices are local to the active dimension.
 #[derive(Serialize, Deserialize)]
 struct Record {
@@ -35,6 +41,7 @@ struct Record {
     light: Vec<LightSection>,
     light_on: i8,
     biomes: ByteArray,
+    names: Vec<BiomeName>,
     columns: ByteArray,
     populated: i8,
     land: i32,
@@ -68,6 +75,12 @@ impl Record {
             light: sections(c.nbt.block_light),
             light_on: c.nbt.light_on as i8,
             heights: IntArray::new(c.heights.to_vec()),
+            names: c
+                .nbt
+                .biome_names
+                .into_iter()
+                .map(|(cell, name)| BiomeName { cell, name })
+                .collect(),
             biomes: ByteArray::new(c.biomes.into_iter().flatten().map(|b| b as i8).collect()),
             columns: ByteArray::new(columns),
             populated: c.terrain_populated as i8,
@@ -117,6 +130,7 @@ impl Record {
             water_area: self.water.try_into()?,
             nbt: crate::mc118::ChunkData {
                 column_ids,
+                biome_names: self.names.into_iter().map(|b| (b.cell, b.name)).collect(),
                 sky_light: self.sky.into_iter().map(|s| (s.level, s.values)).collect(),
                 block_light: self
                     .light

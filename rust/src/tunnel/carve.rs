@@ -159,7 +159,7 @@ impl Carve {
                 self.fill.sample(x, y, z as f32)
             };
             if let Some(b) = id {
-                chunk.set_volume_biome(x, y, z, b);
+                chunk.set_volume_biome(x, y, z, b, None);
             }
         }
         if floor == chunk.min {

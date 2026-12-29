@@ -80,7 +80,7 @@ pub struct Chunk {
 impl Chunk {
     /// BiomeUtils writes a 4x4x4 cell. InvertedChunk reflects the cell's
     /// bottom block before converting back to a biome coordinate.
-    pub(crate) fn set_volume_biome(&mut self, x: i32, y: i32, z: i32, id: u8) {
+    pub(crate) fn set_volume_biome(&mut self, x: i32, y: i32, z: i32, id: u8, name: Option<&str>) {
         let height = self.nbt.biome_axis.map_or(z, |axis| axis - (z & !3));
         if !(self.min..self.max).contains(&height) {
             return;
@@ -88,6 +88,15 @@ impl Chunk {
         let level = ((height >> 2) - (self.min >> 2)) as usize;
         let cell = ((x & 15) / 4 + (y & 12)) as usize;
         self.biomes[level][cell] = id;
+        let key = (level * 16 + cell) as i32;
+        if let Some(name) = name {
+            let entry = self.nbt.biome_names.entry(key).or_default();
+            if entry != name {
+                name.clone_into(entry);
+            }
+        } else if !self.nbt.biome_names.is_empty() {
+            self.nbt.biome_names.remove(&key);
+        }
     }
 
     pub fn column_mut(&mut self, x: usize, z: usize) -> &mut [MaterialId] {
