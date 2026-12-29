@@ -1,14 +1,53 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use std::{env, fs::File, io::BufReader, path::Path};
-use wp_slope::{anvil::Result, world_io::World2};
+use wp_slope::{anvil::Result, export_settings::WorldExportSettings, world_io::World2};
+const USAGE: &str = "usage: wp-world PROJECT.world NEW_WORLD_DIRECTORY [--saved-settings | [--dimension ID] [--tile X,Y] [--skip STEP]]
+Repeat --dimension for multiple dimensions (0 overworld, 1 nether, 2 end).
+Repeat --tile for multiple tiles in exactly one dimension.
+Repeat --skip for caves, resources, lighting or leaves.";
+
 fn main() -> Result<()> {
-    let args: Vec<_> = env::args_os().skip(1).collect();
-    let [input, output] = args.as_slice() else {
-        return Err("usage: wp-world PROJECT.world NEW_WORLD_DIRECTORY".into());
-    };
+    let mut args = env::args_os().skip(1);
+    let input = args.next().ok_or(USAGE)?;
+    if input == "--help" || input == "-h" {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    let output = args.next().ok_or(USAGE)?;
+    let mut saved = false;
+    let mut options = WorldExportSettings::default();
+    while let Some(arg) = args.next() {
+        if arg == "--saved-settings" {
+            saved = true;
+            continue;
+        }
+        let value = args.next().ok_or(USAGE)?;
+        let value = value.to_str().ok_or(USAGE)?;
+        match arg.to_str() {
+            Some("--dimension") => {
+                options.dimensions.insert(value.parse()?);
+            }
+            Some("--tile") => {
+                let (x, y) = value.split_once(',').ok_or(USAGE)?;
+                options.tiles.insert((x.parse()?, y.parse()?));
+            }
+            Some("--skip") => {
+                options.skip.insert(value.parse()?);
+            }
+            _ => return Err(USAGE.into()),
+        }
+    }
+    if saved
+        && !(options.dimensions.is_empty() && options.tiles.is_empty() && options.skip.is_empty())
+    {
+        return Err("--saved-settings cannot be combined with explicit selections".into());
+    }
     eprintln!("Partial WorldPainter port. Layer export and post-processing are incomplete.");
     let world = World2::load(BufReader::new(File::open(input)?))?;
-    let report = world.export(Path::new(output))?;
+    if saved {
+        options = world.saved_export_settings()?;
+    }
+    let report = world.export_with_settings(Path::new(&output), &options)?;
     for item in report.pending {
         eprintln!("Incomplete export: {item}");
     }

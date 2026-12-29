@@ -185,6 +185,10 @@ impl PostProcessor {
             leave_plants: s.int(h, "leavePlants", 0) != 0,
         }
     }
+    pub(crate) fn with_skipped_leaves(mut self, skip: bool) -> Self {
+        self.persistent |= skip;
+        self
+    }
     pub fn apply(&self, r: &mut Region, p: &mut NamedPalette) -> Result<()> {
         let keys: Vec<_> = r
             .chunks

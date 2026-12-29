@@ -57,6 +57,7 @@ pub(crate) fn load(
     p: &mut NamedPalette,
     pending: &mut BTreeSet<String>,
     used: &mut BTreeSet<Anchor>,
+    skip_resources: bool,
 ) -> Result<(First, Second)> {
     let s = &w.stream;
     let mut layers = w
@@ -110,8 +111,8 @@ pub(crate) fn load(
         let (mut floor_first, features) = if let Some(project) = custom {
             let floor = &project.dimension;
             (
-                w.first_layers(floor, project.source, p)?,
-                w.feature_layers(floor, project.source, p)?,
+                w.first_layers(floor, project.source, p, skip_resources)?,
+                w.feature_layers(floor, project.source, p, false)?,
             )
         } else {
             (vec![], vec![])

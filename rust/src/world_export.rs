@@ -4,6 +4,7 @@ use crate::{
     anvil::{self, Result},
     chunk_factory::WorldPainterChunkFactory,
     export::{export_with_ceiling, ExportStats},
+    export_settings::{Step, WorldExportSettings},
     materials::NamedPalette,
     mc118::AnvilWriter,
     object_stream::Field,
@@ -30,7 +31,12 @@ impl World2 {
             .find(|(a, _)| a.dim == dim && a.role == "DETAIL" && !a.invert && a.id == 0)
             .map(|(_, d)| d)
     }
-    fn level_tag(&self, ms: i64, pending: &mut BTreeSet<String>) -> Result<Value> {
+    fn level_tag(
+        &self,
+        options: &WorldExportSettings,
+        ms: i64,
+        pending: &mut BTreeSet<String>,
+    ) -> Result<Value> {
         let s = &self.stream;
         let w = self.source;
         let platform = s
@@ -44,25 +50,18 @@ impl World2 {
             _ => return Err(format!("unsupported export platform {platform}").into()),
         };
         let surface = self.detail(0).ok_or("missing overworld detail dimension")?;
-        let [x, z] = self.spawn;
-        let spawn_dim = s.reference(w, "spawnPointDimension");
-        let dim = s.int(spawn_dim, "dim", 0);
-        let d = self.detail(dim).unwrap_or(surface);
-        let mut cell = d.dimension.at(x, z);
-        if cell.is_none_or(|(t, u, v)| t.bit(crate::tile::NOT_PRESENT, u, v)) {
-            cell = self
-                .master(dim)
-                .and_then(|master| master.dimension.at(x >> 4, z >> 4))
-                .or(cell);
-        }
-        let y = cell.map_or(63, |(t, u, v)| t.int_height(u, v).max(t.water_level(u, v))) + 1;
-        let mut root = anvil::level(&self.name, [x, y, z], ms);
+        let mut root = anvil::level(&self.name, options.spawn(self), ms);
         let Value::Compound(tags) = &mut root else {
             unreachable!()
         };
         let Some(Value::Compound(data)) = tags.get_mut("Data") else {
             unreachable!()
         };
+        if !options.includes(0) {
+            for key in ["SpawnX", "SpawnY", "SpawnZ", "SpawnDimension", "Player"] {
+                data.remove(key);
+            }
+        }
         if version >= 3837 {
             data.remove("SpawnDimension");
         }
@@ -173,14 +172,17 @@ impl World2 {
         d: &crate::dimension::Dimension,
         h: crate::object_stream::Handle,
         palette: &mut NamedPalette,
+        skip_resources: bool,
     ) -> Result<Vec<Box<dyn crate::chunk_factory::FirstPassLayerExporter>>> {
         let s = &self.stream;
         let mut out: Vec<Box<dyn crate::chunk_factory::FirstPassLayerExporter>> = Vec::new();
-        if let Some(resources) = crate::resources::ResourcesExporter::load(d, s, h, palette)? {
-            out.push(Box::new(resources));
-        }
-        for pockets in crate::pockets::Pockets::load(self, d, palette)? {
-            out.push(Box::new(pockets));
+        if !skip_resources {
+            if let Some(resources) = crate::resources::ResourcesExporter::load(d, s, h, palette)? {
+                out.push(Box::new(resources));
+            }
+            for pockets in crate::pockets::Pockets::load(self, d, palette)? {
+                out.push(Box::new(pockets));
+            }
         }
         for cover in crate::ground_cover::GroundCover::load(self, d, palette)? {
             out.push(Box::new(cover));
@@ -198,10 +200,13 @@ impl World2 {
         d: &crate::dimension::Dimension,
         h: crate::object_stream::Handle,
         palette: &mut NamedPalette,
+        skip_caves: bool,
     ) -> Result<Vec<Box<dyn crate::export::SecondPassLayerExporter>>> {
         let s = &self.stream;
         let mut second_pass = crate::trees::TreesExporter::load(s, h, d)?;
-        second_pass.extend(crate::caves::Carver::load(s, h, d)?);
+        if !skip_caves {
+            second_pass.extend(crate::caves::Carver::load(s, h, d)?);
+        }
         second_pass.extend(crate::surface_layers::load(self, h, d)?);
         second_pass.extend(crate::plants::PlantLayer::load(self, d)?);
         if let Some(river) = crate::river::River::load(d, palette)? {
@@ -223,6 +228,7 @@ impl World2 {
     }
     fn passes<'a>(
         &self,
+        options: &WorldExportSettings,
         project: &ProjectDimension,
         anchor: &crate::world_io::Anchor,
         pending: &mut BTreeSet<String>,
@@ -241,7 +247,7 @@ impl World2 {
         factory.subsurface_relative = s.string_field(h, "subsurfaceLayerAnchor") == Some("TERRAIN");
         let mut palette = NamedPalette::new(d.seed());
         palette.load_custom(self)?;
-        for layer in self.first_layers(d, h, &mut palette)? {
+        for layer in self.first_layers(d, h, &mut palette, options.skips(Step::Resources))? {
             factory.add_exporter(layer);
         }
         factory.roof = match s.string_field(h, "roofType") {
@@ -249,24 +255,46 @@ impl World2 {
             Some("BARIER") => Some(palette.intern("barrier")?),
             _ => None,
         };
-        let mut second_pass = self.feature_layers(d, h, &mut palette)?;
-        let (first, tunnels) = crate::tunnel::load(self, anchor, d, &mut palette, pending, used)?;
-        for layer in first {
-            factory.add_exporter(layer);
+        let mut second_pass =
+            self.feature_layers(d, h, &mut palette, options.skips(Step::Caves))?;
+        if !options.skips(Step::Caves) {
+            let (first, tunnels) = crate::tunnel::load(
+                self,
+                anchor,
+                d,
+                &mut palette,
+                pending,
+                used,
+                options.skips(Step::Resources),
+            )?;
+            for layer in first {
+                factory.add_exporter(layer);
+            }
+            second_pass.extend(tunnels);
         }
-        second_pass.extend(tunnels);
         Ok((factory, palette, second_pass))
     }
     /// Export into a new directory so a failed export cannot overwrite an existing world.
     pub fn export(&self, path: &Path) -> Result<ExportReport> {
+        self.export_with_settings(path, &WorldExportSettings::default())
+    }
+    pub fn export_with_settings(
+        &self,
+        path: &Path,
+        options: &WorldExportSettings,
+    ) -> Result<ExportReport> {
+        options.validate(self)?;
         let time = SystemTime::now().duration_since(UNIX_EPOCH)?;
         let mut pending = BTreeSet::new();
         let mut dimensions = BTreeMap::new();
-        let level = self.level_tag(time.as_millis().try_into()?, &mut pending)?;
+        let level = self.level_tag(options, time.as_millis().try_into()?, &mut pending)?;
         let s = &self.stream;
         fs::create_dir(path)?;
         let mut used = BTreeSet::new();
         for (a, project) in &self.dimensions {
+            if !options.includes(a.dim) {
+                continue;
+            }
             if matches!(a.role.as_str(), "CAVE_FLOOR" | "FLOATING_FLOOR") {
                 continue;
             }
@@ -292,7 +320,7 @@ impl World2 {
                 self.attach_master(surface.to_mut(), master, &mut pending)?;
             }
             let (mut factory, mut palette, mut second_pass) =
-                self.passes(project, a, &mut pending, &mut used, &surface)?;
+                self.passes(options, project, a, &mut pending, &mut used, &surface)?;
             let ceiling_project = self.dimensions.get(&crate::world_io::Anchor {
                 invert: true,
                 ..a.clone()
@@ -303,6 +331,7 @@ impl World2 {
             let mut ceiling =
                 if let (Some(upper), Some(dim)) = (ceiling_project, upper_dimension.as_deref()) {
                     let (factory, palette, layers) = self.passes(
+                        options,
                         upper,
                         &crate::world_io::Anchor {
                             invert: true,
@@ -324,8 +353,9 @@ impl World2 {
                     None
                 };
             for (id, (_, key)) in &self.layers {
-                if s.class_name(*key)
-                    == Some("org.pepsoft.worldpainter.layers.pockets.UndergroundPocketsLayer")
+                if !options.skips(Step::Resources)
+                    && s.class_name(*key)
+                        == Some("org.pepsoft.worldpainter.layers.pockets.UndergroundPocketsLayer")
                     && s.exports_custom_layer(*key)
                     && !crate::pockets::has_saved_seed(s, *key)
                 {
@@ -366,11 +396,13 @@ impl World2 {
             let writer = AnvilWriter {
                 custom_biomes: project.custom_biomes.clone(),
             };
-            let post = crate::post_process::PostProcessor::load(s, h);
-            let properties = crate::lighting::BlockPropertiesCalculator::load(s, h);
+            let post = crate::post_process::PostProcessor::load(s, h)
+                .with_skipped_leaves(options.skips(Step::Leaves));
+            let properties =
+                crate::lighting::BlockPropertiesCalculator::load(s, h).with_settings(options);
             let stats = export_with_ceiling(
                 &mut factory,
-                None,
+                (!options.tiles.is_empty()).then_some(&options.tiles),
                 &mut palette,
                 &mut second_pass,
                 ceiling.as_mut(),
@@ -383,7 +415,10 @@ impl World2 {
             dimensions.insert(a.dim, stats);
         }
         for a in self.dimensions.keys().filter(|a| {
-            matches!(a.role.as_str(), "CAVE_FLOOR" | "FLOATING_FLOOR") && !used.contains(a)
+            options.includes(a.dim)
+                && !options.skips(Step::Caves)
+                && matches!(a.role.as_str(), "CAVE_FLOOR" | "FLOATING_FLOOR")
+                && !used.contains(a)
         }) {
             pending.insert(format!("unused floor dimension {a:?}"));
         }

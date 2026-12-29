@@ -50,6 +50,7 @@ pub mod chunk_factory;
 pub mod combined;
 pub mod dimension;
 pub mod export;
+pub mod export_settings;
 pub mod frost;
 mod geometry;
 pub mod ground_cover;

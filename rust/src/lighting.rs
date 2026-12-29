@@ -28,6 +28,21 @@ impl BlockPropertiesCalculator {
             remove: s.int(h, "removeFloatingLeaves", 0) != 0,
         }
     }
+    pub(crate) fn with_settings(
+        mut self,
+        settings: &crate::export_settings::WorldExportSettings,
+    ) -> Self {
+        use crate::export_settings::Step;
+        if settings.skips(Step::Lighting) {
+            self.sky = false;
+            self.block = false;
+        }
+        if settings.skips(Step::Leaves) {
+            self.distance = false;
+            self.remove = false;
+        }
+        self
+    }
     pub fn calculate(&self, r: &mut Region, p: &mut NamedPalette) -> Result<()> {
         if self.distance {
             self.leaves(r, p)?;
