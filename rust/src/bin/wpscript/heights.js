@@ -92,6 +92,10 @@ globalThis.__heightMaps = function(call,NoiseSettings,File,BufferedImage) {
     class TileCacheHeightMap extends AbstractHeightMap {
         constructor(index) {
             super(null,{});
+            this.reload(index);
+        }
+        reload(index) {
+            this.cachedRange=null;
             this.lease=__lease(index,4);
             this.reader=__heightReader(index);
             this.generation=generation;
@@ -395,5 +399,5 @@ globalThis.__heightMaps = function(call,NoiseSettings,File,BufferedImage) {
         types.set(prefix+"BitmapHeightMap$BitmapHeightMapBuilder",BitmapHeightMapBuilder);
         types.set(prefix+"TransformingHeightMap$TransformingHeightMapBuilder",TransformingHeightMapBuilder);
     }
-    return {register,Rectangle,BitmapHeightMap,tileCache,HeightTransform,HeightFilter,ThemeFilter,changed() { generation++; }};
+    return {register,Rectangle,ConstantHeightMap,NoiseHeightMap,SumHeightMap,BitmapHeightMap,tileCache,HeightTransform,HeightFilter,ThemeFilter,changed() { generation++; }};
 };

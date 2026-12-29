@@ -100,12 +100,17 @@ impl Graph {
             ],
         )
     }
-    fn import_factory(&mut self, project: &ProjectDimension) -> Result<Handle> {
+    fn import_factory(
+        &mut self,
+        project: &ProjectDimension,
+        water: i32,
+        configured: Handle,
+    ) -> Result<Handle> {
         let d = &project.dimension;
         let (min, max) = d.build_limits();
         let seed = d.seed();
         let factory = self.get("factory")?;
-        let water = self.s.int(project.source, "importWaterHeight", 62);
+
         for (k, v) in [
             ("seed", seed),
             ("minHeight", min.into()),
@@ -128,15 +133,7 @@ impl Graph {
                 self.s.set_field(noise, "seed", Number(seed))?;
             }
         }
-        let configured = self.s.reference(project.source, "importTheme");
         if configured != Handle::default() {
-            if self.s.int(configured, "resizedRanges", 0) != 0 {
-                let entries = self
-                    .s
-                    .entries(self.s.reference(configured, "terrainRanges"))?;
-                let ranges = self.tree_map(entries)?;
-                self.s.set_field(configured, "terrainRanges", Ref(ranges))?;
-            }
             self.s.set_field(factory, "theme", Ref(configured))?;
             return Ok(factory);
         }
@@ -242,9 +239,21 @@ impl Graph {
         }
         let custom = self.list(custom)?;
         self.s.set_field(h, "customLayers", Ref(custom))?;
+        let mut factory = self.s.reference(h, "tileFactory");
+        if imported && factory == Handle::default() {
+            factory = self.import_factory(
+                p,
+                self.s.int(h, "importWaterHeight", 62),
+                self.s.reference(h, "importTheme"),
+            )?;
+        }
+        let theme = self.s.reference(factory, "theme");
+        if self.s.int(theme, "resizedRanges", 0) != 0 {
+            let entries = self.s.entries(self.s.reference(theme, "terrainRanges"))?;
+            let ranges = self.tree_map(entries)?;
+            self.s.set_field(theme, "terrainRanges", Ref(ranges))?;
+        }
         if imported {
-            let factory = self.import_factory(p)?;
-
             let mut name = self.s.reference(h, "name");
             if name == Handle::default() {
                 name = self.text("Surface");
@@ -458,5 +467,30 @@ impl World2 {
         graph.s.write_part(&mut gzip, &roots)?;
         gzip.finish()?;
         Ok(())
+    }
+}
+
+// Height imports normally defer creating the SDK factory graph until save.
+// Make it live on first script access, keeping existing theme layer handles.
+impl World2 {
+    pub fn script_factory(&mut self, anchor: &Anchor) -> Result<Handle> {
+        let p = self.dimensions.get(anchor).ok_or("unknown dimension")?;
+        let s = &mut self.stream;
+        let existing = s.reference(p.source, "tileFactory");
+        if existing != Handle::default() {
+            return Ok(existing);
+        }
+        let Some(water) = s.number(p.source, "importWaterHeight") else {
+            return Ok(existing);
+        };
+        let mut graph = Graph::new(&Stream::empty(), vec![], &Default::default())?;
+        let root = graph.import_factory(p, water as i32, Handle::default())?;
+        let factory = s.import_graph(&graph.s, root)?;
+        let configured = s.reference(p.source, "importTheme");
+        if configured != Handle::default() {
+            s.set_field(factory, "theme", Ref(configured))?;
+        }
+        s.set_field(p.source, "tileFactory", Ref(factory))?;
+        Ok(factory)
     }
 }

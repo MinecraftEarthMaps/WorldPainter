@@ -48,3 +48,73 @@ impl Host {
         Ok((settings, keys))
     }
 }
+
+impl Host {
+    pub(super) fn factory_method(
+        &mut self,
+        wi: usize,
+        anchor: Anchor,
+        method: &str,
+        arg: &Value,
+    ) -> Result<Value> {
+        let world = self.worlds.get_mut(wi).ok_or("unknown world")?;
+        let f = world.script_factory(&anchor)?;
+        if f == Handle::default() {
+            return Ok(Value::Null);
+        }
+        let s = &world.stream;
+        match method {
+            "factoryInfo" => Ok(json!({
+                "seed":s.number(f,"seed").unwrap_or(0).to_string(),
+                "min":s.number(f,"minHeight").unwrap_or(0),
+                "max":s.number(f,"maxHeight").unwrap_or(256),
+                "lava":s.number(f,"floodWithLava").unwrap_or(0)!=0
+            })),
+            "factoryHeights" => {
+                Ok(json!({"index":self.height_maps.store(world.factory_heights(f)?)}))
+            }
+            "factoryTheme" => {
+                let (mut data, keys) = world.factory_theme_data(f)?;
+                let mut resolve = |value: &mut Value| -> Result<()> {
+                    *value = layer_info(
+                        world,
+                        wi,
+                        keys[index(value)?],
+                        &mut self.layers,
+                        &mut self.material_refs,
+                    );
+                    Ok(())
+                };
+                for row in data
+                    .get_mut("layers")
+                    .and_then(Value::as_array_mut)
+                    .into_iter()
+                    .flatten()
+                {
+                    resolve(&mut row[1])?;
+                }
+                for row in data
+                    .get_mut("discrete")
+                    .and_then(Value::as_array_mut)
+                    .into_iter()
+                    .flatten()
+                {
+                    resolve(&mut row[0])?;
+                }
+                Ok(data)
+            }
+            "factorySetTheme" => {
+                let theme = self.bind_theme(wi, arg)?;
+                self.worlds[wi].set_factory_theme(f, theme)?;
+                self.themes.remove(&(wi, anchor));
+                Ok(Value::Null)
+            }
+            "factorySeed" => {
+                world.seed_factory(f, string(arg)?.parse()?)?;
+                self.themes.remove(&(wi, anchor));
+                Ok(Value::Null)
+            }
+            _ => Err("unknown tile factory method".into()),
+        }
+    }
+}

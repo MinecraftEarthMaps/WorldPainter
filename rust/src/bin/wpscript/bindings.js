@@ -335,7 +335,14 @@ globalThis.print = (...args) => __print(args.join(" "));
             getEdgeHeights: (layer,r)=>heightMaps.tileCache(invoke("getEdgeHeights",layer.index,Math.fround(r))),
             getTopLayerDepth: (x,y,z)=>invoke("getTopLayerDepth",Number(x),Number(y),Number(z)),
             getAllTerrains: ()=>terrainSet(invoke("getAllTerrains")),
-            applyTheme(x,y) { invoke("applyTheme",...coordinates(x,y)); },
+            getTileFactory: () => themes.factory(api,invoke),
+            applyTheme(x,y) {
+                const factory=themes.factories.get(api);
+                const [u,v]=coordinates(x,y);
+                if (!factory?.theme) return invoke("applyTheme",u,v);
+                const target=api.getTileForEditing(u>>7,v>>7);
+                if (target) factory.applyTheme(target,u&127,v&127);
+            },
             getExtent() {
                 const r=invoke("extent");
                 return new heightMaps.Rectangle(r.lowestX,r.lowestY,r.width,r.height);
@@ -852,7 +859,10 @@ globalThis.print = (...args) => __print(args.join(" "));
             for (const d of dimensions.values()) biomeSync.get(d)?.();
         });
         worldGeneratorSync.set(world,()=>{
-            for (const d of dimensions.values()) generators.flush(d);
+            for (const d of dimensions.values()) {
+                generators.flush(d);
+                themes.factories.get(d)?.flush();
+            }
         });
         worldObjects.set(index, world);
         return world;
@@ -1487,7 +1497,7 @@ globalThis.print = (...args) => __print(args.join(" "));
                     configuration.theme===undefined ? null : configuration.theme?.definition() ?? false));
                 if (configuration.theme) {
                     const d=world.getDimension(0);
-                    configuration.theme.setMinMaxHeight(d.getMinHeight(),d.getMaxHeight(),themes.HeightTransform.IDENTITY);
+                    d.getTileFactory().setTheme(configuration.theme);
                 }
                 world.getDimension(0).setGenerator(configuration.getDefaultGenerator());
                 return world;

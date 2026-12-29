@@ -217,3 +217,60 @@ impl World2 {
         ))
     }
 }
+
+impl World2 {
+    pub fn factory_theme_data(&mut self, factory: Handle) -> Result<(Value, Vec<Layer>)> {
+        let s = &self.stream;
+        let h = crate::master::factory_theme(s, factory);
+        let mut keys = vec![];
+        let data = s.read_simple_theme(h, |node| {
+            let key = layer(s, node, &mut self.layers)?;
+            keys.push(key);
+            Ok(json!(keys.len() - 1))
+        })?;
+        Ok((data, keys))
+    }
+
+    pub fn set_factory_theme(&mut self, factory: Handle, theme: Handle) -> Result<()> {
+        self.stream.set_field(factory, "theme", Ref(theme))
+    }
+
+    pub fn factory_heights(&self, factory: Handle) -> Result<crate::Heights> {
+        crate::master::heights::Heights::from_factory(&self.stream, factory, None)
+            .ok_or_else(|| "unsupported tile factory height map".into())
+    }
+
+    pub fn seed_factory(&mut self, factory: Handle, seed: i64) -> Result<()> {
+        let s = &mut self.stream;
+        let mut todo = vec![s.reference(factory, "heightMap")];
+        let mut seen = std::collections::HashSet::new();
+        while let Some(map) = todo.pop() {
+            if map == Handle::default() || !seen.insert(map) {
+                continue;
+            }
+            todo.extend(s.elements(s.reference(map, "children")));
+            for name in ["heightMap1", "heightMap2", "heightMap3", "baseHeightMap"] {
+                todo.push(s.reference(map, name));
+            }
+            // Delegating maps propagate to their children. NoiseHeightMap only
+            // reseeds its generator if the AbstractHeightMap seed changed.
+            if s.number(map, "seed") == Some(seed) {
+                continue;
+            }
+            s.set_field(map, "seed", Number(seed))?;
+            let noise = s.reference(map, "perlinNoise");
+            if noise != Handle::default() {
+                let actual = seed.wrapping_add(s.number(map, "seedOffset").unwrap_or(0));
+                s.set_field(noise, "seed", Number(actual))?;
+                let fast = s.reference(noise, "fastPerlin");
+                let pairs = s.reference(fast, "permPair");
+                if let Node::PrimitiveArray(b'S', _, desc) = *s.node(pairs) {
+                    let bytes = crate::perlin::PerlinNoise::new(actual).permutation_pairs();
+                    let array = s.append_node(Node::PrimitiveArray(b'S', bytes, desc));
+                    s.set_field(fast, "permPair", Ref(array))?;
+                }
+            }
+        }
+        s.set_field(factory, "seed", Number(seed))
+    }
+}

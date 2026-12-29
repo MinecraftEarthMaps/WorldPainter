@@ -38,7 +38,7 @@ pub enum Heights {
     Binary(fn(f64, f64) -> f64, Arc<Self>, Arc<Self>),
 }
 impl Heights {
-    pub(super) fn from_factory(s: &Stream, factory: Handle, seed: Option<i64>) -> Option<Self> {
+    pub(crate) fn from_factory(s: &Stream, factory: Handle, seed: Option<i64>) -> Option<Self> {
         let map = s.reference(factory, "heightMap");
         if map != Handle::default() {
             return Self::load(s, map, |_| seed);

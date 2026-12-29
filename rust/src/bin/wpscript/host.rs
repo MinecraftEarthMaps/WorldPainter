@@ -1240,6 +1240,14 @@ impl Host {
             "dimension" => {
                 let wi = index(&a[1])?;
                 let method = string(&a[3])?;
+                if method.starts_with("factory") {
+                    return self.factory_method(
+                        wi,
+                        serde_json::from_value(a[2].clone())?,
+                        method,
+                        &a[4],
+                    );
+                }
                 let layer = if matches!(
                     method,
                     "clearLayer"

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Keep Java collections and layer identities live in script space. Rust
 // constructs the actual tile factory theme and evaluates its layer caches.
-globalThis.__themes=function(call,Terrain,HashMap,ArrayList,wrapLayer,dimensionIds,local,{HeightTransform,HeightFilter,ThemeFilter}) {
+globalThis.__themes=function(call,Terrain,HashMap,ArrayList,wrapLayer,dimensionIds,local,{HeightTransform,HeightFilter,ThemeFilter,Rectangle,tileCache,ConstantHeightMap,NoiseHeightMap,SumHeightMap}) {
     function compare(a,b) {
         if (a==null || b==null) throw new TypeError("Null TreeMap key");
         return a.compareTo ? a.compareTo(b) : a<b ? -1 : a>b ? 1 : 0;
@@ -142,7 +142,95 @@ globalThis.__themes=function(call,Terrain,HashMap,ArrayList,wrapLayer,dimensionI
             return theme;
         }
     }
-    return {SimpleTheme,HeightTransform,register(types) {
+    class TileFactory {}
+    class AbstractTileFactory extends TileFactory {}
+    class HeightMapTileFactory extends AbstractTileFactory {
+        constructor(seed,map,min,max,lava,theme) {
+            super();
+            this.map=map;
+            this.min=min|0;
+            this.max=max|0;
+            this.lava=!!lava;
+            this.theme=theme;
+            this.setSeed(seed);
+        }
+        getClass() { return this.constructor; }
+        getMinHeight() { return this.min; }
+        getMaxHeight() { return this.max; }
+        getSeed() { return this.seed; }
+        setSeed(seed) {
+            const theme=this.getTheme();
+            this.seed=BigInt.asIntN(64,BigInt(seed));
+            if (this.invoke) {
+                this.invoke("factorySeed",String(this.seed));
+                if (this.map) this.map.reload(this.invoke("factoryHeights").index);
+            }
+            this.map?.setSeed(this.seed);
+            theme.setSeed(this.seed);
+        }
+        getTheme() {
+            if (!this.theme) {
+                this.theme=SimpleTheme.restore(this.invoke("factoryTheme"));
+                this.snapshot=JSON.stringify(this.theme.definition());
+            }
+            return this.theme;
+        }
+        setTheme(theme) {
+            if (!(theme instanceof Theme)) throw new TypeError("Expected Theme");
+            theme.setMinMaxHeight(this.min,this.max,HeightTransform.IDENTITY);
+            this.theme=theme;
+        }
+        getWaterHeight() { return this.getTheme().getWaterHeight(); }
+        setWaterHeight(water) { this.getTheme().setWaterHeight(water); }
+        isFloodWithLava() { return this.lava; }
+        getHeightMap() {
+            if (!this.map) {
+                this.map=tileCache(this.invoke("factoryHeights"));
+                this.map.setSeed(this.seed);
+            }
+            return this.map;
+        }
+        getBaseHeight() { return this.getHeightMap().getBaseHeight(); }
+        getExtent() {
+            const r=this.getHeightMap().getExtent();
+            if (!r) return null;
+            const x=r.x>>7,y=r.y>>7;
+            return new Rectangle(x,y,((r.x+r.width-1)>>7)-x+1,((r.y+r.height-1)>>7)-y+1);
+        }
+        isTilePresent(x,y) { return this.getExtent()?.contains(x,y) ?? true; }
+        applyTheme(tile,x,y) { this.getTheme().apply(tile,x,y); }
+        flush() {
+            if (!this.theme) return;
+            const data=this.theme.definition(), snapshot=JSON.stringify(data);
+            if (snapshot!==this.snapshot) {
+                this.invoke("factorySetTheme",data);
+                this.snapshot=snapshot;
+            }
+        }
+    }
+    class TileFactoryFactory {
+        static createFlatTileFactory(seed,terrain,min,max,height,water,lava,beaches) {
+            return new HeightMapTileFactory(seed,new ConstantHeightMap(height),min,max,lava,
+                SimpleTheme.createDefault(terrain,min,max,water,false,beaches));
+        }
+        static createNoiseTileFactory(seed,terrain,min,max,base,water,lava,beaches,range,scale) {
+            const map=new SumHeightMap(new ConstantHeightMap(base),new NoiseHeightMap(Math.fround(range),scale,1,0n));
+            return new HeightMapTileFactory(seed,map,min,max,lava,
+                SimpleTheme.createDefault(terrain,min,max,water,true,beaches));
+        }
+    }
+    const factories=new WeakMap();
+    function factory(d,invoke) {
+        if (!factories.has(d)) {
+            const info=invoke("factoryInfo");
+            factories.set(d,info && Object.assign(Object.create(HeightMapTileFactory.prototype),
+                info,{seed:BigInt(info.seed),invoke}));
+        }
+        return factories.get(d);
+    }
+    return {SimpleTheme,HeightTransform,factory,factories,register(types) {
+        for (const type of [TileFactory,AbstractTileFactory,HeightMapTileFactory,TileFactoryFactory])
+            types.set("org.pepsoft.worldpainter."+type.name,type);
         types.set("java.util.TreeMap",TreeMap);
         types.set("org.pepsoft.worldpainter.themes.Theme",Theme);
         types.set("org.pepsoft.worldpainter.themes.SimpleTheme",SimpleTheme);
