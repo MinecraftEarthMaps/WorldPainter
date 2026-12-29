@@ -99,10 +99,7 @@ impl Loader<'_> {
                     && d.has_layer(l)
             })
             .collect::<Vec<_>>();
-        layers.sort_by_key(|&(_, h)| {
-            let pal = s.string_field(h, "palette");
-            (pal.is_none(), pal, s.string_field(h, "name"))
-        });
+        layers.sort_by_key(|&(layer, _)| layer);
         // Resolve all owners before constructing exporters. A floor may
         // serve several tunnel masks in the same parent dimension.
         let mut owners = BTreeMap::<Anchor, BTreeSet<Layer>>::new();
@@ -232,10 +229,13 @@ impl SecondPassLayerExporter for Tunnel {
         Some(self.shape.layer)
     }
     fn priority(&self) -> i32 {
-        self.shape.priority
+        self.shape.order.priority
     }
     fn export_index(&self) -> Option<i32> {
-        self.shape.index
+        self.shape.order.index
+    }
+    fn order(&self) -> crate::layer_order::LayerOrder<&str> {
+        self.shape.order.view()
     }
     fn supports(&self, s: Stage) -> bool {
         s == Stage::AddFeatures || self.carve.is_some()

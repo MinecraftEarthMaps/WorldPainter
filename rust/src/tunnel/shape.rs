@@ -102,8 +102,7 @@ enum Edge {
 }
 pub(super) struct Shape {
     pub layer: Layer,
-    pub index: Option<i32>,
-    pub priority: i32,
+    pub order: crate::layer_order::LayerOrder<String>,
     floor: Level,
     roof: Level,
     edge: Edge,
@@ -163,8 +162,8 @@ impl Shape {
         let src = custom.as_ref().map(|c| c.0).unwrap_or_default();
         Ok(Self {
             layer,
-            index: s.number(s.reference(h, "index"), "value").map(|v| v as i32),
-            priority: s.int(h, "priority", 22),
+            order: crate::layer_order::LayerOrder::load(s, h, 22),
+
             floor,
             roof,
             edge,

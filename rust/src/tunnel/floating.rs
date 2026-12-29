@@ -34,10 +34,13 @@ impl FirstPassLayerExporter for Floating {
         self.shape.layer
     }
     fn priority(&self) -> i32 {
-        self.shape.priority
+        self.shape.order.priority
     }
     fn export_index(&self) -> Option<i32> {
-        self.shape.index
+        self.shape.order.index
+    }
+    fn order(&self) -> crate::layer_order::LayerOrder<&str> {
+        self.shape.order.view()
     }
     fn apply_everywhere(&self) -> bool {
         false
