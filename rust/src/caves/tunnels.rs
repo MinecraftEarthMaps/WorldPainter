@@ -273,7 +273,7 @@ fn sphere(pos: [f64; 3], radius: f32, mut visit: impl FnMut([i32; 3], f32)) {
     for dz in 0..=size {
         let width = (((size * size - dz * dz) as f64).sqrt() + 0.5).floor() as i32;
         for offset in [dz, -dz].into_iter().take(if dz == 0 { 1 } else { 2 }) {
-            let mut point = |dx: i32, dy: i32| {
+            let point = |dx: i32, dy: i32| {
                 let [x, y, z] = [center[0] + dx, center[1] + dy, center[2] + offset];
                 let distance =
                     norm([pos[0] - x as f64, pos[1] - y as f64, pos[2] - z as f64]) as f32;
@@ -281,31 +281,7 @@ fn sphere(pos: [f64; 3], radius: f32, mut visit: impl FnMut([i32; 3], f32)) {
                     visit([x, y, z], distance);
                 }
             };
-            let (mut dx, mut dy, mut error) = (width, 0, 1 - width);
-            while dx >= dy {
-                for (w, h) in [(dx, dy), (dy, dx)]
-                    .into_iter()
-                    .take(if dx == 0 { 1 } else { 2 })
-                {
-                    point(0, -h);
-                    if h > 0 {
-                        point(0, h);
-                    }
-                    for i in 1..=w {
-                        point(-i, -h);
-                        point(-i, h);
-                        point(i, -h);
-                        point(i, h);
-                    }
-                }
-                dy += 1;
-                if error < 0 {
-                    error += 2 * dy + 1;
-                } else {
-                    dx -= 1;
-                    error += 2 * (dy - dx + 1);
-                }
-            }
+            crate::geometry::filled_circle(width, point);
         }
     }
 }

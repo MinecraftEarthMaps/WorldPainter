@@ -197,6 +197,7 @@ impl World2 {
         };
         let mut second_pass = crate::trees::TreesExporter::load(s, h, d)?;
         second_pass.extend(crate::caves::Carver::load(s, h, d)?);
+        second_pass.extend(crate::surface_layers::load(self, h, d)?);
         second_pass.extend(crate::objects::layer::Bo2LayerExporter::load(
             self,
             d,
@@ -262,6 +263,8 @@ impl World2 {
                             | "Caverns"
                             | "Chasms"
                             | "Caves"
+                            | "Annotations"
+                            | "CliffCarver"
                             | "Bo2Layer"
                             | "CombinedLayer"
                             | "GroundCoverLayer"
