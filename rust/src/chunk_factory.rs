@@ -93,7 +93,11 @@ impl Chunk {
     /// BiomeUtils writes a 4x4x4 cell. InvertedChunk reflects the cell's
     /// bottom block before converting back to a biome coordinate.
     pub(crate) fn set_volume_biome(&mut self, x: i32, y: i32, z: i32, id: u8, name: Option<&str>) {
-        let height = self.nbt.biome_axis.map_or(z, |axis| axis - (z & !3));
+        let height = self
+            .nbt
+            .ceiling
+            .as_ref()
+            .map_or(z, |view| view.axis - (z & !3));
         if !(self.min..self.max).contains(&height) {
             return;
         }
@@ -147,8 +151,12 @@ impl Chunk {
         if y < self.min || i64::from(y) + object.len() as i64 >= i64::from(self.max) {
             return Ok(());
         }
+        let limit = self.write_limit();
         let col = &mut self.columns[idx];
         for (dy, block) in object.iter().enumerate() {
+            if y + dy as i32 >= limit {
+                break;
+            }
             if let Some(id) = *block {
                 let existing = &mut col[(y - self.min) as usize + dy];
                 if palette.properties(*existing).water {
@@ -370,6 +378,7 @@ impl<'a> WorldPainterChunkFactory<'a> {
             z: tile.height(u, v),
             surface: h,
         };
+        let limit = chunk.write_limit();
         let col = &mut chunk.columns[idx];
         if normal && !d.bottomless {
             col[0] = ids.bedrock;
@@ -391,7 +400,7 @@ impl<'a> WorldPainterChunkFactory<'a> {
         let top = offset(terrain, self.top_relative);
         if !only_solid {
             for z in base..=boundary.min(max - 1) {
-                col[(z - min) as usize] = palette.material_at_seed(
+                let id = palette.material_at_seed(
                     d.seed(),
                     Sample {
                         terrain: d.subsurface,
@@ -400,13 +409,16 @@ impl<'a> WorldPainterChunkFactory<'a> {
                         ..point
                     },
                 )?;
+                if z < limit {
+                    col[(z - min) as usize] = id;
+                }
             }
         }
         for z in base.max(boundary + 1)..=h.max(water).min(max - 1) {
             if only_solid && !palette.solid(col[(z - min) as usize]) {
                 continue;
             }
-            col[(z - min) as usize] = if z > h {
+            let block = if z > h {
                 if lava {
                     ids.lava
                 } else {
@@ -428,6 +440,9 @@ impl<'a> WorldPainterChunkFactory<'a> {
                     id
                 }
             };
+            if z < limit {
+                col[(z - min) as usize] = block;
+            }
         }
         if !only_solid && !lava && (min..max).contains(&h) {
             let eligible = matches!(

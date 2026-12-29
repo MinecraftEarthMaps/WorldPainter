@@ -251,6 +251,7 @@ impl FirstPassLayerExporter for GroundCover {
                 if !(c.min..c.max).contains(&h) {
                     continue;
                 }
+                let limit = c.write_limit();
                 let col = &mut c.columns[(dx + dy * 16) as usize];
                 let base = p.properties(col[(h - c.min) as usize]);
                 if base.empty || base.insubstantial {
@@ -280,7 +281,8 @@ impl FirstPassLayerExporter for GroundCover {
                         let existing = p.properties(*old);
                         let id = self.material.sample(x, y, (z + offset) as f32);
                         let info = p.properties(id);
-                        if !info.empty
+                        if z < limit
+                            && !info.empty
                             && (!info.very_insubstantial
                                 || existing.empty
                                 || existing.insubstantial)

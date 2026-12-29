@@ -107,14 +107,29 @@ impl Region {
     }
     pub fn set_block(&mut self, x: i32, y: i32, z: i32, id: MaterialId) {
         if let Some(c) = self.chunks.get_mut(&(x >> 4, y >> 4)) {
-            if (c.min..c.max).contains(&z) {
-                if let Some(view) = &mut self.inverted {
+            if let Some(view) = &mut self.inverted {
+                if (c.min..c.max).contains(&z)
+                    && (c.min..c.write_limit()).contains(&(view.axis - z))
+                {
                     view.writes.insert([x, y, z], id);
-                    return;
                 }
+            } else if (c.min..c.write_limit()).contains(&z) {
                 c.columns[((x & 15) + 16 * (y & 15)) as usize][(z - c.min) as usize] = id;
             }
         }
+    }
+    // InvertedWorld.addTileEntity uses the reflection axis itself as
+    // its upper bound. A tunnel roof may wrap an already inverted ceiling.
+    pub(crate) fn accepts_tile_entity(&self, target: Coordinates, mut height: i32) -> bool {
+        if let Some(view) = &self.inverted {
+            if height > view.axis {
+                return false;
+            }
+            height = view.axis - height;
+        }
+        self.chunks
+            .get(&target)
+            .is_some_and(|c| c.nbt.ceiling.as_ref().is_none_or(|v| height <= v.axis))
     }
     pub fn owns(&self, x: i32, z: i32) -> bool {
         (x >> 5, z >> 5) == self.coords

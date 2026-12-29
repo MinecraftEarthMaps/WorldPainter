@@ -170,11 +170,14 @@ impl Carve {
         let chunk = r.chunks.get_mut(&(x >> 4, y >> 4)).unwrap();
         let idx = ((x & 15) + 16 * (y & 15)) as usize;
         for z in (floor + 1..=self.start(d, x, y, roof)).rev() {
-            chunk.columns[idx][(z - chunk.min) as usize] = if z <= water {
+            let block = if z <= water {
                 self.flowing[usize::from(lava)]
             } else {
                 self.fill.sample(x, y, z as f32)
             };
+            if z < chunk.write_limit() {
+                chunk.columns[idx][(z - chunk.min) as usize] = block;
+            }
             if let Some(b) = id {
                 shape.set_biome(chunk, x, y, z, b)?;
             }

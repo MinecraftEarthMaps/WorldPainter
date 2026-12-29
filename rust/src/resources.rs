@@ -371,7 +371,7 @@ impl FirstPassLayerExporter for ResourcesExporter {
                 let top = d
                     .top_layer
                     .subsurface(wx, wy, tile.int_height(u, v), |a, b| d.int_height_at(a, b))
-                    .min(chunk.max - 1);
+                    .min(chunk.write_limit() - 1);
                 let column = &mut chunk.columns[(x + 16 * z) as usize];
                 let min = bottoms[(x + 16 * z) as usize].max(chunk.min);
                 for y in (min..=top).rev() {

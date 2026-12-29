@@ -167,7 +167,7 @@ impl FirstPassLayerExporter for Pockets {
                 for z in (min..=max).rev() {
                     if threshold <= -0.5 || self.noise.at(coord(x), coord(y), coord(z)) >= threshold
                     {
-                        c.columns[idx][(z - c.min) as usize] = match &mut self.source {
+                        let block = match &mut self.source {
                             Source::Mixed(m) => m.sample(x, y, z as f32),
                             Source::Terrain(terrain) => p.material_at_seed(
                                 d.seed(),
@@ -180,6 +180,9 @@ impl FirstPassLayerExporter for Pockets {
                                 },
                             )?,
                         };
+                        if z < c.write_limit() {
+                            c.columns[idx][(z - c.min) as usize] = block;
+                        }
                     }
                 }
             }

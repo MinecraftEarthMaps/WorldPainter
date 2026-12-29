@@ -276,7 +276,7 @@ impl Renderer<'_> {
             let Some(([x, y, z], target)) = place.tile_target(o, *local) else {
                 continue;
             };
-            if !(min..max).contains(&z) {
+            if !(min..max).contains(&z) || !self.region.accepts_tile_entity(target, z) {
                 continue;
             }
             if let Some(c) = self.region.chunks.get_mut(&target) {

@@ -220,7 +220,19 @@ impl PlantLayer {
             }
         } else if kind != Category::Unrestricted {
             if let Some(water) = water {
-                for a in z..max {
+                // PlantLayerExporter clears vegetation only up to the world's
+                // reported highest block. InvertedWorld can report no block
+                // even when the ceiling contains vegetation below zero.
+                let mut end = max;
+                if let Some(c) = w.region.chunks.get(&(x >> 4, y >> 4)) {
+                    if c.nbt.ceiling.is_some() {
+                        let index = ((x & 15) + 16 * (y & 15)) as usize;
+                        end = c
+                            .feature_top(index, w.p)
+                            .map_or(z, |i| c.min + i as i32 + 1);
+                    }
+                }
+                for a in z..end {
                     let props = w.p.properties(w.id([x, y, a]));
                     if !props.vegetation {
                         break;

@@ -136,7 +136,7 @@ pub struct ChunkData {
     // Keys are cell offsets from the chunk bottom, in Y/Z/X order.
     pub(crate) biome_names: HashMap<i32, String>,
     // Transient view used by InvertedChunk during ceiling feature passes.
-    pub(crate) biome_axis: Option<i32>,
+    pub(crate) ceiling: Option<Box<crate::ceiling::View>>,
     pub(crate) column_ids: Option<Box<[u8; 256]>>,
     pub entities: Vec<Value>,
     pub block_entities: Vec<Value>,

@@ -97,7 +97,7 @@ impl FrostExporter {
             let c = r.chunks.get_mut(&key).unwrap();
             let x = key.0 * 16 + dx as i32;
             for dy in 0..16 {
-                let col = &mut c.columns[dx + dy * 16];
+                let index = dx + dy * 16;
                 let y = key.1 * 16 + dy as i32;
                 if bounds.is_some_and(|[x0, y0, x1, y1]| x < x0 || x > x1 || y < y0 || y > y1) {
                     continue;
@@ -105,9 +105,11 @@ impl FrostExporter {
                 if !self.everywhere && d.value(FROST, x, y) == 0 {
                     continue;
                 }
-                let Some(top) = p.highest_non_air(col) else {
+                let Some(top) = c.feature_top(index, p) else {
                     continue;
                 };
+                let limit = (c.write_limit() - c.min) as usize;
+                let col = &mut c.columns[index];
                 if col.len() < 2 {
                     continue;
                 }
@@ -134,7 +136,7 @@ impl FrostExporter {
                     }
                     let above = col[j + 1];
                     if info.leaf || info.sustains_leaves {
-                        if p.properties(above).empty {
+                        if j + 1 < limit && p.properties(above).empty {
                             col[j + 1] = snow[1];
                         }
                         leaves += 1;
@@ -147,7 +149,9 @@ impl FrostExporter {
                             || above == snow[1]
                         {
                             let n = self.thickness(d, x, y, c.min + j as i32, &mut rng);
-                            col[j + 1] = snow[n];
+                            if j + 1 < limit {
+                                col[j + 1] = snow[n];
+                            }
                         }
                         break;
                     }

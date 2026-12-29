@@ -18,6 +18,43 @@ pub struct Ceiling<'a> {
     pub to_ceiling: Vec<MaterialId>,
 }
 
+/// Transient state while the merged chunk is in ceiling coordinates.
+pub(crate) struct View {
+    pub axis: i32,
+    tail: Vec<MaterialId>,
+    upper_non_air: [bool; 256],
+    entity_counts: (usize, usize),
+}
+
+impl Chunk {
+    /// InvertedWorld keeps the original build limits but ignores writes
+    /// whose reflected position falls below the world's minimum height.
+    pub(crate) fn write_limit(&self) -> i32 {
+        self.nbt
+            .ceiling
+            .as_ref()
+            .map_or(self.max, |v| v.axis - self.min + 1)
+    }
+
+    /// InvertedWorld.getHighestNonAirBlock first checks the unflipped
+    /// world's highest block against zero, even for negative build heights.
+    /// Its search then starts at the bottom and compares with Material.AIR.
+    pub(crate) fn feature_top(&self, index: usize, p: &NamedPalette) -> Option<usize> {
+        let col = &self.columns[index];
+        let Some(view) = &self.nbt.ceiling else {
+            return p.highest_non_air(col);
+        };
+        let span = (self.write_limit() - self.min) as usize;
+        let col = &col[..span];
+        if (self.min < 0 || p.numbered()) && !view.upper_non_air[index] {
+            let nonnegative = (view.axis + 1).clamp(0, span as i32) as usize;
+            p.highest_non_air(&col[..nonnegative])?;
+        }
+        let air = p.materials().air;
+        col.iter().rposition(|&id| id != air)
+    }
+}
+
 /// Material.determineVerticalOrientation selects the first matching scheme.
 /// Material.invert only enables a legacy scheme when the opposite state
 /// can be written by the target platform. Keep the original palette ID
@@ -223,19 +260,26 @@ impl Ceiling<'_> {
         translate(p, &mut self.palette, &mut self.to_ceiling)?;
         let (min, max) = d.build_limits();
         let span = (self.height - min) as usize;
-        let mut tail = Vec::new();
-        let mut counts = Vec::new();
+        let upper_start = (self.height.max(0).min(max) - min) as usize;
         for c in r.chunks.values_mut() {
-            c.nbt.biome_axis = Some(self.height + min - 1);
-            counts.push((c.nbt.entities.len(), c.nbt.block_entities.len()));
-            for col in &mut c.columns {
-                tail.extend_from_slice(&col[span..]);
+            let mut view = Box::new(View {
+                axis: self.height + min - 1,
+                tail: Vec::with_capacity(256 * (max - self.height) as usize),
+                upper_non_air: [false; 256],
+                entity_counts: (c.nbt.entities.len(), c.nbt.block_entities.len()),
+            });
+            for (index, col) in c.columns.iter_mut().enumerate() {
+                if (min < 0 || p.numbered()) && upper_start < col.len() {
+                    view.upper_non_air[index] = p.highest_non_air(&col[upper_start..]).is_some();
+                }
+                view.tail.extend_from_slice(&col[span..]);
                 col[span..].fill(self.palette.materials().air);
                 col[..span].reverse();
                 for id in &mut col[..span] {
                     *id = self.to_ceiling[*id as usize];
                 }
             }
+            c.nbt.ceiling = Some(view);
         }
         for stage in [Stage::Carve, Stage::AddFeatures] {
             for layer in active.iter_mut().filter(|l| l.supports(stage)) {
@@ -248,8 +292,9 @@ impl Ceiling<'_> {
             layer.discard_fixups();
         }
         translate(&self.palette, p, &mut self.to_floor)?;
-        let mut saved = tail.as_slice();
-        for (c, initial) in r.chunks.values_mut().zip(counts) {
+        for c in r.chunks.values_mut() {
+            let view = c.nbt.ceiling.take().expect("ceiling pass chunk");
+            let mut saved = view.tail.as_slice();
             for col in &mut c.columns {
                 let (restore, rest) = saved.split_at((max - self.height) as usize);
                 col[span..].copy_from_slice(restore);
@@ -259,8 +304,7 @@ impl Ceiling<'_> {
                     *id = self.to_floor[*id as usize];
                 }
             }
-            c.nbt.biome_axis = None;
-            flip_entities(c, self.height + min - 1, initial);
+            flip_entities(c, view.axis, view.entity_counts);
         }
         Ok(())
     }
