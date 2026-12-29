@@ -387,10 +387,7 @@ impl World2 {
     /// InstallCustomTerrainOp accepts one-based slots, or the first unused slot.
     pub fn install_terrain(&mut self, data: &[u8], slot: i32) -> Result<i32> {
         let s = &mut self.stream;
-        let h = *s
-            .read_part(GzDecoder::new(data))?
-            .first()
-            .ok_or("empty terrain file")?;
+        let h = s.append_one(GzDecoder::new(data))?;
         if s.class_name(h) != Some("org.pepsoft.worldpainter.MixedMaterial") {
             return Err("invalid custom terrain".into());
         }
@@ -498,10 +495,7 @@ impl World2 {
     }
     pub fn import_layer(&mut self, data: &[u8]) -> Result<Layer> {
         let s = &mut self.stream;
-        let root = *s
-            .read_part(GzDecoder::new(data))?
-            .first()
-            .ok_or("empty layer file")?;
+        let root = s.append_one(GzDecoder::new(data))?;
         if !s.instance_of(root, "org.pepsoft.worldpainter.layers.Layer") {
             return Err("invalid layer file".into());
         }

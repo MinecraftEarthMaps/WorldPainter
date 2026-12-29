@@ -202,9 +202,31 @@ impl Stream {
         stream.roots = stream.read_part(input)?;
         Ok(stream)
     }
+    /// Layer and terrain files use a single ObjectInputStream.readObject().
+    pub fn read_one(input: impl Read) -> Result<Self> {
+        let mut stream = Self::empty();
+        let root = stream.append_one(input)?;
+        stream.roots.push(root);
+        Ok(stream)
+    }
+    pub(crate) fn append_one(&mut self, input: impl Read) -> Result<Handle> {
+        self.read_until(input, |_, _| Ok(true))?
+            .pop()
+            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into())
+    }
     // Each ObjectOutputStream has its own wire handles. Keep the decoded
     // objects in one arena so layer and material references remain valid.
-    pub(crate) fn read_part(&mut self, mut input: impl Read) -> Result<Vec<Handle>> {
+    pub(crate) fn read_part(&mut self, input: impl Read) -> Result<Vec<Handle>> {
+        self.read_until(input, |_, _| Ok(false))
+    }
+
+    /// Inspect complete roots without losing the handle table between reads.
+    /// Returning true is equivalent to closing the stream after readObject().
+    pub(crate) fn read_until(
+        &mut self,
+        mut input: impl Read,
+        mut done: impl FnMut(&Self, Handle) -> Result<bool>,
+    ) -> Result<Vec<Handle>> {
         let mut header = [0; 4];
         input.read_exact(&mut header)?;
         if header != [0xac, 0xed, 0, 5] {
@@ -225,7 +247,14 @@ impl Stream {
                     parser.handles.clear();
                     continue;
                 }
-                roots.push(parser.content(token[0])?);
+                let root = parser.content(token[0])?;
+                roots.push(root);
+                std::mem::swap(&mut self.nodes, &mut parser.nodes);
+                let stop = done(self, root);
+                std::mem::swap(&mut self.nodes, &mut parser.nodes);
+                if stop? {
+                    break;
+                }
             }
             Ok(())
         })();
@@ -407,7 +436,7 @@ impl Stream {
         }
     }
     /// Follow the serialized superclass chain, validated by Parser::object.
-    pub(crate) fn instance_of(&self, h: Handle, name: &str) -> bool {
+    pub fn instance_of(&self, h: Handle, name: &str) -> bool {
         let Node::Object { class, .. } = self.node(h) else {
             return false;
         };

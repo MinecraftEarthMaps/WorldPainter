@@ -618,7 +618,7 @@ impl Host {
                 let file;
                 let (s, h) = if a[1].is_null() {
                     let data = self.terrains.get(index(&a[2])?).ok_or("unknown terrain")?;
-                    file = Stream::read(flate2::read::GzDecoder::new(data.as_slice()))?;
+                    file = Stream::read_one(flate2::read::GzDecoder::new(data.as_slice()))?;
                     (&file, *file.roots.first().ok_or("empty terrain")?)
                 } else {
                     let &(wi, h) = self
@@ -869,7 +869,7 @@ impl Host {
                 Ok(Value::Null)
             }
             "loadProjectInput" => {
-                let world = World2::load_script_stream(self.inputs.reader(index(&a[1])?)?)?;
+                let world = project_io::Project::read(self.inputs.reader(index(&a[1])?)?);
                 Ok(self.add_project(world))
             }
             "openInput" => Ok(json!(self.inputs.open(string(&a[1])?)?)),
@@ -1270,7 +1270,7 @@ impl Host {
             "getTerrain" => {
                 let file = string(&a[1])?;
                 let bytes = fs::read(file).map_err(|e| format!("{file}: {e}"))?;
-                let s = Stream::read(flate2::read::GzDecoder::new(bytes.as_slice()))?;
+                let s = Stream::read_one(flate2::read::GzDecoder::new(bytes.as_slice()))?;
                 let &h = s.roots.first().ok_or("empty terrain file")?;
                 if s.class_name(h) != Some("org.pepsoft.worldpainter.MixedMaterial") {
                     return Err("invalid terrain file".into());
@@ -1483,6 +1483,15 @@ impl Host {
                 })
             }
             "exists" => Ok(json!(Path::new(string(&a[1])?).exists())),
+            "canRead" => {
+                let path = Path::new(string(&a[1])?);
+                #[cfg(unix)]
+                let readable = rustix::fs::access(path, rustix::fs::Access::READ_OK).is_ok();
+                #[cfg(not(unix))]
+                let readable = path.is_dir() || File::open(path).is_ok();
+                Ok(json!(readable))
+            }
+            "canWrite" => Ok(json!(super::export::writable(Path::new(string(&a[1])?)))),
             "isDirectory" => Ok(json!(Path::new(string(&a[1])?).is_dir())),
             "mkdirs" => {
                 let path = Path::new(string(&a[1])?);
@@ -1665,7 +1674,7 @@ impl Host {
                 Ok(json!({"index":wi,"name":world.name}))
             }
             "getWorld" => {
-                let world = World2::load_script_file(reader(string(&a[1])?)?)?;
+                let world = project_io::Project::file(reader(string(&a[1])?)?)?;
                 Ok(self.add_project(world))
             }
             "historyDefaults" => World2::history_defaults(),
@@ -1677,7 +1686,6 @@ impl Host {
             "saveWorld" => {
                 let wi = index(&a[1])?;
                 let w = self.worlds.get(wi).ok_or("unknown world")?;
-                w.check_factory_save()?;
                 let cleanup = super::save::save(
                     w,
                     string(&a[2])?,

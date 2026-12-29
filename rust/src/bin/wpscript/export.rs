@@ -26,7 +26,7 @@ pub(super) fn installation() -> Option<PathBuf> {
     }
     Some(home.join(".minecraft")).filter(|p| p.is_dir())
 }
-fn writable(path: &Path) -> bool {
+pub(super) fn writable(path: &Path) -> bool {
     #[cfg(unix)]
     {
         rustix::fs::access(path, rustix::fs::Access::WRITE_OK).is_ok()

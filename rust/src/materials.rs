@@ -377,7 +377,7 @@ impl NamedPalette {
     pub fn install_terrain(&mut self, slot: u8, input: impl std::io::Read) -> Result<Terrain> {
         let terrain = Terrain::from_enum_name(&format!("CUSTOM_{slot}"))
             .ok_or("invalid custom terrain slot")?;
-        let stream = crate::object_stream::Stream::read(flate2::read::GzDecoder::new(input))?;
+        let stream = crate::object_stream::Stream::read_one(flate2::read::GzDecoder::new(input))?;
         let &root = stream.roots.first().ok_or("empty terrain file")?;
         if stream.class_name(root) != Some("org.pepsoft.worldpainter.MixedMaterial") {
             return Err("terrain file does not contain a MixedMaterial".into());

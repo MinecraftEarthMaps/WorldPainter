@@ -189,10 +189,7 @@ impl World2 {
                             "decorationSettings" => Ref(write_decorations(s, v)?),
                             "riverBedMaterial" if name == "River" => {
                                 if let Some(bytes) = river_bed {
-                                    let m = *s
-                                        .read_part(GzDecoder::new(bytes))?
-                                        .first()
-                                        .ok_or("empty river material")?;
+                                    let m = s.append_one(GzDecoder::new(bytes))?;
                                     if s.class_name(m)
                                         != Some("org.pepsoft.worldpainter.MixedMaterial")
                                     {

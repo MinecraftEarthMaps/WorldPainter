@@ -147,7 +147,7 @@ impl LayerAsset {
         let Source::File(data) = &self.source else {
             return Err("expected layer file".into());
         };
-        Stream::read(GzDecoder::new(data.as_slice()))
+        Stream::read_one(GzDecoder::new(data.as_slice()))
     }
     pub fn embedded(
         s: &Stream,
@@ -171,8 +171,11 @@ impl LayerAsset {
         ))
     }
     fn file_info(bytes: &[u8], terrains: &mut Vec<Vec<u8>>) -> Result<Value> {
-        let s = Stream::read(GzDecoder::new(bytes))?;
+        let s = Stream::read_one(GzDecoder::new(bytes))?;
         let &h = s.roots.first().ok_or("empty layer")?;
+        if !s.instance_of(h, "org.pepsoft.worldpainter.layers.Layer") {
+            return Err("not a layer".into());
+        }
         let size = s.text(s.reference(h, "dataSize")).ok_or("not a layer")?;
         let mut info = json!({"name":s.text(s.reference(h,"name")),"size":size,
                 "id":s.text(s.reference(h,"id")),"priority":s.number(h,"priority"),

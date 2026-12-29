@@ -109,10 +109,7 @@ impl Mix {
 
 impl Stream {
     pub(super) fn read_script_mixed(&mut self, data: &[u8]) -> Result<Handle> {
-        let m = *self
-            .read_part(GzDecoder::new(data))?
-            .first()
-            .ok_or("empty material")?;
+        let m = self.append_one(GzDecoder::new(data))?;
         if self.class_name(m) != Some("org.pepsoft.worldpainter.MixedMaterial") {
             return Err("expected MixedMaterial".into());
         }

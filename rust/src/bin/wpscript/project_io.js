@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // WorldIO uses caller-owned streams. SaveWorldOp alone manages file backups.
-globalThis.__projectIO=function({call,types,File,Files,enumType,World2,worlds,syncWorld,savedHistory,customMaterials,wrapWorld}) {
+globalThis.__projectIO=function({call,types,File,Files,enumType,HashMap,World2,worlds,syncWorld,savedHistory,customMaterials,wrapWorld}) {
     const InputStream=types.get("java.io.InputStream");
-    class IOException extends Error {
+    class JavaException extends Error {
         constructor(message,cause=null) {
             super(message);
             this.name=this.constructor.getName();
@@ -12,7 +12,12 @@ globalThis.__projectIO=function({call,types,File,Files,enumType,World2,worlds,sy
         getCause() { return this.cause; }
         getClass() { return this.constructor; }
     }
+    class ClassCastException extends JavaException {}
+    class IOException extends JavaException {}
     class ObjectStreamException extends IOException {}
+    class EOFException extends IOException {}
+    class ZipException extends IOException {}
+    class StreamCorruptedException extends ObjectStreamException {}
     class NotSerializableException extends ObjectStreamException {}
     class FileNotFoundException extends IOException {}
     class UnloadableWorldException extends Error {
@@ -135,6 +140,22 @@ globalThis.__projectIO=function({call,types,File,Files,enumType,World2,worlds,sy
         while ((n=this.read(bytes))!==-1) { out.write(bytes,0,n); total+=n; }
         return total;
     };
+    function header(metadata) {
+        if (metadata==null) return null;
+        const result=new HashMap(Object.entries(metadata));
+        const key=World2.METADATA_KEY_TIMESTAMP;
+        if (result.get(key)!=null) result.set(key,new JavaDate(result.get(key)));
+        return result;
+    }
+    function readProject(info) {
+        if (!info.failure) return wrapWorld(info);
+        const {failure,detail,metadata}=info;
+        if (failure==="IOException") throw new IOException(detail);
+        if (failure==="unexpected") throw new UnloadableWorldException(detail,header(metadata));
+        const type={EOFException,ZipException,StreamCorruptedException}[failure];
+        const cause=new type(detail);
+        throw new UnloadableWorldException(failure+" while loading world",cause,header(metadata));
+    }
     class WorldIO {
         constructor(world=null) { this.setWorld(world); }
         getClass() { return WorldIO; }
@@ -149,12 +170,10 @@ globalThis.__projectIO=function({call,types,File,Files,enumType,World2,worlds,sy
             try {
                 const id=input.nativeId();
                 const info=id==null ? JSON.parse(__loadProjectBytes(input.readAllBytes())) : call("loadProjectInput",id);
-                this.world=wrapWorld(info);
+                this.world=readProject(info);
             } catch (error) {
-                const cause=ioError(error);
-                if (/stream closed/i.test(cause.message)) throw cause;
-                const message=/gzip header/i.test(cause.message) ? "Not in GZIP format" : cause.message;
-                throw new UnloadableWorldException(message,cause,null);
+                if (error instanceof UnloadableWorldException) throw error;
+                throw ioError(error);
             } finally { input.close(); }
         }
         save(out) { this.write(out,false); }
@@ -183,11 +202,24 @@ globalThis.__projectIO=function({call,types,File,Files,enumType,World2,worlds,sy
     }
     for (const type of [IOException,ObjectStreamException,NotSerializableException,FileNotFoundException,
         OutputStream,FileOutputStream,ByteArrayOutputStream,BufferedOutputStream]) register("java.io."+type.name,type);
+    register("java.lang.ClassCastException",ClassCastException);
+    register("java.io.EOFException",EOFException);
+    register("java.io.StreamCorruptedException",StreamCorruptedException);
+    register("java.util.zip.ZipException",ZipException);
     register("org.pepsoft.worldpainter.WorldIO",WorldIO);
     register("org.pepsoft.worldpainter.UnloadableWorldException",UnloadableWorldException);
     register("java.util.Date",JavaDate);
     Object.assign(World2,{METADATA_KEY_NAME:"name",METADATA_KEY_WP_VERSION:"org.pepsoft.worldpainter.wp.version",
         METADATA_KEY_WP_BUILD:"org.pepsoft.worldpainter.wp.build",METADATA_KEY_TIMESTAMP:"org.pepsoft.worldpainter.timestamp",
         METADATA_KEY_PLUGINS:"org.pepsoft.worldpainter.plugins"});
-    return {ioError};
+    function assetError(kind,file,message) {
+        if (message==="invalid terrain file" || message==="not a layer") {
+            return [file+" is not a WorldPainter custom "+kind+" file",new ClassCastException(message)];
+        }
+        const type=/gzip|deflate/i.test(message) ? ZipException
+            : /truncated|unexpected end|failed to fill whole buffer/i.test(message) ? EOFException
+            : /serialization header|wire handle|stream token/i.test(message) ? StreamCorruptedException : IOException;
+        return ["I/O error while loading "+kind+" "+file,new type(message)];
+    }
+    return {ioError,assetError,header,readProject,UnloadableWorldException};
 };

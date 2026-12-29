@@ -44,12 +44,7 @@ impl Outputs {
     }
 }
 
-fn metadata(world: &World2) -> Option<Value> {
-    let s = &world.stream;
-    let &root = s.roots.first()?;
-    if root == world.source {
-        return None;
-    }
+fn metadata(s: &Stream, root: Handle) -> Option<Value> {
     let mut data = json!({});
     for (key, value) in s.entries(root).ok()? {
         let Some(key) = s.text(key) else { continue };
@@ -74,11 +69,52 @@ fn metadata(world: &World2) -> Option<Value> {
     Some(data)
 }
 
+pub(super) struct Project {
+    world: Result<World2>,
+    header: Option<Value>,
+}
+impl Project {
+    pub(super) fn read(input: impl std::io::Read) -> Self {
+        let mut header = None;
+        let world = World2::load_script_with_metadata(input, |s, h| header = metadata(s, h));
+        Self { world, header }
+    }
+    pub(super) fn file(mut input: BufReader<File>) -> Result<Self> {
+        use std::io::BufRead;
+        // Preserve the additional ZIP loader for wp.getWorld().
+        if input.fill_buf()?.starts_with(b"PK") {
+            Ok(Self {
+                world: World2::load_script_file(input),
+                header: None,
+            })
+        } else {
+            Ok(Self::read(input))
+        }
+    }
+}
 impl Host {
-    pub(super) fn add_project(&mut self, world: World2) -> Value {
-        let info = json!({"index":self.worlds.len(),"name":world.name,"metadata":metadata(&world)});
-        self.worlds.push(world);
-        info
+    pub(super) fn add_project(&mut self, project: Project) -> Value {
+        let Project { world, header } = project;
+        match world {
+            Ok(world) => {
+                let info = json!({"index":self.worlds.len(),"name":world.name,"metadata":header});
+                self.worlds.push(world);
+                info
+            }
+            Err(error) => {
+                use std::io::ErrorKind;
+                let detail = error.to_string();
+                let kind = match error.downcast_ref::<std::io::Error>().map(|e| e.kind()) {
+                    Some(ErrorKind::UnexpectedEof) => "EOFException",
+                    Some(ErrorKind::InvalidInput | ErrorKind::InvalidData) => "ZipException",
+                    Some(_) => "IOException",
+                    _ if detail == "truncated Java stream" => "EOFException",
+                    _ if detail.starts_with("Object of unexpected type ") => "unexpected",
+                    _ => "StreamCorruptedException",
+                };
+                json!({"failure":kind,"detail":detail,"metadata":header})
+            }
+        }
     }
     fn write_project(&mut self, request: &str, out: impl Write) -> Result<()> {
         let a: Value = serde_json::from_str(request)?;
@@ -124,10 +160,9 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, host: Rc<RefCell<Host>>) -> rquickjs:
         "__loadProjectBytes",
         Func::from(move |ctx: Ctx<'js>, bytes: TypedArray<'js, i8>| {
             // SAFETY: WorldIO finishes decoding before QuickJS resumes.
-            let world = unsafe { bytes.as_bytes() }
-                .ok_or("detached input buffer".into())
-                .and_then(|bytes| World2::load_script_stream(bytes))
-                .map_err(|e| Exception::throw_message(&ctx, &e.to_string()))?;
+            let bytes = unsafe { bytes.as_bytes() }
+                .ok_or_else(|| Exception::throw_message(&ctx, "detached input buffer"))?;
+            let world = Project::read(bytes);
             Ok::<_, rquickjs::Error>(source.borrow_mut().add_project(world).to_string())
         }),
     )?;

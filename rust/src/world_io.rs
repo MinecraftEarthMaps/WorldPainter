@@ -455,7 +455,57 @@ impl World2 {
     }
     /// WorldIO.load reads a GZIPInputStream at its current position.
     pub fn load_script_stream(input: impl Read) -> Result<Self> {
-        Self::decode(Stream::read(GzDecoder::new(input))?, None)?.into_script_world()
+        Self::load_script_with_metadata(input, |_, _| {})
+    }
+
+    /// WorldIO reads one object, then one more only if the first is a map.
+    /// Hand the caller the metadata before parsing a possibly damaged world.
+    pub fn load_script_with_metadata(
+        input: impl Read,
+        mut metadata: impl FnMut(&Stream, Handle),
+    ) -> Result<Self> {
+        let mut s = Stream::empty();
+        let mut header = false;
+        let mut complete = false;
+        s.roots = s.read_until(GzDecoder::new(input), |stream, h| {
+            if !header
+                && ([
+                    "java.util.HashMap",
+                    "java.util.TreeMap",
+                    "java.util.Hashtable",
+                    "java.util.concurrent.ConcurrentHashMap",
+                    "java.util.Collections$UnmodifiableMap",
+                    "java.util.Collections$SynchronizedMap",
+                    "java.util.Collections$CheckedMap",
+                    "java.util.Collections$SingletonMap",
+                    "java.util.Collections$EmptyMap",
+                ]
+                .iter()
+                .any(|name| stream.instance_of(h, name)))
+            {
+                metadata(stream, h);
+                header = true;
+                return Ok(false);
+            }
+            if !stream.legacy_world(h)
+                && stream.class_name(h) != Some("org.pepsoft.worldpainter.World2")
+            {
+                let class = stream.class_name(h).unwrap_or_else(|| {
+                    if stream.text(h).is_some() {
+                        "java.lang.String"
+                    } else {
+                        "unknown"
+                    }
+                });
+                return Err(format!("Object of unexpected type class {class} encountered").into());
+            }
+            complete = true;
+            Ok(true)
+        })?;
+        if !complete {
+            return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
+        }
+        Self::decode(s, None)?.into_script_world()
     }
     fn into_script_world(mut self) -> Result<Self> {
         let world = &mut self;

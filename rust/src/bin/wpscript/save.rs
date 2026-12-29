@@ -19,7 +19,8 @@ pub fn save(
     history: Option<&[serde_json::Value]>,
     mut material: impl FnMut(usize) -> Result<Option<Vec<u8>>>,
 ) -> Result<SaveCleanup> {
-    let path = Path::new(file);
+    let absolute = std::path::absolute(file)?;
+    let path = absolute.as_path();
     let dir = path
         .parent()
         .filter(|d| !d.as_os_str().is_empty())
@@ -30,6 +31,9 @@ pub fn save(
             dir.display()
         )
         .into());
+    }
+    if !super::export::writable(dir) {
+        return Err(format!("Access denied to destination directory {}", dir.display()).into());
     }
     let name = path
         .file_name()

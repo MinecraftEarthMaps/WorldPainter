@@ -570,11 +570,9 @@ impl World2 {
                             std::collections::hash_map::Entry::Occupied(e) => *e.get(),
                             std::collections::hash_map::Entry::Vacant(e) => {
                                 let v = match get(i)? {
-                                    Some(bytes) => *graph
-                                        .s
-                                        .read_part(GzDecoder::new(bytes.as_slice()))?
-                                        .first()
-                                        .ok_or("empty material")?,
+                                    Some(bytes) => {
+                                        graph.s.append_one(GzDecoder::new(bytes.as_slice()))?
+                                    }
                                     None => Handle::default(),
                                 };
                                 *e.insert(v)

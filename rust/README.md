@@ -274,6 +274,11 @@ the gzip Java object stream. `saveCompartmentalised` writes a ZIP with
 per region. The native `wp.getWorld()` loader also accepts this ZIP.
 Direct stream saves close the output and bypass filename backup rotation.
 Loaded gzip metadata is available through `world.getMetadata()`.
+If the metadata map loads but the world is damaged, scripts can inspect
+`UnloadableWorldException.getMetadata()` directly or via the cause of
+the `ScriptException` thrown by `wp.getWorld().fromFile(...).go()`.
+The gzip reader stops after the world object. Custom layer and terrain
+readers likewise consume one serialized object per file.
 
 Project saves stream terrain and layer bytes from the tiles. Height, water
 and bit-set arrays reuse a conversion buffer for Java byte order. Following

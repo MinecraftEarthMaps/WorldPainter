@@ -16,7 +16,11 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     const call = (...args) => {
         const response = JSON.parse(__invoke(JSON.stringify(args)));
         if ("error" in response) {
-            if (args[0]==="saveWorld" && response.error.startsWith("java.io.NotSerializableException: ")) {
+            if (args[0]==="getLayer" && args[3]!=null)
+                throw new ScriptException(...projectIO.assetError("layer",args[3],response.error));
+            if (args[0]==="getTerrain")
+                throw new ScriptException(...projectIO.assetError("terrain",args[1],response.error));
+            if (args[0]==="saveWorld" && !/^(Destination directory |Access denied to destination directory |Could not (delete|move) )/.test(response.error)) {
                 const cause=projectIO.ioError(new Error(response.error));
                 throw new ScriptException("I/O error saving file (message: "+cause.getMessage()+")",cause);
             }
@@ -1586,9 +1590,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         getClass() { return DimensionSnapshot; }
     }
     function wrapWorld({index,metadata}) {
-        let header=metadata==null ? null : new HashMap(Object.entries(metadata));
-        if (header?.get(World2.METADATA_KEY_TIMESTAMP)!=null)
-            header.set(World2.METADATA_KEY_TIMESTAMP,new (types.get("java.util.Date"))(header.get(World2.METADATA_KEY_TIMESTAMP)));
+        let header=projectIO.header(metadata);
         const props = call("worldProperties",index);
         let changes=0;
         const anchors = props.anchors.map(Anchor.from);
@@ -2642,7 +2644,19 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             if (!platform) throw new ScriptException('There is no map format with '+(withId!=null ? 'ID' : 'name')+' "'+(withId ?? withName)+'"');
             return platform;
         }),
-        getWorld: () => operation("getWorld", ["fromFile"], o => wrapWorld(call("getWorld", o.fromFile))),
+        getWorld: () => operation("getWorld", ["fromFile"], ({fromFile}) => {
+            let info;
+            try { info=call("getWorld",fromFile); }
+            catch (error) { throw new ScriptException("I/O error while loading world "+fromFile,projectIO.ioError(error)); }
+            if (!info.failure) return wrapWorld(info);
+            try { return projectIO.readProject(info); }
+            catch (cause) {
+                const message=cause instanceof projectIO.UnloadableWorldException
+                    ? "Unloadable world "+fromFile+" (not a WorldPainter world?)"
+                    : "I/O error while loading world "+fromFile;
+                throw new ScriptException(message,cause);
+            }
+        }),
         saveWorld(world) {
             if (!worlds.has(world)) throw new ScriptException("world may not be null");
             return operation("saveWorld", ["toFile"], o => {
@@ -2792,6 +2806,8 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         getParentFile() { const p = this.getParent(); return p == null ? null : new File(p); }
         exists() { return call("exists",this.path); }
         isDirectory() { return call("isDirectory",this.path); }
+        canRead() { return call("canRead",this.path); }
+        canWrite() { return call("canWrite",this.path); }
         mkdirs() { return call("mkdirs",this.path); }
         isFile() { return call("isFile", this.path); }
         getCanonicalPath() { return call("canonical", this.path); }
@@ -4777,7 +4793,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     platformBindings.register(types);
     undo.register(types);
     inputs.register(types);
-    const projectIO=__projectIO({call,types,File,Files,enumType,World2,worlds,syncWorld,savedHistory,customMaterials,wrapWorld});
+    const projectIO=__projectIO({call,types,File,Files,enumType,HashMap,World2,worlds,syncWorld,savedHistory,customMaterials,wrapWorld});
     delete globalThis.__projectIO;
     const beans=__propertyBindings({File,ArrayList,HashSet,types});
     delete globalThis.__propertyBindings;
