@@ -19,6 +19,7 @@ use wp_slope::{
 #[derive(Default)]
 pub struct Host {
     worlds: Vec<World2>,
+    compiled_themes: Vec<Option<(usize, wp_slope::world_io::import_theme::DimensionTheme)>>,
     themes: std::collections::BTreeMap<
         (usize, Anchor),
         wp_slope::world_io::import_theme::DimensionTheme,
@@ -245,6 +246,12 @@ impl Host {
         )
     }
     pub fn release(&mut self, id: usize, kind: u8) {
+        if kind == 5 {
+            if let Some(slot) = self.compiled_themes.get_mut(id) {
+                *slot = None;
+            }
+            return;
+        }
         if kind == 4 {
             self.height_maps.release(id);
             return;
@@ -1086,8 +1093,37 @@ impl Host {
                 self.configs.push(bytes);
                 Ok(result)
             }
+            "compileTheme" => {
+                let wi = index(&a[1])?;
+                let (settings, keys) = self.theme_members(wi, &a[2])?;
+                let theme = self.worlds[wi].compile_simple_theme(settings, &keys)?;
+                self.compiled_themes.push(Some((wi, theme)));
+                Ok(json!(self.compiled_themes.len() - 1))
+            }
+            "applyCompiledTheme" => {
+                let wi = index(&a[1])?;
+                let anchor: Anchor = serde_json::from_value(a[2].clone())?;
+                let (_, theme) = self
+                    .compiled_themes
+                    .get(index(&a[3])?)
+                    .and_then(Option::as_ref)
+                    .filter(|(owner, _)| *owner == wi)
+                    .ok_or("unknown compiled theme")?;
+                let x: i32 = serde_json::from_value(a[4].clone())?;
+                let y: i32 = serde_json::from_value(a[5].clone())?;
+                let d = &mut self.worlds[wi]
+                    .dimensions
+                    .get_mut(&anchor)
+                    .ok_or("unknown dimension")?
+                    .dimension;
+                if let Some((tile, u, v)) = d.at_mut(x, y) {
+                    theme.apply(tile, u, v);
+                }
+                Ok(Value::Null)
+            }
+            "configTheme" => self.config_theme(index(&a[1])?),
             "createWorld" => {
-                let image = self.height_maps.get(index(&a[1])?)?;
+                let image = self.height_maps.get(index(&a[1])?)?.clone();
                 let [_, _, w, h] = image
                     .extent()
                     .ok_or("world import requires a finite height map")?;
@@ -1099,26 +1135,33 @@ impl Host {
                 } else {
                     wp_slope::random::Random::unseeded().next_long()
                 };
-                let world = World2::import_height_map(
+                let config = if a[4].is_null() {
+                    None
+                } else {
+                    Some(
+                        self.configs
+                            .get(index(&a[4])?)
+                            .ok_or("unknown configuration")?
+                            .as_slice(),
+                    )
+                };
+                let wi = self.worlds.len();
+                self.worlds.push(World2::prepare_height_import(
                     string(&a[2])?.to_owned(),
-                    [w, h],
-                    seed,
-                    options,
-                    if a[4].is_null() {
-                        None
-                    } else {
-                        Some(
-                            self.configs
-                                .get(index(&a[4])?)
-                                .ok_or("unknown configuration")?
-                                .as_slice(),
-                        )
-                    },
-                    |x, y| image.sample(x, y),
-                )?;
-                let result = json!({"index":self.worlds.len(),"name":world.name});
-                self.worlds.push(world);
-                Ok(result)
+                    config,
+                )?);
+                let theme = if a[5].is_null() {
+                    None
+                } else if a[5] == false {
+                    Some(Handle::default())
+                } else {
+                    Some(self.bind_theme(wi, &a[5])?)
+                };
+                let world = &mut self.worlds[wi];
+                world.populate_height_import([w, h], seed, options, theme, |x, y| {
+                    image.sample(x, y)
+                })?;
+                Ok(json!({"index":wi,"name":world.name}))
             }
             "getWorld" => {
                 let mut world = World2::load_file(reader(string(&a[1])?)?)?;
@@ -1504,3 +1547,6 @@ impl Host {
 
 #[path = "combined.rs"]
 mod combined;
+
+#[path = "themes.rs"]
+mod themes;

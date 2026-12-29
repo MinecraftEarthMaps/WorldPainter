@@ -73,7 +73,7 @@ impl World2 {
     }
     // Builtins painted on new native tiles may have no stream representation
     // yet. Use the SDK singleton's actual layer id (not its display name).
-    fn member_handle(&mut self, key: Layer) -> Result<Handle> {
+    pub(super) fn member_handle(&mut self, key: Layer) -> Result<Handle> {
         let h = self.script_layer_handle(key);
         if h != Handle::default() {
             return Ok(h);

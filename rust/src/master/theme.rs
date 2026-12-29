@@ -147,11 +147,7 @@ impl Theme {
                 .map(|&(_, v)| s.int(v, "value", 0) as u8);
             // The floor dialogs store Filter.EVERYWHERE as a serialized
             // lambda. Recognise only Filter's own identity implementation.
-            let everywhere = s.class_name(filter) == Some("java.lang.invoke.SerializedLambda")
-                && s.string_field(filter, "implClass")
-                    == Some("org/pepsoft/worldpainter/themes/Filter")
-                && s.string_field(filter, "functionalInterfaceMethodName") == Some("getLevel")
-                && s.string_field(filter, "implMethodSignature") == Some("(IIII)I");
+            let everywhere = s.is_everywhere_filter(filter);
             let values = if everywhere {
                 vec![discrete.unwrap_or(15); n]
             } else if s

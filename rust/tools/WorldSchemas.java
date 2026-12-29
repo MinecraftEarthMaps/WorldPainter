@@ -28,7 +28,7 @@ class WorldSchemas {
                     org.pepsoft.worldpainter.layers.plants.PlantLayer.PlantSettings[].class}) {
                 emit(c.getName(), c);
             }
-            for (String name : ("biomeschemes.CustomBiome World2 Dimension Tile NoiseSettings history.HistoryEntry MixedMaterial MixedMaterial$Row MixedMaterial$Mode "
+            for (String name : ("themes.SimpleTheme themes.HeightFilter biomeschemes.CustomBiome World2 Dimension Tile NoiseSettings history.HistoryEntry MixedMaterial MixedMaterial$Row MixedMaterial$Mode "
                     + "layers.Layer$DataSize layers.CliffCarver layers.CustomAnnotationLayer layers.pockets.UndergroundPocketsLayer layers.CombinedLayer layers.plants.PlantLayer layers.plants.PlantLayer$PlantSettings "
                     + "layers.groundcover.GroundCoverLayer layers.groundcover.GroundCoverLayer$LayerAnchor "
                     + "layers.groundcover.GroundCoverLayer$EdgeShape layers.Bo2Layer layers.bo2.Bo2ObjectTube layers.bo2.Schematic "
@@ -74,6 +74,7 @@ class WorldSchemas {
             emit("bedrock",Dimension.LayerAnchor.BEDROCK);
             emit("terrainAnchor",Dimension.LayerAnchor.TERRAIN);
             emit("subsurface",Terrain.STONE_MIX);
+            emit("everywhere",org.pepsoft.worldpainter.themes.Filter.EVERYWHERE);
             emit("factory",TileFactoryFactory.createNoiseTileFactory(0L,Terrain.GRASS,-64,320,58,62,false,true,20,1.0));
             for (var structure : org.pepsoft.minecraft.SuperflatPreset.Structure.values())
                 emit("structure."+structure.name(), structure);

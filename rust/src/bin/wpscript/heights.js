@@ -316,7 +316,73 @@ globalThis.__heightMaps = function(call,NoiseSettings,File,BufferedImage) {
         type.prototype.getBaseHeightMap = function() { return this.children[0]; };
         type.prototype.setBaseHeightMap = function(map) { this.replace(0,map); };
     }
+    class HeightTransform {
+        constructor(scaleAmount,translateAmount) {
+            this.factor=Math.fround(Math.fround(scaleAmount|0)/100);
+            this.translation=translateAmount|0;
+        }
+        static get(scale,translate) {
+            return (scale|0)===100 && (translate|0)===0 ? HeightTransform.IDENTITY : new HeightTransform(scale,translate);
+        }
+        isIdentity() { return this===HeightTransform.IDENTITY; }
+        ["transformHeight(float)"](height) {
+            const f=Math.fround;
+            return this.isIdentity()?f(height):f(f(f(height)*this.factor)+f(this.translation));
+        }
+        ["transformHeight(int)"](height) {
+            if (this.isIdentity()) return height|0;
+            return Math.max(-2147483648,Math.min(2147483647,Math.round(this["transformHeight(float)"](height|0))))|0;
+        }
+        transformHeight(height) {
+            return Number.isInteger(height)?this["transformHeight(int)"](height):this["transformHeight(float)"](height);
+        }
+        transformHeightMap(map) {
+            if (this.factor!==1) map=new ProductHeightMap(map.getName(),map,new ConstantHeightMap("scale",this.factor));
+            if (this.translation!==0) map=new SumHeightMap(map.getName(),map,new ConstantHeightMap("translate",this.translation));
+            return map;
+        }
+    }
+    HeightTransform.IDENTITY=Object.freeze(new HeightTransform(100,0));
+
+    // themes.Filter returns an integer layer level. It is a separate Java
+    // interface from operations.Filter, which modifies brush strength.
+    class ThemeFilter {}
+    ThemeFilter.EVERYWHERE=Object.freeze(Object.assign(new ThemeFilter(),{
+        getLevel(x,y,z,input) { return input|0; }
+    }));
+    class HeightFilter extends ThemeFilter {
+        constructor(min,max,start,stop,feather) {
+            super();
+            min|=0; max|=0; start|=0; stop|=0;
+            this.startHeight=start;
+            this.stopHeight=stop;
+            this.feather=!!feather;
+            if (feather) {
+                this.start=start>min ? Math.max((start-2)|0,min) : min;
+                this.fullStart=start>min ? (start+2)|0 : min;
+                this.fullEnd=stop<max-1 ? (stop-2)|0 : max-1;
+                this.end=stop<max-1 ? Math.min((stop+2)|0,max-1) : max-1;
+            } else {
+                this.start=this.fullStart=start;
+                this.end=this.fullEnd=stop;
+            }
+        }
+        getStartHeight() { return this.startHeight; }
+        getStopHeight() { return this.stopHeight; }
+        isFeather() { return this.feather; }
+        getLevel(x,y,z,input) {
+            z|=0; input|=0;
+            if (z<this.start || z>this.end) return 0;
+            if (z<this.fullStart)
+                return (input-Math.trunc(Math.imul(this.fullStart-z,input)/(this.fullStart-this.start+1)))|0;
+            if (z<=this.fullEnd) return input;
+            return (input-Math.trunc(Math.imul(z-this.fullEnd,input)/(this.end-this.fullEnd+1)))|0;
+        }
+    }
     function register(types) {
+        types.set("org.pepsoft.worldpainter.HeightTransform",HeightTransform);
+        types.set("org.pepsoft.worldpainter.themes.Filter",ThemeFilter);
+        types.set("org.pepsoft.worldpainter.themes.HeightFilter",HeightFilter);
         types.set("java.awt.Rectangle",Rectangle);
         types.set("org.pepsoft.worldpainter.HeightMap",AbstractHeightMap);
         const prefix = "org.pepsoft.worldpainter.heightMaps.";
@@ -329,5 +395,5 @@ globalThis.__heightMaps = function(call,NoiseSettings,File,BufferedImage) {
         types.set(prefix+"BitmapHeightMap$BitmapHeightMapBuilder",BitmapHeightMapBuilder);
         types.set(prefix+"TransformingHeightMap$TransformingHeightMapBuilder",TransformingHeightMapBuilder);
     }
-    return {register,Rectangle,BitmapHeightMap,tileCache,changed() { generation++; }};
+    return {register,Rectangle,BitmapHeightMap,tileCache,HeightTransform,HeightFilter,ThemeFilter,changed() { generation++; }};
 };

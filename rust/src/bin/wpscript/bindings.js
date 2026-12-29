@@ -1483,7 +1483,12 @@ globalThis.print = (...args) => __print(args.join(" "));
                 const name = image.getName().replace(/\.[^.]*$/, "");
                 const configuration=Configuration.getInstance();
                 const world=wrapWorld(call("createWorld",image.nativeId(),name,
-                    {...opts,imageFile:image.file,defaults:configuration.defaults},configuration.index));
+                    {...opts,imageFile:image.file,defaults:configuration.defaults},configuration.index,
+                    configuration.theme===undefined ? null : configuration.theme?.definition() ?? false));
+                if (configuration.theme) {
+                    const d=world.getDimension(0);
+                    configuration.theme.setMinMaxHeight(d.getMinHeight(),d.getMaxHeight(),themes.HeightTransform.IDENTITY);
+                }
                 world.getDimension(0).setGenerator(configuration.getDefaultGenerator());
                 return world;
             });
@@ -1578,6 +1583,14 @@ globalThis.print = (...args) => __print(args.join(" "));
         }
         static getInstance() { return activeConfiguration; }
         static setInstance(value) { activeConfiguration=value; }
+        getHeightMapDefaultTheme() {
+            if (this.theme===undefined) this.theme=this.index==null?null:themes.SimpleTheme.restore(call("configTheme",this.index));
+            return this.theme;
+        }
+        setHeightMapDefaultTheme(theme) {
+            if (theme!=null && !(theme instanceof themes.SimpleTheme)) throw new TypeError("Expected a SimpleTheme");
+            this.theme=theme ?? null;
+        }
         getDefaultGenerator() { return this.generator; }
         setDefaultGenerator(value) { this.generator=value; }
         getDefaultGameType() { return GameType.valueOf(this.defaults.gameType); }
@@ -1870,6 +1883,8 @@ globalThis.print = (...args) => __print(args.join(" "));
             this.owners = new Set();
         }
         getLayer() { return settingTypes.get(this.layerName).layer; }
+        setMinMaxHeight() {}
+        setPlatform() {}
         isApplyEverywhere() { return this.data.minimumLevel > 0; }
         changed() { for (const save of this.owners) save(this); }
         clone() {
@@ -2747,6 +2762,8 @@ globalThis.print = (...args) => __print(args.join(" "));
     TileRenderer.LightOrigin = Object.fromEntries(["NORTHWEST","NORTHEAST","SOUTHEAST","SOUTHWEST","ABOVE"].map(k => [k,k]));
     const heightMaps = __heightMaps(call,NoiseSettings,File,BufferedImage);
     delete globalThis.__heightMaps;
+    const themes=__themes(call,Terrain,HashMap,ArrayList,wrapLayer,dimensionIds,local,heightMaps);
+    delete globalThis.__themes;
     const platformBindings=__platformBindings(call,enumType,GameType,Role,AttributeKey,readOnlyList,fixedSet,fixedMap,File);
     delete globalThis.__platformBindings;
     const {platforms,Platform,DefaultPlugin,Capability,Constants}=platformBindings;
@@ -2917,6 +2934,7 @@ globalThis.print = (...args) => __print(args.join(" "));
     platformBindings.register(types);
     generators.register(types);
     heightMaps.register(types);
+    themes.register(types);
     const arrayTypes = new Map(Object.entries({
         "byte[]":Int8Array,"short[]":Int16Array,"int[]":Int32Array,"long[]":BigInt64Array,
         "float[]":Float32Array,"double[]":Float64Array,"char[]":Uint16Array

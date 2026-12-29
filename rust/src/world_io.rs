@@ -14,6 +14,7 @@ pub mod script_combined;
 pub mod script_custom;
 pub mod script_material;
 pub mod script_objects;
+pub mod script_theme;
 pub mod scripted;
 use crate::{
     anvil::Result,

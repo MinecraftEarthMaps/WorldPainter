@@ -167,6 +167,32 @@ impl DimensionTheme {
     }
 }
 impl World2 {
+    pub fn compile_simple_theme(
+        &mut self,
+        settings: super::script_theme::SimpleTheme,
+        keys: &HashMap<usize, Layer>,
+    ) -> Result<DimensionTheme> {
+        // Only layer registrations and the compiled arrays outlive this
+        // operation. A standalone theme does not replace the tile factory.
+        let start = self.stream.checkpoint();
+        let result = self
+            .build_simple_theme(settings, keys)
+            .and_then(|h| self.compile_standalone(h));
+        self.stream
+            .retain_part(start, self.layers.values_mut().map(|(_, h)| h));
+        result
+    }
+
+    fn compile_standalone(&self, h: Handle) -> Result<DimensionTheme> {
+        let min = self.stream.int(h, "minHeight", 0);
+        let max = self.stream.int(h, "maxHeight", 0);
+        if !(1..=65536).contains(&(i64::from(max) - i64::from(min))) {
+            return Err("invalid theme height range".into());
+        }
+        let dimension = Dimension::new(Realm::Normal, 0, min, max);
+        self.compile_theme(h, Handle::default(), &dimension)
+    }
+
     pub fn dimension_theme(&mut self, anchor: &Anchor) -> Result<DimensionTheme> {
         use crate::master::{factory_theme, theme::Theme};
         let project = self.dimensions.get(anchor).ok_or("unknown dimension")?;
@@ -200,6 +226,11 @@ impl World2 {
         if snow != Handle::default() {
             layer(s, snow, &mut self.layers)?;
         }
+        self.compile_theme(h, factory, d)
+    }
+
+    fn compile_theme(&self, h: Handle, factory: Handle, d: &Dimension) -> Result<DimensionTheme> {
+        use crate::master::theme::Theme;
         let mut pending = std::collections::BTreeSet::new();
         let theme = Theme::load(self, h, factory, None, d, &mut pending)?;
         if let Some(reason) = pending.into_iter().next() {

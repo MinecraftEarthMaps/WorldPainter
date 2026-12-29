@@ -64,18 +64,46 @@ impl World2 {
         config: Option<&[u8]>,
         sample: impl Fn(i32, i32) -> f64,
     ) -> Result<Self> {
-        let mut s = match config {
+        let mut world = Self::prepare_height_import(name, config)?;
+        world.populate_height_import(size, seed, options, None, sample)?;
+        Ok(world)
+    }
+
+    // Script-created theme layers must be registered in the destination
+    // arena before tile creation, with the same handles used by later edits.
+    pub fn prepare_height_import(name: String, config: Option<&[u8]>) -> Result<Self> {
+        let stream = match config {
             Some(bytes) => Stream::read(bytes)?,
             None => Stream::empty(),
         };
+        Ok(Self {
+            name,
+            stream,
+            spawn: [0, 0],
+            dimensions: BTreeMap::new(),
+            layers: Layers::new(),
+            source: Handle::default(),
+            repaired_terrains: vec![],
+        })
+    }
+
+    pub fn populate_height_import(
+        &mut self,
+        size: [i32; 2],
+        seed: i64,
+        options: ImportOptions,
+        theme_override: Option<Handle>,
+        sample: impl Fn(i32, i32) -> f64,
+    ) -> Result<()> {
+        let s = &mut self.stream;
         let cfg = s.roots.first().copied().unwrap_or_default();
         let defaults = s.reference(cfg, "defaultTerrainAndLayerSettings");
-        let theme = s.reference(cfg, "heightMapDefaultTheme");
+        let theme = theme_override.unwrap_or_else(|| s.reference(cfg, "heightMapDefaultTheme"));
         let mut options = options;
         let config = options
             .defaults
             .take()
-            .unwrap_or_else(|| configuration::ImportDefaults::read(&s));
+            .unwrap_or_else(|| configuration::ImportDefaults::read(s));
         let platform = options.platform.as_deref().unwrap_or(&config.platform);
         let water = options.with_water_level.unwrap_or(62);
         let levels = options.to_levels.unwrap_or([0, 255]);
@@ -161,30 +189,23 @@ impl World2 {
             }
         }
         let dim = s.object("org.pepsoft.worldpainter.Dimension", &fields);
-        let mut layers = Layers::new();
-        let (anchor, mut project) = read_dimension(&s, dim, &mut layers)?;
+        let layers = &mut self.layers;
+        let (anchor, mut project) = read_dimension(s, dim, layers)?;
         for (_, key) in s.entries(s.reference(theme, "layerMap"))? {
-            layer(&s, key, &mut layers)?;
+            layer(s, key, layers)?;
         }
         let snow = s.reference(theme, "snowLayer");
         if snow != Handle::default() {
-            layer(&s, snow, &mut layers)?;
+            layer(s, snow, layers)?;
         }
-        let mut world = Self {
-            name,
-            spawn: [0, 0],
-            dimensions: BTreeMap::new(),
-            layers,
-            source,
-            stream: s,
-            repaired_terrains: Vec::new(),
-        };
+        self.source = source;
+        let world = self;
         let d = &mut project.dimension;
         let theme = if theme == Handle::default() {
             Theme::imported(seed, min, max, water)
         } else {
             let mut pending = BTreeSet::new();
-            let value = Theme::load(&world, theme, Handle::default(), None, d, &mut pending)?;
+            let value = Theme::load(world, theme, Handle::default(), None, d, &mut pending)?;
             if let Some(error) = pending.into_iter().next() {
                 return Err(error.into());
             }
@@ -275,8 +296,7 @@ impl World2 {
             let values = world.script_settings(&anchor, "Resources")?;
             world.set_script_settings(&anchor, "Resources", &values, None)?;
         }
-        world.init_history(false)?;
-        Ok(world)
+        world.init_history(false)
     }
 }
 
