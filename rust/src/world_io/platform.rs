@@ -15,6 +15,7 @@ struct Catalog {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Platform {
     id: String,
+    pub supported_generators: Vec<String>,
     pub display_name: String,
     pub min_heights: Vec<i32>,
     pub max_heights: Vec<i32>,

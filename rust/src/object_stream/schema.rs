@@ -230,7 +230,7 @@ impl Graph {
             let k = key.strip_prefix(&format!("{name}#")).unwrap_or(&key);
             self.s.set_field(h, k, value)?;
         }
-        if name == "org.jnbt.ListTag" {
+        if name == "org.jnbt.ListTag" && self.s.reference(h, "type") == Handle::default() {
             let item = self.s.elements(self.s.reference(h, "value")).next();
             let ty = item
                 .and_then(|v| self.s.class_name(v))

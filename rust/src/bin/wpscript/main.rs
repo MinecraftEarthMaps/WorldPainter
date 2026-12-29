@@ -242,6 +242,7 @@ fn run() -> Result<()> {
         let execute = || -> rquickjs::Result<()> {
             ctx.eval::<(), _>(include_str!("heights.js"))?;
             ctx.eval::<(), _>(include_str!("platforms.js"))?;
+            ctx.eval::<(), _>(include_str!("generators.js"))?;
             ctx.eval::<(), _>(include_str!("bindings.js"))?;
             evaluate(ctx.clone(), script)?;
             ctx.eval::<(), _>("wp.checkGoCalled(null)")?;

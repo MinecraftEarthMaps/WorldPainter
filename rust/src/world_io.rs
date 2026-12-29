@@ -2,6 +2,7 @@
 //! WorldIO.load, World2 dimension anchors and Tile's persistent buffers.
 pub mod configuration;
 pub mod custom_biomes;
+pub mod generator;
 mod history;
 pub mod import;
 mod layer_settings;

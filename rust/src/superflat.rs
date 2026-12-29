@@ -5,7 +5,7 @@ use crate::{anvil::Result, object_stream::Handle};
 use fastnbt::{nbt, Value};
 use std::collections::BTreeMap;
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize)]
 pub(crate) struct Preset<'a> {
     pub biome: i32,
     pub name: Option<&'a str>,
@@ -18,7 +18,7 @@ pub(crate) struct Preset<'a> {
 impl<'a> Preset<'a> {
     // SuperflatPreset.fromMinecraft1_12_2. Invalid options cause
     // MapGenerator.fromLegacySettings to use the platform default.
-    fn from_v3(value: &'a str) -> Option<Self> {
+    pub(crate) fn from_v3(value: &'a str) -> Option<Self> {
         let mut fields = value.trim_end_matches(';').split(';');
         if fields.next()? != "3" {
             return None;
@@ -87,7 +87,7 @@ impl<'a> Preset<'a> {
         // Before version 7 World2 first consumed valid options into the
         // deprecated superflatPreset field. Version 9 migrates generatorOptions
         // directly, so only versions 7 and 8 retain the original string.
-        if (7..9).contains(&s.int(world.source, "wpVersion", 0)) {
+        if generator == Handle::default() && (7..9).contains(&s.int(world.source, "wpVersion", 0)) {
             if let Some(preset) = s
                 .string_field(world.source, "generatorOptions")
                 .and_then(Self::from_v3)
@@ -95,19 +95,31 @@ impl<'a> Preset<'a> {
                 return Ok(preset);
             }
         }
-        let p = s.reference(generator, "settings");
-        if p == Handle::default() {
-            let grass = if version <= 1343 {
-                "minecraft:grass"
-            } else {
-                "minecraft:grass_block"
-            };
-            return Ok(Self {
-                biome: 1,
-                layers: vec![("minecraft:bedrock", 1), ("minecraft:dirt", 2), (grass, 1)],
-                ..Self::default()
-            });
+        if s.reference(generator, "settings") == Handle::default() {
+            return Ok(Self::default_for(version));
         }
+        Self::read(s, generator, version <= 2230)
+    }
+
+    pub(crate) fn default_for(version: i32) -> Self {
+        let grass = if version <= 1343 {
+            "minecraft:grass"
+        } else {
+            "minecraft:grass_block"
+        };
+        Self {
+            biome: 1,
+            layers: vec![("minecraft:bedrock", 1), ("minecraft:dirt", 2), (grass, 1)],
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn read(
+        s: &'a crate::object_stream::Stream,
+        generator: Handle,
+        include_structures: bool,
+    ) -> Result<Self> {
+        let p = s.reference(generator, "settings");
         let mut preset = Self {
             biome: s.int(p, "biome", 1),
             name: s.string_field(p, "biomeName"),
@@ -122,7 +134,7 @@ impl<'a> Preset<'a> {
                 s.int(layer, "thickness", 1),
             ));
         }
-        if version <= 2230 {
+        if include_structures {
             // SuperflatPreset.readObject converts Set<Structure> to a map
             // with an empty parameter compound for each entry.
             let legacy = s.reference(p, "structures");
@@ -198,6 +210,11 @@ impl<'a> Preset<'a> {
     }
 
     pub fn dimension(&self, key: &str) -> Value {
+        let settings = self.modern_settings();
+        nbt!({"type":key,"generator":{"type":"minecraft:flat","settings":settings}})
+    }
+
+    pub fn modern_settings(&self) -> Value {
         let biome = self
             .name
             .or_else(|| {
@@ -211,9 +228,9 @@ impl<'a> Preset<'a> {
             .iter()
             .map(|&(block, height)| nbt!({"block":block,"height":height}))
             .collect::<Vec<_>>();
-        nbt!({"type":key,"generator":{"type":"minecraft:flat","settings":{
+        nbt!({
             "biome":biome,"features":(self.features as i8),"lakes":(self.lakes as i8),"layers":layers,
             "structures":{"stronghold":{},"structures":{}}
-        }}})
+        })
     }
 }

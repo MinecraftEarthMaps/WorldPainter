@@ -30,6 +30,7 @@ class ScriptCatalog {
         var generators = new LinkedHashMap<String,String>();
         for (var generator : Generator.values()) generators.put(generator.name(), generator.getDisplayName());
         catalog.put("generators", generators);
+        catalog.put("structures",org.pepsoft.minecraft.SuperflatPreset.Structure.values());
         var constants = new TreeMap<String,Object>();
         for (var field : org.pepsoft.worldpainter.Constants.class.getFields()) {
             if (!Modifier.isStatic(field.getModifiers()) || !Modifier.isFinal(field.getModifiers())) continue;

@@ -398,6 +398,7 @@ globalThis.print = (...args) => __print(args.join(" "));
             return api.isTilePresent(tx,ty) ? tile(tx,ty) : null;
         };
         bindBiomes(api,invoke);
+        generators.bind(api,invoke);
         api.getTiles = () => readOnlyList(invoke("tileCoords").map(([x,y]) => tile(x,y)));
         api.getTileCoords = () => readOnlyList(invoke("tileCoords").map(([x,y]) => new Point(x,y)));
         dimensionIds.set(api,[world,id]);
@@ -518,6 +519,7 @@ globalThis.print = (...args) => __print(args.join(" "));
     }
     function syncWorld(world) {
         worldBiomeSync.get(world)?.();
+        worldGeneratorSync.get(world)?.();
         syncCombined(worlds.get(world));
         const packs = packState.get(world);
         if (packs) {
@@ -779,6 +781,9 @@ globalThis.print = (...args) => __print(args.join(" "));
         worlds.set(world, index);
         worldBiomeSync.set(world,()=>{
             for (const d of dimensions.values()) biomeSync.get(d)?.();
+        });
+        worldGeneratorSync.set(world,()=>{
+            for (const d of dimensions.values()) generators.flush(d);
         });
         worldObjects.set(index, world);
         return world;
@@ -1215,8 +1220,10 @@ globalThis.print = (...args) => __print(args.join(" "));
                 if (!image) throw new Error("heightMap not set");
                 const name = image.getName().replace(/\.[^.]*$/, "");
                 const configuration=Configuration.getInstance();
-                return wrapWorld(call("createWorld",image.nativeId(),name,
+                const world=wrapWorld(call("createWorld",image.nativeId(),name,
                     {...opts,imageFile:image.file,defaults:configuration.defaults},configuration.index));
+                world.getDimension(0).setGenerator(configuration.getDefaultGenerator());
+                return world;
             });
             builder.fromHeightMap = value => {
                 if (!(value instanceof heightMaps.BitmapHeightMap)) throw new TypeError("Expected BitmapHeightMap");
@@ -1276,7 +1283,8 @@ globalThis.print = (...args) => __print(args.join(" "));
     let activeConfiguration;
     class Configuration {
         constructor(file=null) {
-            const {index,defaults}=call("config",file==null ? null : String(file));
+            const {index,defaults,generator}=call("config",file==null ? null : String(file));
+            this.generator=generators.restore(generator);
             this.index=index;
             this.defaults=defaults;
             this.terrainSettings={
@@ -1308,6 +1316,8 @@ globalThis.print = (...args) => __print(args.join(" "));
         }
         static getInstance() { return activeConfiguration; }
         static setInstance(value) { activeConfiguration=value; }
+        getDefaultGenerator() { return this.generator; }
+        setDefaultGenerator(value) { this.generator=value; }
         getDefaultGameType() { return GameType.valueOf(this.defaults.gameType); }
         setDefaultGameType(mode) { this.defaults.gameType=GameType.valueOf(mode).name(); }
         getDefaultPlatform() { return Platform.getById(this.defaults.platform); }
@@ -2327,7 +2337,7 @@ globalThis.print = (...args) => __print(args.join(" "));
             sync();
         };
     }
-    const worldBiomeSync=new WeakMap();
+    const worldBiomeSync=new WeakMap(), worldGeneratorSync=new WeakMap();
     class CustomBiomeManager {
         constructor() {
             this.biomes=new ArrayList();
@@ -2444,11 +2454,13 @@ globalThis.print = (...args) => __print(args.join(" "));
     const platformBindings=__platformBindings(call,enumType,GameType,Role,AttributeKey,readOnlyList,fixedSet,fixedMap,File);
     delete globalThis.__platformBindings;
     const {platforms,Platform,DefaultPlugin,Capability,Constants}=platformBindings;
+    const generators=__generatorBindings(call,enumType,ArrayList,HashMap,platformBindings);
+    delete globalThis.__generatorBindings;
     Configuration.DEFAULT_PLATFORM=DefaultPlugin.JAVA_ANVIL_26_1;
     activeConfiguration=Configuration.load() ?? new Configuration();
     const types = new Map([
         ["org.pepsoft.worldpainter.GameType", GameType],
-        ["org.pepsoft.worldpainter.World2", {BorderSettings}],
+        ["org.pepsoft.worldpainter.World2", {BorderSettings,Warning:generators.Warning,DEFAULT_OCEAN_SEED:27594263n}],
         ["org.pepsoft.worldpainter.World2$BorderSettings", BorderSettings],
         ["org.pepsoft.worldpainter.Dimension", {Anchor,Role,Border:DimensionBorder,LayerAnchor:DimensionLayerAnchor,WallType}],
         ["org.pepsoft.worldpainter.Dimension$Border",DimensionBorder],
@@ -2581,6 +2593,7 @@ globalThis.print = (...args) => __print(args.join(" "));
             layer["getDefault"+key[0].toUpperCase()+key.slice(1)]=()=>defaults[key];
     }
     platformBindings.register(types);
+    generators.register(types);
     heightMaps.register(types);
     const arrayTypes = new Map(Object.entries({
         "byte[]":Int8Array,"short[]":Int16Array,"int[]":Int32Array,"long[]":BigInt64Array,

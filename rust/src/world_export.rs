@@ -121,7 +121,7 @@ impl World2 {
         let version = s.int(self.source, "wpVersion", 0);
         // World2.readObject replaces all dimension generators during the
         // migration. Never mix a replaced generator's settings with its successor.
-        let generator = if version >= 9 {
+        let generator = if version >= 9 || s.int(project.source, "scriptGenerator", 0) != 0 {
             s.reference(project.source, "generator")
         } else {
             Handle::default()

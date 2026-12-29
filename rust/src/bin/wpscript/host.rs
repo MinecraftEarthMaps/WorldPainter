@@ -949,13 +949,22 @@ impl Host {
             "isFile" => Ok(json!(Path::new(string(&a[1])?).is_file())),
             "canonical" => Ok(json!(fs::canonicalize(string(&a[1])?)?)),
             "readString" => Ok(json!(fs::read_to_string(string(&a[1])?)?)),
+            "flatConversion" => {
+                wp_slope::world_io::generator::flat_conversion(string(&a[1])?, &a[2])
+            }
+            "flatBiome" => Ok(json!(wp_slope::world_io::generator::biome_id(
+                string(&a[1])?,
+                a[2] == true
+            ))),
             "configPaths" => Ok(json!(super::configuration::paths(
                 a[1].as_bool().unwrap_or(false)
             ))),
             "config" => {
                 use wp_slope::world_io::configuration::ImportDefaults;
                 if a[1].is_null() {
-                    return Ok(json!({"index":null,"defaults":ImportDefaults::default()}));
+                    return Ok(
+                        json!({"index":null,"defaults":ImportDefaults::default(),"generator":{"kind":"LARGE_BIOMES","seed":"27594263"}}),
+                    );
                 }
                 let bytes = fs::read(string(&a[1])?)?;
                 let s = Stream::read(bytes.as_slice())?;
@@ -963,8 +972,11 @@ impl Host {
                 if s.class_name(root) != Some("org.pepsoft.worldpainter.Configuration") {
                     return Err("not a WorldPainter configuration".into());
                 }
+                let defaults = ImportDefaults::read(&s);
+                let generator =
+                    wp_slope::world_io::generator::config_generator(&s, root, &defaults.platform)?;
                 let result =
-                    json!({"index":self.configs.len(),"defaults":ImportDefaults::read(&s)});
+                    json!({"index":self.configs.len(),"defaults":defaults,"generator":generator});
                 self.configs.push(bytes);
                 Ok(result)
             }
@@ -1204,6 +1216,11 @@ impl Host {
                             })
                             .transpose()?;
                         world.set_custom_biomes(&anchor, biomes)?;
+                        return Ok(Value::Null);
+                    }
+                    "getGenerator" => return world.script_generator(&anchor),
+                    "setGenerator" => {
+                        world.set_script_generator(&anchor, &a[4])?;
                         return Ok(Value::Null);
                     }
                     "getProperty" => return world.dimension_property(&anchor, string(&a[4])?),

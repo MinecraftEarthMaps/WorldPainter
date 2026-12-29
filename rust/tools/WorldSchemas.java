@@ -19,7 +19,7 @@ class WorldSchemas {
         try (var stream = new ObjectOutputStream(new GZIPOutputStream(new FileOutputStream(args[0])))) {
             out = stream;
             for (Class<?> c : new Class<?>[] {HashMap.class, LinkedHashMap.class, LinkedHashSet.class, TreeMap.class, ArrayList.class, BitSet.class, Date.class,
-                    WorldExportSettings.class, World2.BorderSettings.class, GameType.class, Dimension.Anchor.class, Dimension.Role.class,
+                    WorldExportSettings.class, World2.BorderSettings.class, GameType.class, Generator.class, Dimension.Anchor.class, Dimension.Role.class,
                     Dimension.Border.class, Dimension.WallType.class, Dimension.LayerAnchor.class,
                     UUID.class, File.class, Serializable[].class, Integer.class, Float.class, Terrain.class, Boolean.class, java.awt.Point.class, javax.vecmath.Point3i.class,
                     byte[].class, short[].class, int[].class, long[].class, double[].class, Object[].class,
@@ -40,7 +40,7 @@ class WorldSchemas {
                     + "objects.GenericObject platforms.JavaExportSettings platforms.JavaExportSettings$FloatMode").split(" ")) {
                 emit(WP + name, Class.forName(WP + name));
             }
-            for (String name : "Material Material$Identity TileEntity Entity".split(" ")) {
+            for (String name : "Material Material$Identity TileEntity Entity MapGenerator MapGenerator$1 SeededGenerator CustomGenerator SuperflatGenerator SuperflatPreset SuperflatPreset$Layer SuperflatPreset$Structure".split(" ")) {
                 var c = Class.forName("org.pepsoft.minecraft." + name);
                 emit(c.getName(),c);
             }
@@ -75,7 +75,9 @@ class WorldSchemas {
             emit("terrainAnchor",Dimension.LayerAnchor.TERRAIN);
             emit("subsurface",Terrain.STONE_MIX);
             emit("factory",TileFactoryFactory.createNoiseTileFactory(0L,Terrain.GRASS,-64,320,58,62,false,true,20,1.0));
-            emit("generator",new org.pepsoft.minecraft.SeededGenerator(Generator.DEFAULT,0L));
+            for (var structure : org.pepsoft.minecraft.SuperflatPreset.Structure.values())
+                emit("structure."+structure.name(), structure);
+            emit("generator",new org.pepsoft.minecraft.SeededGenerator(Generator.LARGE_BIOMES,World2.DEFAULT_OCEAN_SEED));
             emit("version",Version.VERSION);
             emit("build",Version.BUILD);
         }
