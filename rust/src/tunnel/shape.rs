@@ -80,7 +80,11 @@ impl Level {
         } else {
             v.clamp(self.min, self.max)
         };
-        base.wrapping_add(self.variation(x, y).floor() as i32)
+        base.wrapping_add(
+            self.noise
+                .as_ref()
+                .map_or(0, |n| n.integer_variation_2d(x, y)),
+        )
     }
     fn ledge(&self, distance: f32) -> i32 {
         let depth = self.wall as f32;

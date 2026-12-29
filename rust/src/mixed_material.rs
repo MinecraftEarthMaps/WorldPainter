@@ -59,14 +59,22 @@ impl NoiseHeightMap {
             range: s.int(h, "range", 0) as f64,
         })
     }
-    pub fn variation_2d(&self, x: i32, y: i32) -> f64 {
+    fn height_2d(&self, x: i32, y: i32) -> f64 {
         let mut sum = 0.;
         for i in 0..self.octaves {
             let scale =
                 |v: i32| (v as f64 / 65.537_f32 as f64 / self.scale * (1 << i) as f64) as f32;
             sum += self.noise.at_2d(scale(x), scale(y)) as f64;
         }
-        (sum / self.octaves as f64 + 0.5) * 2. * self.range - self.range
+        (sum / self.octaves as f64 + 0.5) * 2. * self.range
+    }
+    pub fn variation_2d(&self, x: i32, y: i32) -> f64 {
+        self.height_2d(x, y) - self.range
+    }
+    /// TunnelLayerHelper casts the sampled height before removing the
+    /// offset. Floating bottoms and ground cover retain fractional values.
+    pub(crate) fn integer_variation_2d(&self, x: i32, y: i32) -> i32 {
+        (self.height_2d(x, y) as i32).wrapping_sub(self.range as i32)
     }
     pub fn variation(&self, x: i32, y: i32, z: f32) -> f64 {
         self.value(x, y, z) - self.range
