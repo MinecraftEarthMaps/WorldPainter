@@ -102,7 +102,7 @@ fn raster(grid: Grid, path: &Path) -> Result<Vec<u16>> {
 }
 
 struct Map {
-    deferred: Vec<trees::Stamp>,
+    deferred: std::collections::BTreeMap<(i32, i32), Vec<trees::Stamp>>,
     grid: Grid,
     columns: Vec<Column>,
     heights: Vec<usize>,
@@ -362,7 +362,7 @@ impl Map {
         .map(state)
         .to_vec();
         Ok(Self {
-            deferred: vec![],
+            deferred: Default::default(),
             grid,
             columns,
             heights,
@@ -502,8 +502,8 @@ fn main() -> Result<()> {
         (0, 0)
     };
     let mut map = Map::load(Path::new(&args[0]), x, z, city)?;
-    map.trees(Path::new(&args[0]), Path::new(&args[2]), &args[3])?;
     map.decorate(Path::new(&args[0]))?;
+    map.trees(Path::new(&args[0]), Path::new(&args[2]), &args[3])?;
     map.save(Path::new(&args[1]))
 }
 #[test]

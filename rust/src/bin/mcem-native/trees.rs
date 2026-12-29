@@ -49,7 +49,9 @@ pub(super) fn name(v: &Value) -> &str {
 }
 fn soft(v: &Value) -> bool {
     let n = name(v);
-    n.ends_with("_leaves")
+    plants::flower(n)
+        || n == "minecraft:sugar_cane"
+        || n.ends_with("_leaves")
         || matches!(
             n,
             "minecraft:vine"
@@ -189,11 +191,35 @@ impl Map {
             .iter()
             .position(|v| name(v) == "minecraft:brown_mushroom")
             .map(|i| i as u16);
-        let grass = self
+        // Compute support and paired-half requirements once per palette entry.
+        let rules: Vec<_> = self
             .palette
             .iter()
-            .position(|v| name(v) == "minecraft:grass")
-            .map(|i| i as u16);
+            .map(|v| {
+                let n = name(v);
+                let plant = matches!(
+                    n,
+                    "minecraft:grass"
+                        | "minecraft:fern"
+                        | "minecraft:tall_grass"
+                        | "minecraft:large_fern"
+                ) || plants::flower(n);
+                let half = if let Value::Compound(m) = v {
+                    if let Some(Value::Compound(props)) = m.get("Properties") {
+                        match props.get("half") {
+                            Some(Value::String(s)) if s == "lower" => 1,
+                            Some(Value::String(s)) if s == "upper" => -1,
+                            _ => 0,
+                        }
+                    } else {
+                        0
+                    }
+                } else {
+                    0
+                };
+                (plant, half, n)
+            })
+            .collect();
         for col in &mut self.columns {
             for h in 1..H {
                 if col[h - 1] == GRASS && (col[h] == WATER || opaque[col[h] as usize]) {
@@ -202,8 +228,16 @@ impl Map {
                 if Some(col[h]) == mushroom && !matches!(col[h - 1], GRASS | DIRT | STONE | 13) {
                     col[h] = AIR;
                 }
-                if Some(col[h]) == grass && !matches!(col[h - 1], GRASS | DIRT) {
-                    col[h] = AIR
+                let (plant, half, n) = rules[col[h] as usize];
+                if plant {
+                    let has_soil = matches!(col[h - 1], GRASS | DIRT | 13);
+                    if (half >= 0 && !has_soil)
+                        || (half == 1
+                            && (h + 1 == H || rules[col[h + 1] as usize] != (true, -1, n)))
+                        || (half == -1 && rules[col[h - 1] as usize] != (true, 1, n))
+                    {
+                        col[h] = AIR;
+                    }
                 }
             }
         }
@@ -258,90 +292,110 @@ impl Map {
         }
         let mut count = 0;
         let grid = self.grid;
-        for cx in 0..grid.w / 16 {
-            for cz in 0..grid.d / 16 {
-                let seed = noise::SEED
-                    + (i64::from(grid.x / 16) + cx as i64) * 65537
-                    + (i64::from(grid.z / 16) + cz as i64) * 4099;
-                let (mut rng, mut provider) = (Random::new(seed), Random::new(seed));
-                for i in 0..256 {
-                    let (mut x, mut z) = (cx as i32 * 16 + i / 16, cz as i32 * 16 + i % 16);
-                    let origin = z as usize * grid.w + x as usize;
-                    let strength = i32::from(cover[origin]);
-                    if !biomes.contains(&self.habitat[origin])
-                        || allowed[origin] == 0
-                        || strength == 0
-                        || rng.bounded(density * 64) > strength * strength
-                    {
-                        continue;
-                    }
-                    if jitter {
-                        let theta = rng.fraction() * std::f64::consts::TAU;
-                        let distance = rng.fraction() * 2.;
-                        x += (theta.sin() * distance).round() as i32;
-                        z += (theta.cos() * distance).round() as i32;
-                    }
-                    let Some(idx) = grid.location(x, z) else {
-                        continue;
-                    };
-                    if !biomes.contains(&self.habitat[idx]) {
-                        continue;
-                    }
-                    let pick =
-                        (provider.bounded(models.len() as i32 * 100) - 1).max(0) as usize / 100;
-                    let tree = &models[pick];
+        // Each region runs the object pass on one extra chunk per side.
+        // In the halo it sees the terrain before the adjoining region's trees.
+        let (x0, z0) = (grid.x / 16, grid.z / 16);
+        let (x1, z1) = (x0 + (grid.w / 16) as i32, z0 + (grid.d / 16) as i32);
+        for rx in x0.div_euclid(32)..=(x1 - 1).div_euclid(32) {
+            for rz in z0.div_euclid(32)..=(z1 - 1).div_euclid(32) {
+                let owns = |x: i32, z: i32| {
+                    (grid.x + x).div_euclid(512) == rx && (grid.z + z).div_euclid(512) == rz
+                };
+                for cx in (rx * 32 - 1).max(x0)..(rx * 32 + 33).min(x1) {
+                    for cz in (rz * 32 - 1).max(z0)..(rz * 32 + 33).min(z1) {
+                        let seed = noise::SEED + i64::from(cx) * 65537 + i64::from(cz) * 4099;
+                        let (mut rng, mut provider) = (Random::new(seed), Random::new(seed));
+                        for i in 0..256 {
+                            let (mut x, mut z) = ((cx - x0) * 16 + i / 16, (cz - z0) * 16 + i % 16);
+                            let origin = z as usize * grid.w + x as usize;
+                            let strength = i32::from(cover[origin]);
+                            if !biomes.contains(&self.habitat[origin])
+                                || allowed[origin] == 0
+                                || strength == 0
+                                || rng.bounded(density * 64) > strength * strength
+                            {
+                                continue;
+                            }
+                            if jitter {
+                                let theta = rng.fraction() * std::f64::consts::TAU;
+                                let distance = rng.fraction() * 2.;
+                                x += (theta.sin() * distance).round() as i32;
+                                z += (theta.cos() * distance).round() as i32;
+                            }
+                            let Some(idx) = grid.location(x, z) else {
+                                continue;
+                            };
+                            if !biomes.contains(&self.habitat[idx]) {
+                                continue;
+                            }
+                            let pick = (provider.bounded(models.len() as i32 * 100) - 1).max(0)
+                                as usize
+                                / 100;
+                            let tree = &models[pick];
 
-                    let y = self.heights[idx];
-                    if soft(&self.palette[self.columns[idx][y] as usize])
-                        || self.columns[idx][y + 1] == WATER
-                    {
-                        continue;
-                    }
-                    let mirror = rng.next(1) != 0;
-                    let rotation = rng.bounded(4);
-                    let rotate = |[mut dx, mut dz]: [i32; 2]| {
-                        if mirror {
-                            dx = -dx
+                            let y = self.heights[idx];
+                            // Displacement beyond the one-chunk halo finds no foundation.
+                            if !(-16..528).contains(&(grid.x + x - 512 * rx))
+                                || !(-16..528).contains(&(grid.z + z - 512 * rz))
+                            {
+                                continue;
+                            }
+                            if (owns(x, z) && soft(&self.palette[self.columns[idx][y] as usize]))
+                                || self.columns[idx][y] == WATER
+                                || self.columns[idx][y + 1] == WATER
+                            {
+                                continue;
+                            }
+                            let mirror = rng.next(1) != 0;
+                            let rotation = rng.bounded(4);
+                            let rotate = |[mut dx, mut dz]: [i32; 2]| {
+                                if mirror {
+                                    dx = -dx
+                                }
+                                for _ in 0..rotation {
+                                    (dx, dz) = (-dz, dx)
+                                }
+                                (x + dx, z + dz)
+                            };
+                            let transform = |b: &Block| {
+                                let [dx, dy, dz] = b.pos;
+                                let (px, pz) = rotate([dx, dz]);
+                                let h = y as i32 + dy;
+                                if !(1..H as i32).contains(&h) {
+                                    return None;
+                                }
+                                Some((grid.location(px, pz)?, h as usize))
+                            };
+                            let stamp = Stamp {
+                                bundled: tree.bundled,
+                                cells: tree
+                                    .blocks
+                                    .iter()
+                                    .filter_map(|b| {
+                                        let (p, h) = transform(b)?;
+                                        Some((
+                                            p,
+                                            h,
+                                            b.ids[rotation as usize + 4 * usize::from(mirror)],
+                                        ))
+                                    })
+                                    .collect(),
+                            };
+                            if !self.fits(&stamp) {
+                                continue;
+                            }
+                            let crosses = tree.bounds.iter().any(|&corner| {
+                                let (a, b) = rotate(corner);
+                                !owns(a, b)
+                            });
+                            if crosses {
+                                self.deferred.entry((rx, rz)).or_default().push(stamp)
+                            } else {
+                                self.place(&stamp)?
+                            }
+                            count += 1;
                         }
-                        for _ in 0..rotation {
-                            (dx, dz) = (-dz, dx)
-                        }
-                        (x + dx, z + dz)
-                    };
-                    let transform = |b: &Block| {
-                        let [dx, dy, dz] = b.pos;
-                        let (px, pz) = rotate([dx, dz]);
-                        let h = y as i32 + dy;
-                        if !(1..H as i32).contains(&h) {
-                            return None;
-                        }
-                        Some((grid.location(px, pz)?, h as usize))
-                    };
-                    let stamp = Stamp {
-                        bundled: tree.bundled,
-                        cells: tree
-                            .blocks
-                            .iter()
-                            .filter_map(|b| {
-                                let (p, h) = transform(b)?;
-                                Some((p, h, b.ids[rotation as usize + 4 * usize::from(mirror)]))
-                            })
-                            .collect(),
-                    };
-                    if !self.fits(&stamp) {
-                        continue;
                     }
-                    let crosses = tree.bounds.iter().any(|&corner| {
-                        let (a, b) = rotate(corner);
-                        (grid.x + a).div_euclid(512) != (grid.x + x).div_euclid(512)
-                            || (grid.z + b).div_euclid(512) != (grid.z + z).div_euclid(512)
-                    });
-                    if crosses {
-                        self.deferred.push(stamp)
-                    } else {
-                        self.place(&stamp)?
-                    }
-                    count += 1;
                 }
             }
         }
@@ -415,7 +469,7 @@ impl Map {
             total += self.scatter(&models, &biomes, density, !slope.exists(), &cover, &allowed)?;
         }
         self.clean_ground();
-        for stamp in std::mem::take(&mut self.deferred) {
+        for stamp in std::mem::take(&mut self.deferred).into_values().flatten() {
             if self.fits(&stamp) {
                 self.place(&stamp)?
             }
@@ -536,4 +590,64 @@ fn directional_states_follow_mirror_then_rotation() {
         oriented(state("oak_log[axis=x]"), 3),
         state("oak_log[axis=z]")
     );
+}
+
+#[test]
+fn canopy_crosses_signed_region_boundary() {
+    let grid = Grid::new((32, 16), -16, 0).unwrap();
+    let center = grid.location(15, 8).unwrap();
+    let mut col = [AIR; H];
+    col[100] = GRASS;
+    let mut map = Map {
+        grid,
+        columns: vec![col; grid.len()],
+        habitat: vec![5; grid.len()],
+        heights: vec![100; grid.len()],
+        biomes: vec![30; grid.len()],
+        palette: [
+            "air",
+            "bedrock",
+            "dirt",
+            "grass_block",
+            "oak_log",
+            "oak_leaves",
+        ]
+        .map(state)
+        .to_vec(),
+        deferred: Default::default(),
+    };
+    let mut blocks = vec![Block {
+        pos: [0, 1, 0],
+        ids: [4; 8],
+    }];
+    for i in -1..=1 {
+        blocks.push(Block {
+            pos: [i, 2, 0],
+            ids: [5; 8],
+        });
+        blocks.push(Block {
+            pos: [0, 2, i],
+            ids: [5; 8],
+        });
+    }
+    let tree = Tree {
+        blocks,
+        bounds: [[-1, -1], [1, 1]],
+        bundled: true,
+    };
+    let mut cover = vec![0; grid.len()];
+    cover[center] = 15;
+    map.scatter(&[tree], &[5], 1, false, &cover, &vec![1; grid.len()])
+        .unwrap();
+    assert_eq!(map.deferred.len(), 2);
+    let mut placed = 0;
+    for stamp in std::mem::take(&mut map.deferred).into_values().flatten() {
+        if map.fits(&stamp) {
+            map.place(&stamp).unwrap();
+            placed += 1;
+        }
+    }
+    assert_eq!(placed, 1);
+    assert_eq!(map.columns[center][101], 4);
+    assert_eq!(map.columns[center + 1][102], 5);
 }
