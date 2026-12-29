@@ -19,6 +19,7 @@ mod finish;
 mod forest;
 mod heights;
 mod host;
+mod inputs;
 mod mapping;
 mod models;
 mod nashorn;
@@ -168,6 +169,7 @@ fn run(args: Vec<String>, dir: String) -> Result<()> {
         globals.set("__gc", Func::from(|ctx: Ctx| ctx.run_gc()))?;
         globals.set("__loadScript", Func::from(load))?;
         let host = Rc::new(RefCell::new(host::Host::default()));
+        inputs::install(&ctx, host.clone())?;
         // Keep the per-pixel path out of the JSON dispatcher. Resolve the
         // anchor once, but look up the tile on every edit as tiles can change.
         let water = host.clone();
@@ -290,6 +292,7 @@ fn run(args: Vec<String>, dir: String) -> Result<()> {
             ctx.eval::<(), _>(include_str!("properties.js"))?;
             ctx.eval::<(), _>(include_str!("attributes.js"))?;
             ctx.eval::<(), _>(include_str!("undo.js"))?;
+            ctx.eval::<(), _>(include_str!("inputs.js"))?;
             ctx.eval::<(), _>(include_str!("bindings.js"))?;
             let name = Path::new(&script)
                 .file_name()

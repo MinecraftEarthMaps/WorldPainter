@@ -357,5 +357,5 @@ globalThis.__entityBindings=function(call,HashMap,ArrayList,readOnlyList) {
         views.set(members,{members,tile,items,indices:new Map()});
         sync(model);
     }
-    return {classes,get,sync,cloned,initialise};
+    return {classes,get,sync,cloned,initialise,encode};
 };

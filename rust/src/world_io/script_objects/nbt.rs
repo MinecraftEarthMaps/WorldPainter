@@ -72,7 +72,7 @@ impl ScriptModel {
     fn finish_nbt(
         mut s: Stream,
         root: Handle,
-        path: &str,
+        path: Option<&str>,
         offset: Option<[i32; 3]>,
     ) -> Result<(Self, Info)> {
         let mut palette = NamedPalette::new(0);
@@ -84,7 +84,9 @@ impl ScriptModel {
             Edit::Offset(Some(anchor)).apply(&mut s, root)?;
             object.offset = anchor;
         }
-        Edit::File(Some(path.to_owned())).apply(&mut s, root)?;
+        if let Some(file) = path {
+            Edit::File(Some(file.to_owned())).apply(&mut s, root)?;
+        }
         let mut model = Self {
             source: s,
             root,
@@ -95,7 +97,11 @@ impl ScriptModel {
         let info = model.info()?;
         Ok((model, info))
     }
-    pub fn structure(path: &str, name: &str, mut root: Tag) -> Result<(Self, Info)> {
+    pub fn structure<'a>(
+        path: impl Into<Option<&'a str>>,
+        name: &str,
+        mut root: Tag,
+    ) -> Result<(Self, Info)> {
         let c = &root;
         let mut s = Stream::empty();
         let [w, h, l] = point(c, "size")?;
@@ -149,7 +155,7 @@ impl ScriptModel {
             root.remove(key);
         }
         let tag = s.jnbt_node("", &V::Compound(root));
-        let name = s.text_node(name.trim());
+        let name = s.text_node(name);
         let (entities, tiles) = s.object_entities(&obj);
         let h = s.object(
             STRUCTURE,
@@ -175,7 +181,7 @@ impl ScriptModel {
                 ),
             ],
         );
-        Self::finish_nbt(s, h, path, None)
+        Self::finish_nbt(s, h, path.into(), None)
     }
 }
 fn decode_material(text: &str) -> Result<Material> {
@@ -213,7 +219,11 @@ fn varint(bytes: &mut std::slice::Iter<i8>) -> Result<i32> {
 }
 
 impl ScriptModel {
-    pub fn schem(path: &str, fallback: &str, mut root: Tag) -> Result<(Self, Info)> {
+    pub fn schem<'a>(
+        path: impl Into<Option<&'a str>>,
+        fallback: &str,
+        mut root: Tag,
+    ) -> Result<(Self, Info)> {
         let nested = root.len() == 1 && matches!(root.get("Schematic"), Some(V::Compound(_)));
         if nested {
             let Some(V::Compound(inner)) = root.remove("Schematic") else {
@@ -372,6 +382,6 @@ impl ScriptModel {
         if waterlogged {
             Edit::Attribute("manageWaterlogged".into(), Some(0)).apply(&mut s, handle)?;
         }
-        Self::finish_nbt(s, handle, path, offset)
+        Self::finish_nbt(s, handle, path.into(), offset)
     }
 }

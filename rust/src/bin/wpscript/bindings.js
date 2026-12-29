@@ -2393,6 +2393,8 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         toString() { return this.path; }
         toPath() { return new Path(this.path); }
     }
+    const inputs=__inputBindings(call,File,Files);
+    delete globalThis.__inputBindings;
     globalThis.load = function load(source) {
         if (source instanceof File) return __loadScript(source.getName(),source.getPath(),null);
         if (typeof source === "string") return __loadScript(source,source,null);
@@ -3296,8 +3298,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         static from(index,info,source) {
             const type = info.wrapper ? {rotate:RotatedObject,mirror:MirroredObject,skew:SkewedObject}[info.wrapper.kind] :
                 info.className === GenericObject.getName() ? GenericObject :
-                info.className === Structure.getName() ? Structure :
-                info.className === Schem.getName() ? Schem : Model;
+                objectClasses.get(info.className) ?? Model;
             const model = Object.assign(Object.create(type.prototype),{index,name:info.name,size:info.size,modelClass:info.className});
             if (info.wrapper) {
                 model.transform = info.wrapper;
@@ -3525,16 +3526,58 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             return sx>=0 && sx<this.source.size[0] && sy>=0 && sy<this.source.size[1] && this.source.getMask(sx,sy,z);
         }
     }
-    class Structure extends Model {
-        static load(file) { return new Model(file); }
+    class FileModel extends Model {
+        static getName() { return "org.pepsoft.worldpainter.layers.bo2."+this.name; }
+        static getSimpleName() { return this.name; }
+        static isInstance(value) { return value instanceof this; }
+        getClass() { return this.constructor; }
+        static load(name,file) {
+            if (arguments.length===1) { file=name; name=null; }
+            else if (arguments.length!==2 || (this===Structure && file instanceof File))
+                throw new TypeError("Unsupported "+this.name+".load arguments");
+            return Model.from(...inputs.load(this.format,name,file));
+        }
+    }
+    class Bo2Object extends FileModel { static format="bo2"; }
+    class Bo3Object extends FileModel { static format="bo3"; }
+    class Schematic extends FileModel {
+        static format="schematic";
+        constructor(name,tag,attrs=null) {
+            const model=Model.from(...call("modelCompound","schematic",String(name),entities.encode(tag)));
+            if (attrs!=null) {
+                // WPCore adds a nonzero inferred offset to the supplied map
+                // and then infers connectBlocks from the decoded materials.
+                for (const [key,value] of model.attrs) attrs.set(key,value);
+                model.setAttributes(attrs);
+            }
+            return model;
+        }
+    }
+    class Structure extends FileModel {
+        static format="nbt";
         static getName() { return "org.pepsoft.worldpainter.layers.bo2.Structure"; }
         static getSimpleName() { return "Structure"; }
         getClass() { return Structure; }
     }
     Structure.ATTRIBUTE_IGNORE_AIR=new AttributeKey("Structure.ignoreAir",true);
     attributeKeys.set(Structure.ATTRIBUTE_IGNORE_AIR.key,Structure.ATTRIBUTE_IGNORE_AIR);
-    class Schem extends Model {
-        static load(file) { return new Model(file); }
+    class Schem extends FileModel {
+        constructor(tag,fallback) {
+            const model=Model.from(...call("modelCompound","schem",String(fallback),entities.encode(tag)));
+            // Schem removes the decoded block and entity payloads from the
+            // original tag. Version 3 stores its palette inside Blocks.
+            const root=tag.getValue().size()===1 && tag.containsTag("Schematic") ? tag.getTag("Schematic") : tag;
+            const version=root.getTag("Version").getValue();
+            const fields=version===3 ? ["Blocks","Entities"] : version===2 ?
+                ["Palette","BlockData","BlockEntities","Entities"] : ["Palette","BlockData","TileEntities"];
+            for (const key of fields) root.setTag(key,null);
+            return model;
+        }
+        static load(input,fallback=null) {
+            if (arguments.length!==(input instanceof File ? 1 : 2))
+                throw new TypeError("Unsupported Schem.load arguments");
+            return Model.from(...inputs.load("schem",fallback,input));
+        }
         static getName() { return "org.pepsoft.worldpainter.layers.bo2.Schem"; }
         static getSimpleName() { return "Schem"; }
         getClass() { return Schem; }
@@ -3542,6 +3585,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             return new HashSet(call("schemPalette",this.index).map(m=>m==null ? null : stateMaterial(m)));
         }
     }
+    const objectClasses=new Map([Bo2Object,Bo3Object,Schematic,Structure,Schem].map(t=>[t.getName(),t]));
     // WPObject's default visitor is ordered by height, then x, then y.
     // A false callback result stops iteration immediately.
     for (const type of [Model,Plant]) {
@@ -3588,13 +3632,6 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         }
     }
     const objectManager = new CustomObjectManager();
-    function objectLoader() {
-        return {load(name,file) {
-            const model = new Model(file ?? name);
-            if (file) model.setName(name);
-            return model;
-        }};
-    }
     class Bo2ObjectTube {
         constructor(name, objects) {
             this.name = String(name);
@@ -4067,9 +4104,9 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         ["org.pepsoft.util.AttributeKey", AttributeKey],
         ["org.pepsoft.worldpainter.layers.Bo2Layer", Bo2Layer],
         ["org.pepsoft.worldpainter.layers.bo2.Bo2ObjectTube", Bo2ObjectTube],
-        ["org.pepsoft.worldpainter.layers.bo2.Schematic", objectLoader()],
-        ["org.pepsoft.worldpainter.layers.bo2.Bo2Object", objectLoader()],
-        ["org.pepsoft.worldpainter.layers.bo2.Bo3Object", objectLoader()],
+        ["org.pepsoft.worldpainter.layers.bo2.Schematic", Schematic],
+        ["org.pepsoft.worldpainter.layers.bo2.Bo2Object", Bo2Object],
+        ["org.pepsoft.worldpainter.layers.bo2.Bo3Object", Bo3Object],
         ["org.pepsoft.worldpainter.layers.bo2.Schem", Schem],
         ["org.pepsoft.worldpainter.layers.bo2.Structure", Structure],
         ["org.pepsoft.worldpainter.plugins.CustomObjectManager", CustomObjectManager],
@@ -4200,6 +4237,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     }
     platformBindings.register(types);
     undo.register(types);
+    inputs.register(types);
     const beans=__propertyBindings({File,ArrayList,HashSet,types});
     delete globalThis.__propertyBindings;
     attributes.register(types,{equal:beans.equal,ArrayList,HashSet,HashMap,File,Point,JavaFloat});

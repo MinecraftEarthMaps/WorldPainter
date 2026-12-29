@@ -46,37 +46,58 @@ pub fn generic(
     )
 }
 
-pub fn load(file: &str) -> Result<(ScriptModel, wp_slope::world_io::script_objects::Info)> {
-    let path = Path::new(file);
-    let extension = path
-        .extension()
-        .and_then(|v| v.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    if matches!(extension.as_str(), "bo2" | "bo3") {
-        return ScriptModel::load_bo(file, super::host::reader(file)?, extension == "bo3");
-    }
-    let name = path.file_stem().unwrap_or_default().to_string_lossy();
-    if extension == "schematic" {
-        let mut stream = super::host::reader(file)?;
-        let nbt = if stream.fill_buf()?.starts_with(&[0x1f, 0x8b]) {
-            fastnbt::from_reader(GzDecoder::new(stream))?
-        } else {
-            fastnbt::from_reader(stream)?
-        };
-        return ScriptModel::schematic(file, &name, nbt);
-    }
+pub type Loaded = (ScriptModel, wp_slope::world_io::script_objects::Info);
 
-    match extension.as_str() {
-        "nbt" | "schem" => {
-            let root = fastnbt::from_reader(GzDecoder::new(super::host::reader(file)?))?;
-            if extension == "nbt" {
-                ScriptModel::structure(file, &name, root)
+/// CustomObjectManager dispatches on the suffix. A class-specific static
+/// load method instead selects its own decoder, regardless of filename.
+pub fn load(file: &str, format: Option<&str>, name: Option<&str>) -> Result<Loaded> {
+    let base = Path::new(file)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    let (stem, suffix) = base.rsplit_once('.').unwrap_or((base, base));
+    let suffix = suffix.trim().to_ascii_lowercase();
+    let format = format.unwrap_or(&suffix);
+    let fallback = match format {
+        "nbt" if base.to_ascii_lowercase().ends_with(".nbt") => stem.trim(),
+        "nbt" => base,
+        "schem" if !base.contains('.') => return Err("StringIndexOutOfBoundsException".into()),
+        "bo2" | "bo3" | "schematic" | "schem" => stem,
+        _ => return Err(format!("Extension {format} not supported").into()),
+    };
+    decode(
+        super::host::reader(file)?,
+        Some(file),
+        format,
+        name.unwrap_or(fallback),
+    )
+}
+
+pub fn decode(
+    mut input: impl BufRead,
+    path: Option<&str>,
+    format: &str,
+    name: &str,
+) -> Result<Loaded> {
+    match format {
+        "bo2" | "bo3" => ScriptModel::load_bo_named(path, name, input, format == "bo3"),
+        "schematic" => {
+            let nbt = if input.fill_buf()?.starts_with(&[0x1f, 0x8b]) {
+                fastnbt::from_reader(GzDecoder::new(input))?
             } else {
-                ScriptModel::schem(file, &name, root)
+                fastnbt::from_reader(input)?
+            };
+            ScriptModel::schematic(path, name, nbt)
+        }
+        "nbt" | "schem" => {
+            let root = fastnbt::from_reader(GzDecoder::new(input))?;
+            if format == "nbt" {
+                ScriptModel::structure(path, name, root)
+            } else {
+                ScriptModel::schem(path, name, root)
             }
         }
-        _ => Err(format!("unsupported object format {file}").into()),
+        _ => Err(format!("Unknown object format {format}").into()),
     }
 }
 

@@ -559,7 +559,11 @@ impl ScriptModel {
 impl ScriptModel {
     /// Schematic.load retains the raw block arrays so a numbered block
     /// keeps its original id and data across platform changes and saves.
-    pub fn schematic(path: &str, name: &str, nbt: fastnbt::Value) -> Result<(Self, Info)> {
+    pub fn schematic<'a>(
+        path: impl Into<Option<&'a str>>,
+        name: &str,
+        nbt: fastnbt::Value,
+    ) -> Result<(Self, Info)> {
         use fastnbt::Value as V;
         let V::Compound(c) = &nbt else {
             return Err("expected a schematic compound".into());
@@ -694,7 +698,9 @@ impl ScriptModel {
         if object.flag("connectBlocks", false) {
             Edit::Attribute("connectBlocks".into(), Some(1)).apply(&mut s, root)?;
         }
-        Edit::File(Some(path.to_owned())).apply(&mut s, root)?;
+        if let Some(file) = path.into() {
+            Edit::File(Some(file.to_owned())).apply(&mut s, root)?;
+        }
         let mut model = Self {
             source: s,
             root,

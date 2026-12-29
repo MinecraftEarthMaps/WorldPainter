@@ -201,6 +201,24 @@ fn field(tile: bool) -> &'static str {
 }
 
 impl ScriptModel {
+    /// The public Schematic and Schem constructors accept a JNBT compound
+    /// directly. Reuse the same tag type checks and parsers as the file path.
+    pub fn from_compound(
+        format: &str,
+        name: &str,
+        encoded: serde_json::Value,
+    ) -> Result<(Self, Info)> {
+        let tag: Tag = serde_json::from_value(encoded)?;
+        let mut stream = Stream::empty();
+        let h = tag.write(&mut stream)?;
+        let value = stream.nbt(h)?;
+        match (format, value) {
+            ("schematic", v) => Self::schematic(None, name, v),
+            ("schem", fastnbt::Value::Compound(root)) => Self::schem(None, name, root),
+            _ => Err("expected schematic compound tag".into()),
+        }
+    }
+
     pub fn entities(&self, tile: bool) -> Result<Option<Vec<Entity>>> {
         let s = &self.source;
         let h = self.root;

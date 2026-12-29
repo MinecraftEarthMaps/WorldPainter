@@ -26,6 +26,7 @@ fn mcem_engine() -> bool {
 #[derive(Default)]
 pub struct Host {
     worlds: Vec<World2>,
+    pub(super) inputs: super::inputs::Inputs,
     tile_frames: Vec<Option<(usize, wp_slope::dimension::TileFrame)>>,
     undo_frames: Vec<Option<(usize, wp_slope::world_io::undo::UndoFrame)>>,
     mappings: Vec<Option<super::mapping::Observed>>,
@@ -263,6 +264,10 @@ impl Host {
         super::bitmap::transfer(image, rect, band, values, write)
     }
     pub fn release(&mut self, id: usize, kind: u8) {
+        if kind == 10 {
+            self.inputs.close(id);
+            return;
+        }
         if kind == 9 {
             if let Some(frame) = self.tile_frames.get_mut(id) {
                 *frame = None;
@@ -332,6 +337,10 @@ impl Host {
         self.dispatch(a)
     }
 
+    pub(super) fn add_model(&mut self, (m, info): super::models::Loaded) -> Value {
+        self.models.push(std::rc::Rc::new(RefCell::new(m)));
+        json!([self.models.len() - 1, info])
+    }
     fn dispatch(&mut self, a: Value) -> Result<Value> {
         let op = string(&a[0])?;
         match op {
@@ -687,9 +696,28 @@ impl Host {
                     .collect::<std::io::Result<Vec<_>>>()?;
                 Ok(json!(names))
             }
+            "openInput" => Ok(json!(self.inputs.open(string(&a[1])?)?)),
+            "input" => self.inputs.command(index(&a[1])?, string(&a[2])?, &a[3]),
+            "modelCompound" => {
+                let model = wp_slope::world_io::script_objects::ScriptModel::from_compound(
+                    string(&a[1])?,
+                    string(&a[2])?,
+                    a[3].clone(),
+                )?;
+                Ok(self.add_model(model))
+            }
+            "loadInput" => {
+                let loaded = super::models::decode(
+                    self.inputs.reader(index(&a[1])?)?,
+                    None,
+                    string(&a[2])?,
+                    string(&a[3])?,
+                )?;
+                Ok(self.add_model(loaded))
+            }
             "loadModel" | "genericModel" => {
                 let (m, info) = if op == "loadModel" {
-                    super::models::load(string(&a[1])?)?
+                    super::models::load(string(&a[1])?, a[2].as_str(), a[3].as_str())?
                 } else {
                     super::models::generic(
                         string(&a[1])?,
@@ -699,8 +727,7 @@ impl Host {
                         a[5] == true,
                     )?
                 };
-                self.models.push(std::rc::Rc::new(RefCell::new(m)));
-                Ok(json!([self.models.len() - 1, info]))
+                Ok(self.add_model((m, info)))
             }
             "horizontalScheme" | "invertMaterial" => {
                 let material: wp_slope::world_io::scripted::Material =

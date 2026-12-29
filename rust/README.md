@@ -47,6 +47,14 @@ The Java utilities in `tools/WorldSchemas.java`, `tools/ScriptCatalog.java` and
 `tools/PreviewCatalog.java` refresh embedded serialization descriptors, script
 constants and preview palettes during maintenance.
 
+The static loaders on `Bo2Object`, `Bo3Object`, `Schematic`, `Schem` and
+`Structure` select their own decoder. `CustomObjectManager` selects by file
+extension. For streams, use `load(name, stream)` on `Bo2Object`, `Schematic`
+and `Structure`, or `Schem.load(stream, fallbackName)`. Supported inputs
+include `FileInputStream`, `ByteArrayInputStream` and buffered wrappers
+around those streams. BO3 requires a file to resolve relative NBT paths.
+The `Schematic` and `Schem` constructors also accept JNBT compounds.
+
 Scripts can construct `GenericObject` from a name, dimensions and a material
 array, optionally passing entities, tile entities and an attribute map.
 The material index is `x + width * (y + length * z)`. A null entry skips

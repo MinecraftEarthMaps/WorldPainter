@@ -195,16 +195,33 @@ impl ScriptModel {
             .collect();
         Ok(Some(positions))
     }
-    pub fn load_bo(path: &str, mut reader: impl Read, third: bool) -> Result<(Self, Info)> {
+    pub fn load_bo(path: &str, reader: impl Read, third: bool) -> Result<(Self, Info)> {
+        let name = Path::new(path)
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy();
+        Self::load_bo_named(Some(path), &name, reader, third)
+    }
+    pub fn load_bo_named(
+        path: Option<&str>,
+        name: &str,
+        mut reader: impl Read,
+        third: bool,
+    ) -> Result<(Self, Info)> {
         let mut bytes = vec![];
         reader.read_to_end(&mut bytes)?;
         let text: String = bytes
             .into_iter()
             .map(|b| if b.is_ascii() { b as char } else { '\u{fffd}' })
             .collect();
-        let file = Path::new(path);
+        // BufferedReader.readLine accepts CR-only input in addition to LF and CRLF.
+        let text = if text.contains('\r') {
+            text.replace("\r\n", "\n").replace('\r', "\n")
+        } else {
+            text
+        };
         let mut model = if third {
-            bo3(&text, file)?
+            bo3(&text, Path::new(path.ok_or("BO3 requires a file")?))?
         } else {
             bo2(&text)?
         };
@@ -277,7 +294,7 @@ impl ScriptModel {
             .map(|(k, v)| (s.text_node(k), s.text_node(v)))
             .collect();
         let properties = s.map_node(entries);
-        let name = s.text_node(&file.file_stem().unwrap_or_default().to_string_lossy());
+        let name = s.text_node(name);
         let root = s.object(
             if third { BO3 } else { BO2 },
             &[
@@ -289,7 +306,9 @@ impl ScriptModel {
                 ("version", Number(if third { 2 } else { 3 })),
             ],
         );
-        Edit::File(Some(path.into())).apply(&mut s, root)?;
+        if let Some(file) = path {
+            Edit::File(Some(file.into())).apply(&mut s, root)?;
+        }
         if min != [0; 3] {
             Edit::Offset(Some(min)).apply(&mut s, root)?;
         }
