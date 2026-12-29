@@ -128,7 +128,14 @@ impl Carve {
             }
         }
     }
-    fn dig(&mut self, c: Column, shape: &Shape, d: &Dimension, r: &mut Region, p: &NamedPalette) {
+    fn dig(
+        &mut self,
+        c: Column,
+        shape: &Shape,
+        d: &Dimension,
+        r: &mut Region,
+        p: &NamedPalette,
+    ) -> Result<()> {
         let Column {
             x, y, floor, roof, ..
         } = c;
@@ -159,7 +166,7 @@ impl Carve {
                 self.fill.sample(x, y, z as f32)
             };
             if let Some(b) = id {
-                chunk.set_volume_biome(x, y, z, b, None);
+                shape.set_biome(chunk, x, y, z, b)?;
             }
         }
         if floor == chunk.min {
@@ -169,6 +176,7 @@ impl Carve {
                 self.fill.sample(x, y, floor as f32)
             };
         }
+        Ok(())
     }
     pub fn apply(
         &mut self,
@@ -208,7 +216,7 @@ impl Carve {
             }
         }
         for &c in &columns {
-            self.dig(c, shape, d, r, p);
+            self.dig(c, shape, d, r, p)?;
         }
         if let Some(f) = &shape.custom {
             let factory = shape.factory();

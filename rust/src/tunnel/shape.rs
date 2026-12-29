@@ -105,6 +105,7 @@ pub(super) struct Shape {
     edge: Edge,
     floating: bool,
     pub custom: Option<Arc<Dimension>>,
+    biome_names: Option<std::collections::HashMap<u8, String>>,
     pub top_relative: bool,
     pub sub_relative: bool,
 }
@@ -124,6 +125,7 @@ impl Shape {
         layer: Layer,
         h: Handle,
         custom: Option<(Handle, Arc<Dimension>)>,
+        biome_names: Option<&std::collections::HashMap<u8, String>>,
         floating: bool,
     ) -> Result<Self> {
         let s = &w.stream;
@@ -164,9 +166,25 @@ impl Shape {
             edge,
             floating,
             custom: custom.map(|c| c.1),
+            biome_names: biome_names.cloned(),
             top_relative: s.string_field(src, "topLayerAnchor") == Some("TERRAIN"),
             sub_relative: s.string_field(src, "subsurfaceLayerAnchor") == Some("TERRAIN"),
         })
+    }
+    /// BiomeUtils.findBiomeName prefers the built-in table, then the
+    /// registry belonging to the layer's source dimension.
+    pub fn set_biome(&self, chunk: &mut Chunk, x: i32, y: i32, z: i32, id: u8) -> Result<()> {
+        let name = match &self.biome_names {
+            Some(names) if crate::mc118::modern_id(id).is_none() => Some(
+                names
+                    .get(&id)
+                    .ok_or_else(|| format!("unregistered tunnel biome {id}"))?
+                    .as_str(),
+            ),
+            _ => None,
+        };
+        chunk.set_volume_biome(x, y, z, id, name);
+        Ok(())
     }
     pub fn factory(&self) -> WorldPainterChunkFactory<'_> {
         let mut f = WorldPainterChunkFactory::new(self.custom.as_ref().unwrap());

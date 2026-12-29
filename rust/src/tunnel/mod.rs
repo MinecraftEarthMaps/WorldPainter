@@ -167,7 +167,19 @@ impl Loader<'_> {
                 decoration::Decorations::load(w, d, h, custom.is_some(), self.p, self.pending)?;
             let prepared =
                 custom.map(|(key, project)| (project.source, Arc::clone(&self.floors[key])));
-            let shape = Arc::new(Shape::load(w, d, layer, h, prepared, floating)?);
+            let biome_names = (version >= 2860).then(|| {
+                let source = custom.map_or_else(|| &w.dimensions[anchor], |(_, floor)| floor);
+                &source.custom_biomes
+            });
+            let shape = Arc::new(Shape::load(
+                w,
+                d,
+                layer,
+                h,
+                prepared,
+                biome_names,
+                floating,
+            )?);
             let (mut floor_first, features) = if let Some((floor_anchor, project)) = custom {
                 let floor = shape.custom.as_deref().expect("prepared floor");
                 let mut first =
