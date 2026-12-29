@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 pub use wrappers::Wrapper;
 
 pub const CLASS: &str = "org.pepsoft.worldpainter.layers.Bo2Layer";
+const GENERIC: &str = "org.pepsoft.worldpainter.objects.GenericObject";
 const TUBE: &str = "org.pepsoft.worldpainter.layers.bo2.Bo2ObjectTube";
 const PAINT: &str = "org.pepsoft.worldpainter.layers.CustomLayer#colour";
 
@@ -151,6 +152,7 @@ pub struct Info {
     size: [i32; 3],
     offset: Option<[i32; 3]>,
     attributes: HashMap<String, i32>,
+    extra: Vec<(String, serde_json::Value)>,
     file: Option<String>,
 }
 
@@ -165,6 +167,7 @@ pub enum Edit {
     File(Option<String>),
     Offset(Option<[i32; 3]>),
     Attribute(String, Option<i32>),
+    Extra(String, Option<serde_json::Value>),
     IgnoreAir(Option<bool>),
     ReplaceWithAir(Option<[i32; 2]>),
     ReplaceWithAirMaterial(Option<super::scripted::Material>),
@@ -215,6 +218,13 @@ impl Edit {
                 "replaceWithAirMaterial",
                 v.as_ref().map(|m| s.material_node(m)),
             ),
+            Self::Extra(key, items) => (
+                key.as_str(),
+                items
+                    .as_ref()
+                    .map(|data| s.import_attribute(serde_json::from_value(data.clone())?))
+                    .transpose()?,
+            ),
             Self::Attribute(k, v) => (
                 k.as_str(),
                 v.map(|n| match k.as_str() {
@@ -224,7 +234,9 @@ impl Edit {
                 }),
             ),
         };
-        let key = if matches!(self, Self::IgnoreAir(_)) {
+        let key = if matches!(self, Self::Extra(..)) {
+            key.to_owned()
+        } else if matches!(self, Self::IgnoreAir(_)) {
             "Structure.ignoreAir".to_owned()
         } else {
             format!("WPObject.{key}")
@@ -234,25 +246,41 @@ impl Edit {
         if let Some(v) = value {
             entries.push((s.text_node(&key), v));
         }
-        let attrs = s.map_node(entries);
+        let attrs = if entries.is_empty() && s.class_name(h) == Some(GENERIC) {
+            Handle::default()
+        } else {
+            s.map_node(entries)
+        };
         s.set_field(h, "attributes", Ref(attrs))
     }
 }
 impl ScriptModel {
     pub fn from_file(obj: GenericObject, path: String) -> Result<(Self, Info)> {
+        Self::generic(obj, Some(path), false)
+    }
+
+    pub fn generic(obj: GenericObject, path: Option<String>, copy: bool) -> Result<(Self, Info)> {
         let mut source = Stream::empty();
-        let root = source.generic_object(&obj)?;
+        let root = source.generic_data(&obj, copy)?;
         if obj.offset == [0; 3] {
             Edit::Offset(None).apply(&mut source, root)?;
         }
-        Edit::File(Some(path.clone())).apply(&mut source, root)?;
+        if let Some(file) = &path {
+            Edit::File(Some(file.clone())).apply(&mut source, root)?;
+        }
+        if obj.entities.is_empty() {
+            source.set_field(root, "entities", Ref(Handle::default()))?;
+        }
+        if obj.tile_entities.is_empty() {
+            source.set_field(root, "tileEntities", Ref(Handle::default()))?;
+        }
         let info = Info {
             name: obj.name,
             size: obj.size,
             offset: (obj.offset != [0; 3]).then_some(obj.offset),
             attributes: obj.attributes.into_iter().collect(),
-            file: Some(path),
-            class_name: "org.pepsoft.worldpainter.objects.GenericObject".into(),
+            file: path,
+            class_name: GENERIC.into(),
             ..Default::default()
         };
         Ok((
@@ -305,6 +333,7 @@ impl ScriptModel {
             .iter()
             .any(|&(k, _)| s.text(k) == Some("WPObject.offset"));
         let class_name = s.class_name(self.root).unwrap_or_default().to_owned();
+        let mut extra = Vec::new();
         let mut ignore_air = None;
         let mut replace_with_air = None;
         let mut replace_with_air_material = None;
@@ -322,6 +351,13 @@ impl ScriptModel {
                                 i32::from_be_bytes(bytes[4..].try_into()?),
                             ]);
                         }
+                    }
+                }
+                Some(key) if !matches!(key, "WPObject.offset" | "WPObject.file") => {
+                    // Preserve plugin entries in the arena even if their class
+                    // has no representation in the scripting context.
+                    if let Ok(items) = s.attribute_items(v) {
+                        extra.push((key.to_owned(), serde_json::to_value(items)?));
                     }
                 }
                 _ => {}
@@ -367,6 +403,7 @@ impl ScriptModel {
             size,
             offset: (has_offset || offset != [0; 3]).then_some(offset),
             attributes,
+            extra,
             file,
         })
     }
@@ -394,6 +431,28 @@ impl ScriptModel {
     pub fn material(&mut self, pos: [i32; 3], mask: bool) -> Result<Option<BlockState>> {
         let s = &self.source;
         let h = self.root;
+        if s.class_name(h) == Some(GENERIC) {
+            // GenericObject indexes the flat array directly, including for
+            // masks. A null slot is transparent, an explicit AIR is painted.
+            let [x, y, z] = pos;
+            let w = s.int(h, "dimX", 0);
+            let l = s.int(h, "dimY", 0);
+            let index = x.wrapping_add(w.wrapping_mul(y.wrapping_add(l.wrapping_mul(z))));
+            let Node::Objects(data, _) = s.node(s.reference(h, "data")) else {
+                return Err("invalid GenericObject material array".into());
+            };
+            let m = *data
+                .get(index as usize)
+                .ok_or("ArrayIndexOutOfBoundsException")?;
+            if m == Handle::default() {
+                return Ok(None);
+            }
+            return Ok(Some(BlockState::Named(if mask {
+                String::new()
+            } else {
+                s.material_key(m)?.0
+            })));
+        }
         if !mask && s.class_name(h) == Some(nbt::STRUCTURE) {
             if self.structure_cells.is_none() {
                 let mut cells = HashMap::new();

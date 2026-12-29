@@ -136,9 +136,12 @@ impl Object {
                 }
                 "Structure.ignoreAir" => ignore_air = s.int(v, "value", 1) != 0,
                 _ => {
-                    if let Some(n) = s.number(v, "value") {
-                        self.attributes
-                            .insert(key.trim_start_matches("WPObject.").into(), n as i32);
+                    // A plugin attribute such as "frequency" is unrelated to
+                    // the placement setting "WPObject.frequency".
+                    if let (Some(name), Some(n)) =
+                        (key.strip_prefix("WPObject."), s.number(v, "value"))
+                    {
+                        self.attributes.insert(name.into(), n as i32);
                     }
                 }
             }

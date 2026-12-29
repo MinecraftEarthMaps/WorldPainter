@@ -687,9 +687,18 @@ impl Host {
                     .collect::<std::io::Result<Vec<_>>>()?;
                 Ok(json!(names))
             }
-            "loadModel" => {
-                let path = string(&a[1])?;
-                let (m, info) = super::models::load(path)?;
+            "loadModel" | "genericModel" => {
+                let (m, info) = if op == "loadModel" {
+                    super::models::load(string(&a[1])?)?
+                } else {
+                    super::models::generic(
+                        string(&a[1])?,
+                        serde_json::from_value(a[2].clone())?,
+                        serde_json::from_value(a[3].clone())?,
+                        a[4].as_array().ok_or("missing material data")?,
+                        a[5] == true,
+                    )?
+                };
                 self.models.push(std::rc::Rc::new(RefCell::new(m)));
                 Ok(json!([self.models.len() - 1, info]))
             }

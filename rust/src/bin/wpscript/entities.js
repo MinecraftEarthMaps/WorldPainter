@@ -307,7 +307,7 @@ globalThis.__entityBindings=function(call,HashMap,ArrayList,readOnlyList) {
         // independent entity clones. BO3 shares only an already built cache.
         for (const tile of [true,false]) {
             const key=model.index+":"+tile;
-            if (!["Structure","Schem"].includes(model.getClass?.().getSimpleName()) &&
+            if (!["Structure","Schem","GenericObject"].includes(model.getClass?.().getSimpleName()) &&
                 !(tile && model.modelClass==="org.pepsoft.worldpainter.layers.bo2.Bo3Object" && owners.has(key))) continue;
             const members=group(model,tile);
             members.add(copy.index);
@@ -349,5 +349,13 @@ globalThis.__entityBindings=function(call,HashMap,ArrayList,readOnlyList) {
             view.saved=JSON.stringify(snapshot(view));
         }
     }
-    return {classes,get,sync,cloned};
+    function initialise(model,tile,source) {
+        if (source==null) return;
+        const items=new ArrayList(source);
+        if (items.isEmpty()) return;
+        const members=group(model,tile);
+        views.set(members,{members,tile,items,indices:new Map()});
+        sync(model);
+    }
+    return {classes,get,sync,cloned,initialise};
 };

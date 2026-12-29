@@ -1068,6 +1068,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         }
     }
     function syncWorld(world) {
+        for (const model of trackedModels) flushModel(model);
         entities.sync();
         worldBiomeSync.get(world)?.();
         worldGeneratorSync.get(world)?.();
@@ -3223,7 +3224,11 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     globalThis.params = stringMap(globalThis.params);
     globalThis.DataSize = stringMap(Object.fromEntries(LayerDataSize.values().map(v => [v.name(),v])));
     class Point3i {
-        constructor(x,y,z) { Object.assign(this,{x,y,z}); }
+        constructor(x=0,y=0,z=0) {
+            if (typeof x==="object") [x,y,z]=Array.isArray(x) || ArrayBuffer.isView(x) ? x : [x.x,x.y,x.z];
+            Object.assign(this,{x:x|0,y:y|0,z:z|0});
+        }
+        equals(p) { return p instanceof Point3i && p.x===this.x && p.y===this.y && p.z===this.z; }
     }
     const Integer = {TYPE:"int", valueOf: n => Number(n) | 0};
     const WPObject = {
@@ -3250,11 +3255,32 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         WPObject["ATTRIBUTE_"+symbol] = attr;
         attributeKeys.set(attr.key,attr);
     }
+    // A script can retain and mutate the offset, replacement array or a
+    // collection stored under a custom key without calling setAttribute.
+    const trackedModels=new Set();
+    function rememberModelValue(model,key,value) {
+        const snapshots=model.attrs.snapshots;
+        if (value!=null && typeof value==="object" && !(value instanceof Material) && !(value instanceof File)) {
+            const encoded=value instanceof Point3i ? [value.x,value.y,value.z] : attributes.encode(value);
+            snapshots.set(key,JSON.stringify(encoded));
+            trackedModels.add(model);
+        } else {
+            snapshots.delete(key);
+            if (!snapshots.size) trackedModels.delete(model);
+        }
+    }
+    function flushModel(model) {
+        if (model.source) flushModel(model.source);
+        for (const [key,before] of model.attrs.snapshots) {
+            const value=model.attrs.get(key);
+            const encoded=value instanceof Point3i ? [value.x,value.y,value.z] : attributes.encode(value);
+            if (JSON.stringify(encoded)!==before) model.attrs.set(key,value);
+        }
+    }
     class ModelAttributes extends HashMap {
-        constructor(model) { super(); this.model = model; }
+        constructor(model) { super(); this.model = model; this.snapshots=new Map(); }
         set(key,value) {
-            const attr = attributeKeys.get(key);
-            if (!attr) throw new Error("Unknown WPObject attribute "+key);
+            const attr = attributeKeys.get(key) ?? new AttributeKey(key);
             this.model.write(attr,value);
             return this;
         }
@@ -3269,6 +3295,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         constructor(file) { return Model.from(...call("loadModel",file.path)); }
         static from(index,info,source) {
             const type = info.wrapper ? {rotate:RotatedObject,mirror:MirroredObject,skew:SkewedObject}[info.wrapper.kind] :
+                info.className === GenericObject.getName() ? GenericObject :
                 info.className === Structure.getName() ? Structure :
                 info.className === Schem.getName() ? Schem : Model;
             const model = Object.assign(Object.create(type.prototype),{index,name:info.name,size:info.size,modelClass:info.className});
@@ -3282,11 +3309,17 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
                 const full = "WPObject."+key;
                 Map.prototype.set.call(attrs,full,typeof attributeKeys.get(full)?.defaultValue === "boolean" ? !!value : value);
             }
+            for (const [key,items] of info.extra ?? []) {
+                if (!attributeKeys.has(key)) {
+                    Map.prototype.set.call(attrs,key,attributes.decode(items));
+                }
+            }
             if (info.offset) Map.prototype.set.call(attrs,"WPObject.offset",new Point3i(...info.offset));
             if (info.file) Map.prototype.set.call(attrs,"WPObject.file",new File(info.file));
             if (info.ignoreAir!=null) Map.prototype.set.call(attrs,"Structure.ignoreAir",info.ignoreAir);
             if (info.replaceWithAir) Map.prototype.set.call(attrs,"WPObject.replaceWithAir",Int32Array.from(info.replaceWithAir));
             if (info.replaceWithAirMaterial) Map.prototype.set.call(attrs,"WPObject.replaceWithAirMaterial",stateMaterial(info.replaceWithAirMaterial));
+            if (!info.wrapper) for (const [key,value] of attrs) rememberModelValue(model,key,value);
             return model;
         }
         getName() { return this.name; }
@@ -3332,9 +3365,11 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         }
         write(key,value) {
             const name = key.key.slice("WPObject.".length);
+            const known=attributeKeys.get(key.key);
             let edit;
-            if (key === WPObject.ATTRIBUTE_OFFSET) edit = {offset:value && [value.x,value.y,value.z]};
-            else if (key === WPObject.ATTRIBUTE_FILE) edit = {file:value?.path ?? null};
+            if (!known) edit={extra:[key.key,value==null ? null : attributes.encode(value)]};
+            else if (known === WPObject.ATTRIBUTE_OFFSET) edit = {offset:value && [value.x,value.y,value.z]};
+            else if (known === WPObject.ATTRIBUTE_FILE) edit = {file:value?.path ?? null};
             else if (key.key === Structure.ATTRIBUTE_IGNORE_AIR.key) edit = {ignoreAir:value==null ? null : !!value};
             else if (key.key === WPObject.ATTRIBUTE_REPLACE_WITH_AIR.key) {
                 if (value!=null && value.length!==2) throw new Error("Expected block ID and data");
@@ -3347,19 +3382,65 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             call("editModel",this.index,edit);
             if (value == null) Map.prototype.delete.call(this.attrs,key.key);
             else Map.prototype.set.call(this.attrs,key.key,value);
+            rememberModelValue(this,key.key,value);
         }
         clone() {
+            flushModel(this);
             entities.sync(this);
             const copy = Object.assign(Object.create(Object.getPrototypeOf(this)),this,{index:call("cloneModel",this.index)});
             entities.cloned(this,copy);
             copy.attrs = new ModelAttributes(copy);
-            for (const [k,v] of this.attrs) Map.prototype.set.call(copy.attrs,k,v);
+            for (const [k,v] of this.attrs) {
+                Map.prototype.set.call(copy.attrs,k,v);
+                if (!copy.source) rememberModelValue(copy,k,v);
+            }
             return copy;
+        }
+    }
+    class GenericObject extends Model {
+        constructor(name,w,l,h,data,mobs=null,tiles=null,attrs=null) {
+            const copying=arguments.length===1;
+            if (copying) {
+                const object=name, size=object.getDimensions();
+                w=size.x; l=size.y; h=size.z;
+                name=object.getName();
+                attrs=object.getAttributes();
+                data=new Array(w*l*l).fill(null);
+                for (let x=0;x<w;x++) for (let y=0;y<l;y++) for (let z=0;z<h;z++) {
+                    if (!object.getMask(x,y,z)) continue;
+                    // The Java copy constructor allocates dimX * dimY * dimY.
+                    if (z>=l) throw new RangeError("ArrayIndexOutOfBoundsException");
+                    data[x+w*(y+l*z)]=object.getMaterial(x,y,z);
+                }
+                mobs=object.getEntities();
+                tiles=object.getTileEntities();
+            }
+            if (![w,l,h].every(n=>Number.isInteger(n) && n>0) || w*l*(copying?l:h)!==data?.length)
+                throw new RangeError("IllegalArgumentException: invalid GenericObject dimensions");
+            const palette=[], ids=new Map();
+            const cells=Array.from(data,m=>{
+                if (m==null) return 0;
+                if (!(m instanceof Material)) throw new TypeError("Expected Material");
+                if (!ids.has(m)) ids.set(m,palette.push(m));
+                return ids.get(m);
+            });
+            const model=Model.from(...call("genericModel",String(name),[w,l,h],palette,cells,copying));
+            if (attrs!=null) model.setAttributes(attrs);
+            entities.initialise(model,false,mobs);
+            entities.initialise(model,true,tiles);
+            return model;
+        }
+        static getName() { return "org.pepsoft.worldpainter.objects.GenericObject"; }
+        static getSimpleName() { return "GenericObject"; }
+        getClass() { return GenericObject; }
+        setAttribute(key,value) {
+            this.write(key,beans.equal(value,key.defaultValue) ? null : value);
         }
     }
     class WrappedModel extends Model {
         constructor(object,spec) {
             if (!(object instanceof Model)) throw new TypeError("Expected a WorldPainter model");
+            flushModel(object);
             entities.sync(object);
             const [index,info] = call("wrapModel",object.index,spec);
             return Model.from(index,info,object);
@@ -3982,6 +4063,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         ["org.pepsoft.worldpainter.layers.CombinedLayer",CombinedLayer],
         ["org.pepsoft.worldpainter.platforms.JavaExportSettings", JavaExportSettings],
         ["org.pepsoft.worldpainter.objects.WPObject", WPObject],
+        ["org.pepsoft.worldpainter.objects.GenericObject",GenericObject],
         ["org.pepsoft.util.AttributeKey", AttributeKey],
         ["org.pepsoft.worldpainter.layers.Bo2Layer", Bo2Layer],
         ["org.pepsoft.worldpainter.layers.bo2.Bo2ObjectTube", Bo2ObjectTube],

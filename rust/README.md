@@ -47,12 +47,20 @@ The Java utilities in `tools/WorldSchemas.java`, `tools/ScriptCatalog.java` and
 `tools/PreviewCatalog.java` refresh embedded serialization descriptors, script
 constants and preview palettes during maintenance.
 
-Scripts can wrap loaded models with WorldPainter's `RotatedObject`,
+Scripts can construct `GenericObject` from a name, dimensions and a material
+array, optionally passing entities, tile entities and an attribute map.
+The material index is `x + width * (y + length * z)`. A null entry skips
+placement and an explicit air material participates in placement. The copy
+constructor follows WPCore's allocation of `width * length * length` slots.
+Copying a model with a masked block at `z >= length` therefore throws.
+Use the material-array constructor to specify all three sizes directly.
+
+Scripts can wrap loaded or script-created models with WorldPainter's `RotatedObject`,
 `MirroredObject` and `SkewedObject`. The wrappers preserve the source object
 in saved projects. Material rotation, mirroring and inversion use the native
 exporter's orientation rules. As in WorldPainter, skewed objects do not expose
-entity or tile entity lists. These constructors currently require a model
-loaded by the engine.
+entity or tile entity lists. The wrappers accept models backed by the native
+engine, including `GenericObject`.
 
 The native `TileFactoryFactory` implements flat, noise and fancy terrain.
 `FancyTheme` can also be selected as the height-map import default.

@@ -209,5 +209,5 @@ globalThis.__attributeBindings=function() {
         const cache=caches.get(target);
         for (const [key,entry] of cache) if (entry.managed) cache.delete(key);
     }
-    return {AttributeKey,bind,register,invalidateManaged,flush:target=>holders.get(target)?.()};
+    return {AttributeKey,bind,register,encode,decode,invalidateManaged,flush:target=>holders.get(target)?.()};
 };

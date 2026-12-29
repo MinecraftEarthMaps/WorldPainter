@@ -9,6 +9,43 @@ use wp_slope::{
     world_io::{script_objects::ScriptModel, World2},
 };
 
+// The bridge sends each distinct Material once. Zero denotes an unmasked
+// cell, positive indices refer to the one-based material palette.
+pub fn generic(
+    name: &str,
+    size: [i32; 3],
+    palette: Vec<wp_slope::world_io::scripted::Material>,
+    data: &[serde_json::Value],
+    copy: bool,
+) -> Result<(ScriptModel, wp_slope::world_io::script_objects::Info)> {
+    let palette: Vec<_> = palette.into_iter().map(std::sync::Arc::new).collect();
+    let blocks = data
+        .iter()
+        .map(|n| {
+            let id = n.as_u64().ok_or("invalid material index")?;
+            if id == 0 {
+                return Ok(None);
+            }
+            Ok(Some(
+                palette
+                    .get(usize::try_from(id - 1)?)
+                    .ok_or("unknown material index")?
+                    .clone(),
+            ))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    ScriptModel::generic(
+        wp_slope::world_io::scripted::GenericObject {
+            name: name.to_owned(),
+            size,
+            blocks,
+            ..Default::default()
+        },
+        None,
+        copy,
+    )
+}
+
 pub fn load(file: &str) -> Result<(ScriptModel, wp_slope::world_io::script_objects::Info)> {
     let path = Path::new(file);
     let extension = path

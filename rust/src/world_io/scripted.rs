@@ -269,12 +269,19 @@ pub struct GenericObject {
 pub use super::script_objects::ObjectLayer;
 impl Stream {
     pub(super) fn generic_object(&mut self, obj: &GenericObject) -> Result<Handle> {
+        self.generic_data(obj, false)
+    }
+
+    pub(super) fn generic_data(&mut self, obj: &GenericObject, copy: bool) -> Result<Handle> {
         let [x, y, z] = obj.size;
+        // GenericObject(WPObject) allocates an X by Y by Y array, even when
+        // its reported dimensions are X by Y by Z. Preserve the saved shape.
+        let depth = if copy { y } else { z };
         if x <= 0
             || y <= 0
             || z <= 0
             || x.checked_mul(y)
-                .and_then(|n| n.checked_mul(z))
+                .and_then(|n| n.checked_mul(depth))
                 .map(|n| n as usize)
                 != Some(obj.blocks.len())
         {
