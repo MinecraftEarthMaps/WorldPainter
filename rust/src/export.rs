@@ -399,6 +399,13 @@ pub(crate) fn export_pipeline(
                         }
                     }
                     for job in &jobs {
+                        // A displaced entity may depend on a region beyond both
+                        // the neighbour ring and the object's lighting samples.
+                        for (cx, cy) in job.entity_chunks(factory.dimension.build_limits()) {
+                            if let Some(&i) = sequence.get(&(cx >> 5, cy >> 5)) {
+                                ready = ready.max(i);
+                            }
+                        }
                         let (lo, hi) = job.bounds()?;
                         let [a, b] = [lo[0], lo[1]].map(|v| v.saturating_sub(17) >> 9);
                         let [c, d] = [hi[0], hi[1]].map(|v| v.saturating_add(17) >> 9);
