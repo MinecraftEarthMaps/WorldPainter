@@ -192,3 +192,79 @@ pub extern "system" fn Java_org_pepsoft_worldpainter_layers_bo2_NativeObjects_ge
         }
     }
 }
+
+// Only substantial model blocks participate in the collision test. WorldPainter
+// distinguishes empty air on land from the exact air/water/lava set when afloat.
+#[no_mangle]
+pub extern "system" fn Java_org_pepsoft_worldpainter_layers_exporters_WPObjectExporter_fits(
+    mut env: JNIEnv,
+    _class: jni::objects::JClass,
+    cells: JIntArray,
+    count: i32,
+    mode: i32,
+    floating: u8,
+    floor: u8,
+) -> u8 {
+    let mut flags = vec![0; count as usize];
+    if let Err(e) = env.get_int_array_region(cells, 0, &mut flags) {
+        let _ = env.throw_new("java/lang/IllegalArgumentException", e.to_string());
+        return 0;
+    }
+    flags.into_iter().all(|v| {
+        if v & 1 != 0 {
+            return false;
+        }
+        if v & 2 != 0 {
+            return floating == 0 || floor == 0;
+        }
+        if mode == 3 {
+            return true;
+        }
+        let clear = if mode == 2 {
+            v & 4 != 0
+        } else if floating != 0 {
+            v & 16 != 0
+        } else {
+            v & (8 | 16) != 0
+        };
+        clear && v & 32 == 0
+    }) as u8
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_pepsoft_worldpainter_layers_exporters_WPObjectExporter_decisions(
+    mut env: JNIEnv,
+    _class: jni::objects::JClass,
+    cells: JIntArray,
+    mode: i32,
+    extend: u8,
+    obliterate: u8,
+) -> jni::sys::jintArray {
+    let plan = (|| -> jni::errors::Result<_> {
+        let mut flags = ints(&env, cells)?;
+        for v in &mut flags {
+            if *v == 0 {
+                continue;
+            }
+            let buried = *v & 2 != 0;
+            let solid = *v & 4 == 0;
+            let replaceable = *v & 8 != 0;
+            let bottom = *v & 16 != 0;
+            let write = obliterate != 0
+                || match (buried, mode) {
+                    (true, 1) => true,
+                    (true, 2) => solid,
+                    _ => replaceable,
+                };
+            let leg = extend != 0 && bottom && solid && !buried;
+            *v = i32::from(write) | (i32::from(leg) << 1);
+        }
+        let out = env.new_int_array(flags.len() as i32)?;
+        env.set_int_array_region(&out, 0, &flags)?;
+        Ok(out.into_raw())
+    })();
+    plan.unwrap_or_else(|e| {
+        let _ = env.throw_new("java/lang/IllegalStateException", e.to_string());
+        std::ptr::null_mut()
+    })
+}

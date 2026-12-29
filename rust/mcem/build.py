@@ -99,6 +99,14 @@ text = (src / "layers/bo2/Bo2LayerExporter.java").read_text()
 a = text.index('            final int density =')
 b = text.index('            return fixups;',a)
 objects.write_text(text[:a]+(base/'mcem/objects.java.inc').read_text()+text[b:])
-subprocess.run(['cargo' ,'build','--release','--lib'], cwd=base, check=True)
+voxels = out / 'WPObjectExporter.java'
+text = (src / 'layers/exporters/WPObjectExporter.java').read_text()
+a = text.index('            for (int dx = 0; dx < dim.x; dx++)')
+b = text.index('            List<Entity> entities', a)
+text = text[:a] + (base/'mcem/stamp.java.inc').read_text() + text[b:]
+a = text.index('        if ((placement == Placement.ON_LAND)')
+b = text.index('    private static boolean wouldConnect',a)
+voxels.write_text(text[:a] + (base/'mcem/collision.java.inc').read_text() + text[b:])
+subprocess.run(['cargo','build','--release','--lib'], cwd=base, check=True)
 subprocess.run([os.getenv('JAVAC','javac'),'--release','17','-cp',str(wp/'lib/*'),
-                '-d',out,mapping,support,floor,objects,base/'mcem/NativeObjects.java',base/'mcem/NativeMap.java'],check=True)
+                '-d',out,mapping,support,floor,objects,voxels,base/'mcem/NativeObjects.java',base/'mcem/NativeMap.java'],check=True)
