@@ -52,7 +52,13 @@ impl World2 {
         }
         let s = &self.stream;
         let factory = s.reference(project.source, "tileFactory");
-        let theme = s.reference(factory, "theme");
+        // HeightMapTileFactory.readObject migrates version zero's inline
+        // SimpleTheme fields, preferring ranges over the legacy table.
+        let theme = if s.int(factory, "version", 0) < 1 {
+            factory
+        } else {
+            s.reference(factory, "theme")
+        };
         // ScalingHelper constructs a new HeightMapTileFactory, which calls
         // setSeed on the scaled map (including every child) and its theme.
         let seed = s.number(factory, "seed").unwrap_or(0);

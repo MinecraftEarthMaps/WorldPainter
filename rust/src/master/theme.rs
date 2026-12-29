@@ -31,7 +31,10 @@ impl Theme {
                     .unwrap_or(Terrain::BARE_GRASS)
             })
             .collect::<Vec<_>>();
-        if terrain.len() != n {
+        let legacy = s
+            .class_name(h)
+            .is_some_and(|c| c.ends_with(".HeightMapTileFactory"));
+        if terrain.len() != n || legacy {
             let ranges = s
                 .entries(s.reference(h, "terrainRanges"))?
                 .into_iter()
@@ -44,19 +47,24 @@ impl Theme {
                     )
                 })
                 .collect::<BTreeMap<_, _>>();
-            if ranges.is_empty() {
+            if ranges.is_empty() && !terrain.is_empty() {
+                let old_min = s.int(h, "minHeight", min);
+                terrain = (min..max)
+                    .map(|z| {
+                        terrain[(z.saturating_sub(old_min).max(0) as usize).min(terrain.len() - 1)]
+                    })
+                    .collect();
+            } else if ranges.is_empty() {
                 pending.insert(
                     "missing master terrain theme uses bare grass at uncovered edges".into(),
                 );
+                terrain = vec![Terrain::BARE_GRASS; n];
+            } else {
+                let first = *ranges.first_key_value().unwrap().1;
+                terrain = (min..max)
+                    .map(|z| ranges.range(..z).next_back().map_or(first, |(_, v)| *v))
+                    .collect();
             }
-            terrain = (min..max)
-                .map(|z| {
-                    ranges
-                        .range(..z)
-                        .next_back()
-                        .map_or(Terrain::BARE_GRASS, |(_, v)| *v)
-                })
-                .collect();
         }
         let mut levels = Vec::new();
         let discrete = s.entries(s.reference(h, "discreteValues"))?;
