@@ -169,6 +169,10 @@ impl BlockPropertiesCalculator {
         let mut adjacent = vec![[0usize; 4]; count];
         let mut opacity = vec![15u8; count * stride];
         let mut daylight = vec![height + 1; count];
+        // MC115/118 allocate a skylight array on the first non-transparent
+        // block scanned from above. It remains allocated even if secondPass
+        // restores every nibble to 15 (e.g. a flat surface of shallow water).
+        let mut highest_sky = vec![None; positions.len()];
         let mut light = vec![0u8; count * stride];
         let mut sources = VecDeque::new();
         let region_sky = self.mc_region && self.sky;
@@ -209,6 +213,10 @@ impl BlockPropertiesCalculator {
                     let water = p.name(id) == "water";
                     let loss = self.opacity(props);
                     opacity[at] = loss.max(1);
+                    if self.sky && !self.numbered && direct && loss != 0 {
+                        let section = &mut highest_sky[(start - 1) / 256];
+                        *section = (*section).max(Some(j / 16));
+                    }
                     // MCRegionChunk allocates zeroed arrays, including air
                     // above the last section visited by firstPass.
                     if region_sky {
@@ -362,7 +370,9 @@ impl BlockPropertiesCalculator {
                 }
                 let level = c.min / 16 + section as i32;
                 if self.sky
-                    && (self.numbered || sky.iter().any(|&v| v != if above { -1 } else { 0 }))
+                    && (self.numbered
+                        || highest_sky[(start - 1) / 256] == Some(section)
+                        || sky.iter().any(|&v| v != if above { -1 } else { 0 }))
                 {
                     c.nbt.sky_light.insert(level, ByteArray::new(sky));
                     above = false;
