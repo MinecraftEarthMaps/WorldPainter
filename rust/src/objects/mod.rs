@@ -3,7 +3,7 @@
 use crate::{
     anvil::Result,
     chunk_factory::MaterialId,
-    materials::{legacy_state, NamedPalette},
+    materials::NamedPalette,
     object_stream::{Handle, Node, Stream},
 };
 use fastnbt::Value;
@@ -29,7 +29,7 @@ impl Stream {
         ["x", "y", "z"].map(|k| self.int(h, k, 0))
     }
     fn object_material(&self, p: &mut NamedPalette, h: Handle) -> Result<MaterialId> {
-        p.intern(&self.material_state(h)?)
+        p.project_material(self, h)
     }
     fn object_size(&self, h: Handle, class: &str) -> Result<Point> {
         let size = match class {
@@ -95,10 +95,10 @@ impl Object {
                 "WPObject.replaceWithAir" if object.replace.is_none() => {
                     if let Node::PrimitiveArray(b'I', ids) = s.node(v) {
                         if ids.len() == 8 {
-                            object.replace = Some(p.intern(&legacy_state(
+                            object.replace = Some(p.legacy_material(
                                 i32::from_be_bytes(ids[..4].try_into()?) as i64,
                                 i32::from_be_bytes(ids[4..].try_into()?) as i64,
-                            ))?);
+                            )?);
                         }
                     }
                 }
@@ -162,9 +162,11 @@ impl Object {
                         continue;
                     }
                     let high = (add.get(i / 2).copied().unwrap_or(0) >> (4 * (i & 1))) & 15;
-                    let state =
-                        legacy_state(low as i64 + ((high as i64) << 8), (data[i] & 15) as i64);
-                    object.blocks.push(dense(i, p.intern(&state)?));
+                    let id = p.legacy_material(
+                        low as i64 + ((high as i64) << 8),
+                        (data[i] & 15) as i64,
+                    )?;
+                    object.blocks.push(dense(i, id));
                 }
             }
             "GenericObject" => {
@@ -205,10 +207,10 @@ impl Object {
                         } else if m != Handle::default() {
                             s.object_material(p, m)?
                         } else {
-                            p.intern(&legacy_state(
+                            p.legacy_material(
                                 s.number(spec, "blockId").ok_or("missing BO2 material")?,
                                 s.number(spec, "data").unwrap_or(0),
-                            ))?
+                            )?
                         }
                     };
                     object.blocks.push(Block {

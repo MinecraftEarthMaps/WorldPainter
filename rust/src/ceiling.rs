@@ -76,7 +76,15 @@ fn translate(
     table: &mut Vec<MaterialId>,
 ) -> Result<()> {
     for i in table.len()..from.state_count() {
-        table.push(to.intern(&inverted(from.state(i as MaterialId)))?);
+        let original = from.state(i as MaterialId);
+        let state = inverted(original);
+        if to.numbered() && from.numbered() && state == original {
+            if let Some(combined) = from.numbers()[i] {
+                table.push(to.exact_number(combined)?);
+                continue;
+            }
+        }
+        table.push(to.intern(&state)?);
     }
     Ok(())
 }

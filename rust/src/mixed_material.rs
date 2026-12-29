@@ -124,9 +124,9 @@ impl MixedMaterial {
                 return Err("negative material occurrence".into());
             }
             total = total.checked_add(count).ok_or("material count overflow")?;
-            let state = s.material_state(s.reference(row, "material"))?;
+
             rows.push(Row {
-                material: palette.intern(&state)?,
+                material: palette.project_material(s, s.reference(row, "material"))?,
                 count,
                 scale: s.real(row, "scale", 1.) as f32,
             });

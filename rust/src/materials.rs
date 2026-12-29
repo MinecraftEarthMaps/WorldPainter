@@ -127,6 +127,32 @@ impl NamedPalette {
         self.exact_ids.insert(combined, id);
         Ok(id)
     }
+    pub(crate) fn legacy_material(&mut self, block: i64, data: i64) -> Result<MaterialId> {
+        if self.numbered() {
+            if !(0..4096).contains(&block) || !(0..16).contains(&data) {
+                return Err(format!("invalid legacy block {block}:{data}").into());
+            }
+            self.exact_number(((block << 4) | data) as u16)
+        } else {
+            self.intern(&legacy_state(block, data))
+        }
+    }
+    pub(crate) fn project_material(
+        &mut self,
+        s: &crate::object_stream::Stream,
+        h: crate::object_stream::Handle,
+    ) -> Result<MaterialId> {
+        // Material.readResolve uses the stored block/data pair only for
+        // legacy objects that predate Material.Identity.
+        if self.numbered() && s.reference(h, "identity") == crate::object_stream::Handle::default()
+        {
+            return self.legacy_material(
+                s.number(h, "blockType").ok_or("missing legacy block ID")?,
+                s.number(h, "data").unwrap_or(0),
+            );
+        }
+        self.intern(&s.material_state(h)?)
+    }
     pub fn intern(&mut self, state: &str) -> Result<MaterialId> {
         let state = state.strip_prefix("minecraft:").unwrap_or(state);
         if let Some(id) = self.ids.get(state) {

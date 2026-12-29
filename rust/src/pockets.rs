@@ -70,7 +70,7 @@ impl Pockets {
                     .encode_utf16()
                     .fold(0i32, |v, c| v.wrapping_mul(31).wrapping_add(c as i32));
                 (
-                    Source::Mixed(MixedMaterial::simple(p.intern(&state)?)),
+                    Source::Mixed(MixedMaterial::simple(p.project_material(s, legacy)?)),
                     hash,
                 )
             } else {

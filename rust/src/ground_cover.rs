@@ -83,7 +83,7 @@ impl GroundCover {
         };
         let mixed = s.reference(h, "mixedMaterial");
         let material = if mixed == Handle::default() {
-            MixedMaterial::simple(p.intern(&s.material_state(s.reference(h, "material"))?)?)
+            MixedMaterial::simple(p.project_material(s, s.reference(h, "material"))?)
         } else {
             MixedMaterial::load(s, mixed, d.seed(), p)?
         };

@@ -191,7 +191,11 @@ impl Renderer<'_> {
                 id
             } else {
                 let state = t.state(self.p.state(raw));
-                let id = self.p.intern(&state)?;
+                let id = if state == self.p.state(raw) {
+                    raw
+                } else {
+                    self.p.intern(&state)?
+                };
                 self.cache.insert((raw, t), id);
                 id
             };
