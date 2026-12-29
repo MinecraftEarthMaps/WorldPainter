@@ -11,7 +11,7 @@ struct Spec {
     required: Vec<String>,
 }
 
-fn numeric(state: &str) -> Option<u16> {
+pub(crate) fn numeric(state: &str) -> Option<u16> {
     static TABLE: OnceLock<HashMap<String, Vec<Spec>>> = OnceLock::new();
     let table=TABLE.get_or_init(||{
         let mut table=HashMap::<String,Vec<Spec>>::new();
@@ -35,6 +35,9 @@ fn numeric(state: &str) -> Option<u16> {
             .parse::<u16>()
             .ok()?;
         return (id < 4096 && data < 16).then(|| id * 16 + data);
+    }
+    if name == "dead_bush" {
+        return Some(32 << 4);
     }
     let name = match name {
         "short_grass" => "grass",
@@ -164,20 +167,18 @@ pub(crate) fn write_region(
 ) -> Result<()> {
     let terrain = dir.join("region");
     std::fs::create_dir_all(&terrain)?;
-    let ids = (0..p.state_count())
-        .map(|id| numeric(p.state(id as u16)))
-        .collect::<Vec<_>>();
+    let ids = p.numbers();
     if mcregion {
         let (x, z) = region.coords;
         crate::anvil::region_file(&terrain, [x, z], seconds, true, |x, z| {
             region
                 .chunks
                 .get(&(x, z))
-                .map(|c| compressed(region_chunk(c, &ids, p)?))
+                .map(|c| compressed(region_chunk(c, ids, p)?))
                 .transpose()
         })
     } else {
-        region.write(&terrain, seconds, |c| compressed(anvil_chunk(c, &ids, p)?))
+        region.write(&terrain, seconds, |c| compressed(anvil_chunk(c, ids, p)?))
     }
 }
 

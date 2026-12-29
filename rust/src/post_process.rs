@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Java1_15PostProcessor and the block and fluid drop rules of PostProcessor.
+mod legacy;
 use crate::{
     anvil::Result,
     chunk_factory::{MaterialId, TerrainPalette},
@@ -136,11 +137,15 @@ fn drop_fluid(
     }
     let lava = p.properties(col[i]).lava;
     let fluid = if lava { "lava" } else { "water" };
-    let falling = p.intern(&if lava {
-        legacy_state(11, 10)
+    let falling = if p.numbered() {
+        p.exact_number(if lava { (11 << 4) | 10 } else { (9 << 4) | 9 })?
     } else {
-        legacy_state(9, 9)
-    })?;
+        p.intern(&if lava {
+            legacy_state(11, 10)
+        } else {
+            legacy_state(9, 9)
+        })?
+    };
     let mut floor = i - 1;
     while floor > 0 {
         let old = col[floor];
@@ -202,10 +207,20 @@ impl PostProcessor {
                 let (x, y) = (key.0 * 16 + i % 16, key.1 * 16 + i / 16);
                 let mut col =
                     std::mem::take(&mut r.chunks.get_mut(&key).unwrap().columns[i as usize]);
-                let result = self.column(r, p, &mut col, x, y, min);
+                let result = if p.numbered() {
+                    self.legacy_column(r, p, &mut col, x, y)
+                } else {
+                    self.column(r, p, &mut col, x, y, min)
+                };
                 r.chunks.get_mut(&key).unwrap().columns[i as usize] = col;
                 result?;
             }
+        }
+        if p.numbered() {
+            if self.flow_water || self.flow_lava {
+                self.legacy_fluids(r, p, &keys)?;
+            }
+            return Ok(());
         }
         if self.flow_water || self.flow_lava {
             let mut random = crate::random::Random::unseeded();
@@ -254,23 +269,7 @@ impl PostProcessor {
                         continue;
                     }
                     let z = c.min + i as i32;
-                    let matches = |v| {
-                        let prop = p.properties(v);
-                        if water {
-                            prop.any_water
-                        } else {
-                            prop.lava
-                        }
-                    };
-                    let below = col[i - 1];
-                    if matches(below)
-                        || (!p.properties(below).very_insubstantial
-                            && sides(x, y).into_iter().all(|(a, b)| {
-                                r.block(a, b, z).is_some_and(|v| {
-                                    matches(v) || !p.properties(v).very_insubstantial
-                                })
-                            }))
-                    {
+                    if contained(r, p, x, y, z, col[i - 1], water) {
                         continue;
                     }
                     let fluid = if water {
@@ -411,4 +410,28 @@ impl PostProcessor {
         }
         Ok(())
     }
+}
+
+fn contained(
+    r: &Region,
+    p: &NamedPalette,
+    x: i32,
+    y: i32,
+    z: i32,
+    below: MaterialId,
+    water: bool,
+) -> bool {
+    let matches = |id| {
+        if water {
+            p.properties(id).any_water
+        } else {
+            p.properties(id).lava
+        }
+    };
+    matches(below)
+        || (!p.properties(below).very_insubstantial
+            && sides(x, y).into_iter().all(|(a, b)| {
+                r.block(a, b, z)
+                    .is_some_and(|v| matches(v) || !p.properties(v).very_insubstantial)
+            }))
 }

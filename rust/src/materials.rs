@@ -11,7 +11,8 @@ use crate::{
 use std::collections::HashMap;
 
 pub struct NamedPalette {
-    pub(crate) numbered: bool,
+    numbers: Option<Vec<Option<u16>>>,
+    exact_ids: HashMap<u16, MaterialId>,
     seed: i64,
     states: Vec<String>,
     properties: Vec<Properties>,
@@ -75,7 +76,8 @@ impl NamedPalette {
             .map(|(i, s)| (s.clone(), i as u16))
             .collect();
         Self {
-            numbered: false,
+            numbers: None,
+            exact_ids: HashMap::new(),
             seed,
             properties: states.iter().map(|s| Properties::resolve(s)).collect(),
             states,
@@ -93,12 +95,47 @@ impl NamedPalette {
             custom: HashMap::new(),
         }
     }
+    pub(crate) fn use_numbers(&mut self) {
+        self.numbers = Some(
+            self.states
+                .iter()
+                .map(|state| crate::numbered::numeric(state))
+                .collect(),
+        );
+    }
+    pub(crate) fn numbered(&self) -> bool {
+        self.numbers.is_some()
+    }
+    pub(crate) fn numbers(&self) -> &[Option<u16>] {
+        self.numbers.as_deref().expect("numbered platform")
+    }
+    // Flowing and stationary fluids share a named state but have distinct
+    // legacy IDs. Keep both entries so properties and lighting still work.
+    pub(crate) fn exact_number(&mut self, combined: u16) -> Result<MaterialId> {
+        if let Some(&id) = self.exact_ids.get(&combined) {
+            return Ok(id);
+        }
+        let state = legacy_state((combined >> 4).into(), (combined & 15).into());
+        let mut id = self.intern(&state)?;
+        if self.numbers()[id as usize] != Some(combined) {
+            let base = id as usize;
+            id = self.states.len().try_into()?;
+            self.states.push(self.states[base].clone());
+            self.properties.push(self.properties[base]);
+            self.numbers.as_mut().unwrap().push(Some(combined));
+        }
+        self.exact_ids.insert(combined, id);
+        Ok(id)
+    }
     pub fn intern(&mut self, state: &str) -> Result<MaterialId> {
         let state = state.strip_prefix("minecraft:").unwrap_or(state);
         if let Some(id) = self.ids.get(state) {
             return Ok(*id);
         }
         let id = self.states.len().try_into()?;
+        if let Some(numbers) = &mut self.numbers {
+            numbers.push(crate::numbered::numeric(state));
+        }
         self.properties.push(Properties::resolve(state));
         self.states.push(state.to_owned());
         self.ids.insert(state.to_owned(), id);
@@ -359,7 +396,7 @@ impl TerrainPalette for NamedPalette {
         }
     }
     fn surface_object(&mut self, p: Sample, depth: i32) -> Result<Vec<Option<MaterialId>>> {
-        if self.numbered && depth > 0 && matches!(p.terrain, Terrain::GRASS | Terrain::BEACHES) {
+        if self.numbered() && depth > 0 && matches!(p.terrain, Terrain::GRASS | Terrain::BEACHES) {
             return Ok(vec![]);
         }
         let (x, y) = (p.x, p.y);
