@@ -45,6 +45,11 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
         if (!invoke("exists")) return null;
         return {
             finish,
+            getExportSettings() {
+                const settings = invoke("getExportSettings");
+                return settings && new JavaExportSettings(...settings.modes, ...settings.flags);
+            },
+            setExportSettings: settings => invoke("setExportSettings", settings),
             forestFloor: (dir,x,y) => invoke("forestFloor", String(dir), [x,y]),
             setWaterLevelAt: (x,y,z) => invoke("setWaterLevelAt", Number(x), Number(y), Number(z)),
             getWaterLevelAt: (x,y) => invoke("getWaterLevelAt", Number(x), Number(y)),
@@ -74,7 +79,14 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
     }
     function createFilter() {
         const steps = [];
-        const builder = operation("createFilter", [], () => steps.slice());
+        const builder = operation("createFilter", [], () => ({
+            steps: steps.slice(),
+            setDimension(d) { this.dimension = d; },
+            and(other) {
+                if (!other.mask) throw new Error("Unsupported combined filter");
+                return {steps:this.steps, mask:other.mask, dimension:this.dimension};
+            }
+        }));
         const names = ["aboveLevel", "belowLevel", "feather", "withValue", "orHigher", "orLower",
             "aboveDegrees", "belowDegrees", "inSelection", "outsideSelection"];
         for (const prefix of ["onlyOn", "exceptOn"]) {
@@ -123,7 +135,7 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
         builder.scale = next(n => { req.scale = Number(n); });
         builder.withFilter = next(filter => {
             mask = filter?.mask;
-            req.filter = mask ? [] : filter ?? [];
+            req.filter = filter?.steps ?? [];
         });
         let lo = 0, hi = 0, colour = null;
         builder.fromLevel = builder.fromLevels = next((a,b = a) => {
@@ -236,6 +248,10 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
     class File {
         constructor(path, child) { this.path = child == null ? String(path) : path + "/" + child; }
         getName() { return this.path.split(/[\\/]/).pop(); }
+        listFiles() {
+            const files = call("listFiles", this.path);
+            return files && files.map(path => new File(path));
+        }
         isFile() { return call("isFile", this.path); }
         getCanonicalPath() { return call("canonical", this.path); }
         toString() { return this.path; }
@@ -298,7 +314,95 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
         }
         getSettings(i) { return this.config.settings[i] ?? null; }
     }
+    class JavaExportSettings {
+        constructor(...args) {
+            if (args.length === 0) args = ["DROP","DROP","LEAVE_FLOATING","LEAVE_FLOATING","LEAVE_FLOATING",
+                true,true,true,true,true,false,false,true];
+            if (args.length !== 13 || (args[10] && !args[9])) throw new Error("Invalid JavaExportSettings");
+            this.modes = args.slice(0,5);
+            this.flags = args.slice(5);
+        }
+    }
+    ["Water","Lava","Sand","Gravel","Cement"].forEach((name,i) => {
+        JavaExportSettings.prototype["get"+name+"Mode"] = function() { return this.modes[i]; };
+    });
+    ["FlowWater","FlowLava","CalculateSkyLight","CalculateBlockLight","CalculateLeafDistance",
+        "RemoveFloatingLeaves","MakeAllLeavesPersistent","RemovePlants"].forEach((name,i) => {
+        JavaExportSettings.prototype["is"+name] = function() { return this.flags[i]; };
+    });
+    class ArrayList extends Array {
+        add(value) { this.push(value); return true; }
+        get(i) { return this[i]; }
+        isEmpty() { return this.length === 0; }
+        size() { return this.length; }
+        clear() { this.length = 0; }
+    }
+    class HashMap extends Map {
+        get(key) { return super.get(key) ?? null; }
+        put(key,value) { const old = this.get(key); this.set(key,value); return old; }
+    }
+    class Point3i {
+        constructor(x,y,z) { Object.assign(this,{x,y,z}); }
+    }
+    const Integer = {TYPE:"int", valueOf: n => Number(n) | 0};
+    const WPObject = {
+        ATTRIBUTE_OFFSET:"offset", ATTRIBUTE_RANDOM_ROTATION:"randomRotation",
+        ATTRIBUTE_NEEDS_FOUNDATION:"needsFoundation", ATTRIBUTE_EXTEND_FOUNDATION:"extendFoundation",
+        ATTRIBUTE_SPAWN_IN_WATER:"spawnInWater", ATTRIBUTE_SPAWN_ON_WATER:"spawnOnWater",
+        ATTRIBUTE_UNDERGROUND_MODE:"undergroundMode", ATTRIBUTE_VERTICAL_OFFSET:"verticalOffset",
+        ATTRIBUTE_COLLISION_MODE:"collisionMode", ATTRIBUTE_LEAF_DECAY_MODE:"leafDecay",
+        ATTRIBUTE_FREQUENCY:"frequency", ATTRIBUTE_MANAGE_WATERLOGGED:"manageWaterlogged",
+        COLLISION_MODE_SOLID:2, LEAF_DECAY_NO_CHANGE:1
+    };
+    class Model {
+        constructor(file) { this.path = file.path; this.attributes = {}; }
+        setAttribute(key,value) {
+            if (!key) throw new Error("Unknown WPObject attribute");
+            if (key === "offset") this.offset = value && [value.x,value.y,value.z];
+            else if (value == null) delete this.attributes[key];
+            else this.attributes[key] = Number(value);
+        }
+    }
+    class Bo2ObjectTube {
+        constructor(name, objects) { this.name = name; this.objects = objects; }
+        static load(name,files) {
+            return new Bo2ObjectTube(name, Array.from(files, file => new Model(file)));
+        }
+        getName() { return this.name; }
+        getAllObjects() { return this.objects; }
+    }
+    class Bo2Layer {
+        constructor(provider, description, paint) {
+            this.provider = provider;
+            this.config = {name:provider.name, density:20, gridX:1, gridY:1, randomDisplacement:0};
+            const models = Array.from(new Set(provider.objects));
+            const indices = new Map(models.map((model,i) => [model,i]));
+            const order = Array.from(provider.objects, model => indices.get(model));
+            this.index = call("objectLayer",null,this.config,models,order);
+        }
+        getName() { return this.config.name; }
+        getDataSize() { return DataSize.NIBBLE; }
+        getObjectProvider() { return this.provider; }
+    }
+    for (const name of ["Density","GridX","GridY","RandomDisplacement","ExportIndex"]) {
+        const key = name[0].toLowerCase()+name.slice(1);
+        Bo2Layer.prototype["get"+name] = function() { return this.config[key] ?? null; };
+        Bo2Layer.prototype["set"+name] = function(value) {
+            this.config[key] = value == null ? null : Number(value);
+            call("objectLayer", this.index, this.config);
+        };
+    }
     const types = new Map([
+        ["java.util.ArrayList", ArrayList],
+        ["java.util.HashMap", HashMap],
+        ["javax.vecmath.Point3i", Point3i],
+        ["java.lang.Integer", Integer],
+        ["org.pepsoft.worldpainter.platforms.JavaExportSettings", JavaExportSettings],
+        ["org.pepsoft.worldpainter.objects.WPObject", WPObject],
+        ["org.pepsoft.worldpainter.layers.Bo2Layer", Bo2Layer],
+        ["org.pepsoft.worldpainter.layers.bo2.Bo2ObjectTube", Bo2ObjectTube],
+        ["org.pepsoft.worldpainter.plugins.CustomObjectManager", {getInstance: () => ({loadObject: file => new Model(file)})}],
+        ["org.pepsoft.worldpainter.Terrain", {GRASS:{ordinal: () => 0}}],
         ["org.mcearthmaps.ForestFloor", {apply(d, ...args) { d.forestFloor(...args); }}],
         ["java.awt.Color", Color],
         ["java.util.Arrays", {asList: items => items}],
@@ -326,7 +430,7 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
             if (!d) throw new Error("Missing export dimension");
         }}]
     ]);
-    globalThis.java = {lang: {System, Integer: {TYPE: "int"}, reflect: {Array: {
+    globalThis.java = {lang: {System, Integer, reflect: {Array: {
         newInstance(type, n) {
             if (type !== "int") throw new Error("Unsupported array type " + type);
             return new Int32Array(n);

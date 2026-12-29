@@ -184,11 +184,14 @@ impl World2 {
     }
 }
 
+#[derive(Default)]
 pub struct GenericObject {
+    pub entities: Vec<([f64; 3], fastnbt::Value)>,
+    pub tile_entities: Vec<fastnbt::Value>,
     pub name: String,
     pub size: [i32; 3],
     pub offset: [i32; 3],
-    pub blocks: Vec<Option<Material>>,
+    pub blocks: Vec<Option<std::sync::Arc<Material>>>,
     pub attributes: BTreeMap<String, i32>,
 }
 #[derive(Deserialize)]
@@ -243,6 +246,25 @@ impl Stream {
         }
         let attributes = self.map_node(attrs);
         let name = self.text_node(&obj.name);
+        let mut entities = Vec::new();
+        for (pos, tag) in &obj.entities {
+            let tag = self.jnbt_node(tag);
+            let rel = self.append_node(Node::PrimitiveArray(
+                b'D',
+                pos.iter().flat_map(|v| v.to_be_bytes()).collect(),
+            ));
+            entities.push(self.object(
+                "org.pepsoft.minecraft.Entity",
+                &[("tag", Ref(tag)), ("relPos", Ref(rel))],
+            ));
+        }
+        let entities = self.append_node(Node::Objects(entities));
+        let mut tiles = Vec::new();
+        for tag in &obj.tile_entities {
+            let tag = self.jnbt_node(tag);
+            tiles.push(self.object("org.pepsoft.minecraft.TileEntity", &[("tag", Ref(tag))]));
+        }
+        let tiles = self.append_node(Node::Objects(tiles));
         Ok(self.object(
             "org.pepsoft.worldpainter.objects.GenericObject",
             &[
@@ -251,6 +273,8 @@ impl Stream {
                 ("dimY", Number(y.into())),
                 ("dimZ", Number(z.into())),
                 ("attributes", Ref(attributes)),
+                ("entities", Ref(entities)),
+                ("tileEntities", Ref(tiles)),
                 ("data", Ref(data)),
             ],
         ))
@@ -260,7 +284,7 @@ impl World2 {
     pub fn object_layer(
         &mut self,
         config: &ObjectLayer,
-        objects: &[GenericObject],
+        objects: &[&GenericObject],
     ) -> Result<Layer> {
         if objects.is_empty() {
             return Err("empty Bo2ObjectTube".into());
@@ -271,10 +295,15 @@ impl World2 {
             "NIBBLE",
         )?;
         let s = &mut self.stream;
-        let entries = objects
-            .iter()
-            .map(|obj| s.generic_object(obj))
-            .collect::<Result<Vec<_>>>()?;
+        let mut seen = HashMap::new();
+        let mut entries = Vec::new();
+        for &obj in objects {
+            let key = std::ptr::from_ref(obj);
+            if let std::collections::hash_map::Entry::Vacant(e) = seen.entry(key) {
+                e.insert(s.generic_object(obj)?);
+            }
+            entries.push(seen[&key]);
+        }
         let objects = s.append_node(Node::Objects(entries));
         let name = s.text_node(&config.name);
         let provider = s.object(
@@ -306,5 +335,129 @@ impl World2 {
             s.set_field(h, k, Number(v.into()))?;
         }
         Ok(())
+    }
+}
+
+impl Stream {
+    fn jnbt_node(&mut self, value: &fastnbt::Value) -> Handle {
+        use fastnbt::Value::*;
+        let (kind, field) = match value {
+            Byte(n) => ("Byte", Number((*n).into())),
+            Short(n) => ("Short", Number((*n).into())),
+            Int(n) => ("Int", Number((*n).into())),
+            Long(n) => ("Long", Number(*n)),
+            Float(n) => ("Float", crate::object_stream::Field::Float((*n).into())),
+            Double(n) => ("Double", crate::object_stream::Field::Float(*n)),
+            String(v) => ("String", Ref(self.text_node(v))),
+            ByteArray(a) => (
+                "ByteArray",
+                Ref(self.append_node(Node::PrimitiveArray(
+                    b'B',
+                    a.iter().map(|&b| b as u8).collect(),
+                ))),
+            ),
+            IntArray(a) => (
+                "IntArray",
+                Ref(self.append_node(Node::PrimitiveArray(
+                    b'I',
+                    a.iter().flat_map(|n| n.to_be_bytes()).collect(),
+                ))),
+            ),
+            LongArray(a) => (
+                "LongArray",
+                Ref(self.append_node(Node::PrimitiveArray(
+                    b'J',
+                    a.iter().flat_map(|n| n.to_be_bytes()).collect(),
+                ))),
+            ),
+            Compound(c) => {
+                let entries = c
+                    .iter()
+                    .map(|(k, v)| (self.text_node(k), self.jnbt_node(v)))
+                    .collect();
+                ("Compound", Ref(self.map_node(entries)))
+            }
+            List(l) => {
+                let elems = l.iter().map(|v| self.jnbt_node(v)).collect();
+                ("List", Ref(self.append_node(Node::Objects(elems))))
+            }
+        };
+        self.object(&format!("org.jnbt.{kind}Tag"), &[("value", field)])
+    }
+}
+
+const MODES: [&str; 5] = [
+    "waterMode",
+    "lavaMode",
+    "sandMode",
+    "gravelMode",
+    "cementMode",
+];
+const CHECKS: [&str; 8] = [
+    "flowWater",
+    "flowLava",
+    "calculateSkyLight",
+    "calculateBlockLight",
+    "calculateLeafDistance",
+    "removeFloatingLeaves",
+    "makeAllLeavesPersistent",
+    "leavePlants",
+];
+#[derive(serde::Serialize, Deserialize)]
+pub struct JavaSettings {
+    modes: [String; 5],
+    flags: [bool; 8],
+}
+impl World2 {
+    pub fn java_settings(&self, dimension: Handle) -> Option<JavaSettings> {
+        let s = &self.stream;
+        let h = s.reference(dimension, "exportSettings");
+        if h == Handle::default() {
+            return None;
+        }
+        let modes = MODES.map(|k| {
+            s.string_field(h, k)
+                .unwrap_or(if matches!(k, "waterMode" | "lavaMode") {
+                    "DROP"
+                } else {
+                    "LEAVE_FLOATING"
+                })
+                .to_owned()
+        });
+        let mut flags = std::array::from_fn(|i| s.int(h, CHECKS[i], i32::from(i < 5)) != 0);
+        if s.int(h, "version", 0) < 1 {
+            flags[2..5].fill(true);
+        }
+        flags[7] = !flags[7];
+        Some(JavaSettings { modes, flags })
+    }
+    pub fn set_java_settings(
+        &mut self,
+        dimension: Handle,
+        settings: Option<JavaSettings>,
+    ) -> Result<()> {
+        let s = &mut self.stream;
+        let Some(mut settings) = settings else {
+            return s.set_field(dimension, "exportSettings", Ref(Handle::default()));
+        };
+        if settings.flags[5] && !settings.flags[4] {
+            return Err("removeFloatingLeaves requires calculateLeafDistance".into());
+        }
+        let h = s.object(
+            "org.pepsoft.worldpainter.platforms.JavaExportSettings",
+            &[("version", Number(1))],
+        );
+        for (key, mode) in MODES.into_iter().zip(settings.modes) {
+            if !matches!(mode.as_str(), "LEAVE_FLOATING" | "DROP" | "SUPPORT") {
+                return Err("invalid float mode".into());
+            }
+            let value = s.text_node(&mode);
+            s.set_field(h, key, Ref(value))?;
+        }
+        settings.flags[7] = !settings.flags[7];
+        for (key, flag) in CHECKS.into_iter().zip(settings.flags) {
+            s.set_field(h, key, Number(flag.into()))?;
+        }
+        s.set_field(dimension, "exportSettings", Ref(h))
     }
 }

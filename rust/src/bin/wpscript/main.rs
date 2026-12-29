@@ -14,6 +14,7 @@ mod finish;
 mod forest;
 mod host;
 mod mapping;
+mod models;
 
 fn evaluate<'js>(ctx: Ctx<'js>, file: String) -> rquickjs::Result<Value<'js>> {
     let mut options = EvalOptions::default();

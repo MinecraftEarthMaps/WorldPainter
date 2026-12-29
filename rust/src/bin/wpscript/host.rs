@@ -45,6 +45,34 @@ impl Host {
         let a: Value = serde_json::from_str(request)?;
         let op = string(&a[0])?;
         match op {
+            "listFiles" => {
+                let Ok(files) = fs::read_dir(string(&a[1])?) else {
+                    return Ok(Value::Null);
+                };
+                let names = files
+                    .map(|entry| entry.map(|e| e.path().to_string_lossy().into_owned()))
+                    .collect::<std::io::Result<Vec<_>>>()?;
+                Ok(json!(names))
+            }
+            "objectLayer" => {
+                let config = serde_json::from_value(a[2].clone())?;
+                if a[1].is_null() {
+                    let asset = super::assets::LayerAsset::objects(
+                        config,
+                        serde_json::from_value(a[3].clone())?,
+                        serde_json::from_value(a[4].clone())?,
+                    )?;
+                    self.layers.push(asset);
+                    Ok(json!(self.layers.len() - 1))
+                } else {
+                    let i = index(&a[1])?;
+                    self.layers
+                        .get_mut(i)
+                        .ok_or("unknown object layer")?
+                        .update_objects(&mut self.worlds, config)?;
+                    Ok(json!(i))
+                }
+            }
             "plantNames" => Ok(json!(super::forest::names().collect::<Vec<_>>())),
             "plantLayer" => {
                 let config = serde_json::from_value(a[2].clone())?;
@@ -322,6 +350,14 @@ impl Host {
                 };
                 let d = &mut project.dimension;
                 match string(&a[3])? {
+                    "getExportSettings" => {
+                        let source = project.source;
+                        return Ok(json!(world.java_settings(source)));
+                    }
+                    "setExportSettings" => {
+                        let source = project.source;
+                        world.set_java_settings(source, serde_json::from_value(a[4].clone())?)?;
+                    }
                     "exists" => return Ok(json!(true)),
                     "getSeed" => return Ok(json!(d.seed().to_string())),
                     "getMinecraftSeed" => return Ok(json!(project.minecraft_seed.to_string())),

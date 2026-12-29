@@ -76,11 +76,13 @@ fn detail(variant: i32) -> GenericObject {
                         continue;
                     }
                 };
-                blocks[(x + 5 * z + 25 * y) as usize] = Some(material);
+                blocks[(x + 5 * z + 25 * y) as usize] = Some(material.into());
             }
         }
     }
     GenericObject {
+        entities: vec![],
+        tile_entities: vec![],
         name: format!(
             "MCEM woodland {} {variant}",
             if variant < 3 { "rock" } else { "shrub" }
@@ -210,7 +212,7 @@ pub fn apply(world: &mut World2, anchor: &Anchor, dir: &str, [sx, sy]: [i32; 2])
             random_displacement: 0,
             export_index: Some(90000),
         },
-        &objects,
+        &objects.iter().collect::<Vec<_>>(),
     )?;
     let d = &mut world
         .dimensions

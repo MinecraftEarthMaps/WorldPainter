@@ -6,7 +6,9 @@ use std::{collections::HashMap, fs};
 use wp_slope::{anvil::Result, object_stream::Stream, tile::Layer, world_io::World2};
 
 use wp_slope::world_io::scripted::Plants;
+use wp_slope::world_io::scripted::{GenericObject, ObjectLayer};
 enum Source {
+    Objects(ObjectLayer, Vec<GenericObject>, Vec<usize>),
     Plants(Plants),
     Builtin(Layer),
     Project(usize, Layer),
@@ -19,6 +21,35 @@ pub struct LayerAsset {
     width: Option<i32>,
 }
 impl LayerAsset {
+    pub fn objects(
+        config: ObjectLayer,
+        models: Vec<super::models::Model>,
+        order: Vec<usize>,
+    ) -> Result<Self> {
+        if order.is_empty() || order.iter().any(|&i| i >= models.len()) {
+            return Err("invalid Bo2ObjectTube".into());
+        }
+        let objects = models
+            .into_iter()
+            .map(|m| m.load())
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Self {
+            source: Source::Objects(config, objects, order),
+            bound: HashMap::new(),
+            thickness: None,
+            width: None,
+        })
+    }
+    pub fn update_objects(&mut self, worlds: &mut [World2], config: ObjectLayer) -> Result<()> {
+        let Source::Objects(settings, ..) = &mut self.source else {
+            return Err("expected an object layer".into());
+        };
+        for (&i, &key) in &self.bound {
+            worlds[i].configure_objects(key, &config)?;
+        }
+        *settings = config;
+        Ok(())
+    }
     pub fn plants(config: Plants) -> Self {
         Self {
             source: Source::Plants(config),
@@ -87,6 +118,10 @@ impl LayerAsset {
             return Ok(l);
         }
         let layer = match &self.source {
+            Source::Objects(config, objects, order) => world.object_layer(
+                config,
+                &order.iter().map(|&i| &objects[i]).collect::<Vec<_>>(),
+            )?,
             Source::Plants(config) => world.plant_layer(config, None)?,
             Source::Builtin(l) => *l,
             Source::Project(i, l) if *i == id => *l,
