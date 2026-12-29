@@ -19,7 +19,7 @@ pub struct Ceiling<'a> {
 }
 
 /// Material.determineVerticalOrientation selects the first matching scheme.
-fn inverted(state: &str) -> String {
+pub(crate) fn inverted(state: &str) -> String {
     let Some((name, fields)) = state.split_once('[') else {
         return state.into();
     };
@@ -80,7 +80,7 @@ fn translate(
     }
     Ok(())
 }
-fn flip_entities(chunk: &mut Chunk, axis: i32, counts: (usize, usize)) {
+pub(crate) fn flip_entities(chunk: &mut Chunk, axis: i32, counts: (usize, usize)) {
     for tag in &mut chunk.nbt.entities[counts.0..] {
         if let Value::Compound(fields) = tag {
             if let Some(Value::List(pos)) = fields.get_mut("Pos") {

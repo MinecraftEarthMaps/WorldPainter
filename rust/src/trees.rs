@@ -60,47 +60,96 @@ impl TreesExporter {
             } else {
                 setting
             };
-            let swamp = layer == SWAMP;
-            let chance = s.int(
-                setting,
-                "treeChance",
-                if swamp {
-                    7680
-                } else if layer == JUNGLE {
-                    640
-                } else {
-                    1280
-                },
-            );
-            let incidence = s.int(setting, "mushroomIncidence", if swamp { 10 } else { 25 });
-            if chance <= 0 || incidence <= 0 || !(0..=15).contains(&minimum) {
-                return Err(format!("invalid {id} settings").into());
-            }
-            let hash = id
-                .encode_utf16()
-                .fold(0i32, |v, c| v.wrapping_mul(31).wrapping_add(c as i32))
-                as i64;
-            result.push(Box::new(Self {
-                layer,
-                priority,
-                hash,
-                minimum,
-                chance,
-                incidence,
-                depth: s.int(setting, "maxWaterDepth", i32::from(swamp)),
-                cap: s.int(
-                    setting,
-                    "layerStrengthCap",
-                    if layer == JUNGLE { 9 } else { i32::MAX },
-                ),
-                threshold: s.real(
-                    setting,
-                    "mushroomChance",
-                    level_for_promillage(if swamp { 200. } else { 10. }) as f64,
-                ) as f32,
-            }));
+            result.push(Box::new(Self::read(
+                s, setting, layer, id, priority, minimum,
+            )?));
         }
         Ok(result)
+    }
+    pub(crate) fn read(
+        s: &Stream,
+        setting: Handle,
+        layer: Layer,
+        id: &str,
+        priority: i32,
+        minimum: i32,
+    ) -> Result<Self> {
+        let swamp = layer == SWAMP;
+        let chance = s.int(
+            setting,
+            "treeChance",
+            if swamp {
+                7680
+            } else if layer == JUNGLE {
+                640
+            } else {
+                1280
+            },
+        );
+        let incidence = s.int(setting, "mushroomIncidence", if swamp { 10 } else { 25 });
+        if chance <= 0 || incidence <= 0 || !(0..=15).contains(&minimum) {
+            return Err(format!("invalid {id} settings").into());
+        }
+        let hash = id
+            .encode_utf16()
+            .fold(0i32, |v, c| v.wrapping_mul(31).wrapping_add(c as i32)) as i64;
+        Ok(Self {
+            layer,
+            priority,
+            hash,
+            minimum,
+            chance,
+            incidence,
+            depth: s.int(setting, "maxWaterDepth", i32::from(swamp)),
+            cap: s.int(
+                setting,
+                "layerStrengthCap",
+                if layer == JUNGLE { 9 } else { i32::MAX },
+            ),
+            threshold: s.real(
+                setting,
+                "mushroomChance",
+                level_for_promillage(if swamp { 200. } else { 10. }) as f64,
+            ) as f32,
+        })
+    }
+    pub(crate) fn incidental(
+        &self,
+        d: &Dimension,
+        region: &mut Region,
+        palette: &mut NamedPalette,
+        [x, y, z]: [i32; 3],
+        intensity: i32,
+    ) -> Result<()> {
+        let seed = d
+            .seed()
+            .wrapping_add(x as i64 * 65537 + y as i64 * 4099 + z as i64 + self.hash);
+        let mut rng = Random::new(seed);
+        let strength = intensity * 15 / 100;
+        if strength <= 0
+            || rng.bounded(self.chance) > strength.min(self.cap).pow(2)
+            || d.water_at(x, y).is_some_and(|a| a - (z - 1) > self.depth)
+        {
+            return Ok(());
+        }
+        let (min, max) = d.build_limits();
+        let mut w = World {
+            region,
+            palette,
+            min,
+            max,
+            floor: min + i32::from(!d.bottomless),
+        };
+        if self.room(&w, d, (x, y, z - 1)) {
+            self.plant(
+                &mut w,
+                (x, y, z - 1),
+                strength,
+                rng,
+                &PerlinNoise::new(seed.wrapping_add(61380672)),
+            )?;
+        }
+        Ok(())
     }
     fn seed(&self, d: &Dimension, cx: i32, cy: i32) -> i64 {
         d.seed()

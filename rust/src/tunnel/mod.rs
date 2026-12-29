@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! WPCore TunnelLayerExporter and FloatingLayerExporter.
 mod carve;
+pub(crate) mod decoration;
 mod floating;
 mod shape;
 use crate::{
@@ -26,6 +27,7 @@ struct Tunnel {
     first: First,
     features: Second,
     carve: Option<carve::Carve>,
+    decorations: decoration::Decorations,
 }
 fn biome(d: &Dimension, x: i32, y: i32) -> u8 {
     let id = d.value(BIOME, x, y);
@@ -103,12 +105,7 @@ pub(crate) fn load(
         if floating && s.string_field(h, "bottomEdgeShape") == Some("SMOOTH") {
             pending.insert(format!("{name} uses provisional smooth floating edges"));
         }
-        if !s.list(s.reference(h, "orderedRoofLayers"))?.is_empty()
-            || !s.list(s.reference(h, "orderedFloorLayers"))?.is_empty()
-            || !s.entries(s.reference(h, "floorLayers"))?.is_empty()
-        {
-            pending.insert(format!("incidental layers for {name}"));
-        }
+        let decorations = decoration::Decorations::load(w, d, h, custom.is_some(), p, pending)?;
         let shape = Arc::new(Shape::load(w, d, layer, h, custom)?);
         let (mut floor_first, features) = if let Some(project) = custom {
             let floor = &project.dimension;
@@ -132,6 +129,7 @@ pub(crate) fn load(
         };
         second.push(Box::new(Tunnel {
             shape,
+            decorations,
             first: floor_first,
             features,
             carve,
@@ -147,7 +145,12 @@ impl SecondPassLayerExporter for Tunnel {
         self.shape.index
     }
     fn margin(&self) -> i32 {
-        self.features.iter().map(|l| l.margin()).max().unwrap_or(1)
+        self.features
+            .iter()
+            .map(|l| l.margin())
+            .max()
+            .unwrap_or(1)
+            .max(self.decorations.margin())
     }
     fn supports(&self, s: Stage) -> bool {
         s == Stage::AddFeatures || self.carve.is_some()
@@ -169,6 +172,9 @@ impl SecondPassLayerExporter for Tunnel {
                 l.render(stage, floor, r, p)?;
             }
         }
+        if stage == Stage::AddFeatures {
+            self.decorations.apply(&self.shape, d, r, p)?;
+        }
         Ok(())
     }
     fn finish(&mut self, _: &Dimension, r: &mut Region, p: &mut NamedPalette) -> Result<()> {
@@ -177,7 +183,7 @@ impl SecondPassLayerExporter for Tunnel {
                 l.finish(floor, r, p)?;
             }
         }
-        Ok(())
+        self.decorations.finish(r, p)
     }
     fn after_fixups(&mut self, _: &Dimension, r: &mut Region, p: &mut NamedPalette) -> Result<()> {
         if let Some(floor) = &self.shape.custom {
@@ -188,6 +194,7 @@ impl SecondPassLayerExporter for Tunnel {
         Ok(())
     }
     fn discard_fixups(&mut self) {
+        self.decorations.discard();
         for l in &mut self.features {
             l.discard_fixups();
         }

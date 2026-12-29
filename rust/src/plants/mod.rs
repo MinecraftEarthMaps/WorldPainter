@@ -61,7 +61,7 @@ impl PlantLayer {
         }
         Ok(out)
     }
-    fn read(w: &World2, layer: Layer, h: Handle) -> Result<Option<Self>> {
+    pub(crate) fn read(w: &World2, layer: Layer, h: Handle) -> Result<Option<Self>> {
         let s = &w.stream;
         let version = s.int(
             h,
@@ -136,11 +136,40 @@ impl PlantLayer {
             },
         )
     }
+    pub(crate) fn incidental(
+        &mut self,
+        d: &Dimension,
+        r: &mut Region,
+        p: &mut NamedPalette,
+        [x, y, z]: Point,
+        intensity: i32,
+        seed: i64,
+    ) -> Result<()> {
+        if z >= d.build_limits().1 - 1
+            || intensity < 100 && Random::new(seed).bounded(100) >= intensity
+        {
+            return Ok(());
+        }
+        let mut cache = Default::default();
+        let mut w = Renderer {
+            d,
+            region: r,
+            p,
+            cache: &mut cache,
+            wet_leaves: false,
+        };
+        self.place(
+            &mut w,
+            [x, y, z - 1],
+            None,
+            &mut Random::new(seed.wrapping_add(1)),
+        )
+    }
     fn place(
         &mut self,
         w: &mut Renderer,
         [x, y, h]: Point,
-        water: i32,
+        water: Option<i32>,
         rng: &mut Random,
     ) -> Result<()> {
         let (name, mut growth) = self.pick(rng);
@@ -151,6 +180,9 @@ impl PlantLayer {
         let mut z = h + 1;
         let ids = w.p.materials();
         if kind == Category::Floating {
+            if water.is_none() {
+                z += 1;
+            }
             loop {
                 z += 1;
                 if z >= max {
@@ -165,31 +197,33 @@ impl PlantLayer {
                 }
             }
         } else {
-            for a in z..max {
-                let props = w.p.properties(w.id([x, y, a]));
-                if !props.vegetation {
-                    break;
+            if let Some(water) = water {
+                for a in z..max {
+                    let props = w.p.properties(w.id([x, y, a]));
+                    if !props.vegetation {
+                        break;
+                    }
+                    w.region.set_block(
+                        x,
+                        y,
+                        a,
+                        if props.contains_water {
+                            ids.water
+                        } else {
+                            ids.air
+                        },
+                    );
                 }
-                w.region.set_block(
-                    x,
-                    y,
-                    a,
-                    if props.contains_water {
-                        ids.water
-                    } else {
-                        ids.air
-                    },
-                );
-            }
-            if kind == Category::Aquatic && !catalog::waterloggable(name) {
-                let available = water - h;
-                if available <= 0 {
-                    return Ok(());
-                }
-                if catalog::height(name, growth) > available {
-                    growth = available;
-                    if catalog::height(name, growth) > available {
+                if kind == Category::Aquatic && !catalog::waterloggable(name) {
+                    let available = water - h;
+                    if available <= 0 {
                         return Ok(());
+                    }
+                    if catalog::height(name, growth) > available {
+                        growth = available;
+                        if catalog::height(name, growth) > available {
+                            return Ok(());
+                        }
                     }
                 }
             }
@@ -261,7 +295,7 @@ impl SecondPassLayerExporter for PlantLayer {
                         self.place(
                             &mut w,
                             [t.x * 128 + u as i32, t.y * 128 + v as i32, h],
-                            t.water_level(u, v),
+                            Some(t.water_level(u, v)),
                             &mut rng,
                         )?;
                     }

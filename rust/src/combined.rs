@@ -32,10 +32,25 @@ impl Stream {
 pub(crate) fn register_children(s: &Stream, layers: &mut Layers) -> Result<()> {
     let mut stack: Vec<_> = layers.values().map(|&(_, h)| h).collect();
     while let Some(parent) = stack.pop() {
-        if s.class_name(parent) != Some(CLASS) || !s.exports_custom_layer(parent) {
+        if !s.exports_custom_layer(parent) {
             continue;
         }
-        for child in s.list(s.reference(parent, "layers"))? {
+        let children = match s.class_name(parent) {
+            Some(CLASS) => s.list(s.reference(parent, "layers"))?,
+            Some("org.pepsoft.worldpainter.layers.tunnel.TunnelLayer") => {
+                let mut children = Vec::new();
+                for roof in [false, true] {
+                    children.extend(
+                        crate::tunnel::decoration::settings(s, parent, roof)?
+                            .into_iter()
+                            .map(|(key, _)| key),
+                    );
+                }
+                children
+            }
+            _ => continue,
+        };
+        for child in children {
             if !layers.contains_key(s.layer_id(child)?) {
                 layer(s, child, layers)?;
                 stack.push(child);

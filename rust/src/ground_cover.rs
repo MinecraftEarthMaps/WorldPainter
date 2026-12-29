@@ -64,62 +64,108 @@ impl GroundCover {
         });
         let mut out = Vec::new();
         for (layer, h) in layers {
-            let thickness = match s.int(h, "thickness", 1) {
-                0 => 1,
-                i32::MIN => return Err("invalid cover thickness".into()),
-                v => v,
-            };
-            let mixed = s.reference(h, "mixedMaterial");
-            let material = if mixed == Handle::default() {
-                MixedMaterial::simple(p.intern(&s.material_state(s.reference(h, "material"))?)?)
-            } else {
-                MixedMaterial::load(s, mixed, d.seed(), p)?
-            };
-            let shape = s.string_field(h, "edgeShape");
-            let width = if shape.is_none() {
-                1
-            } else {
-                s.int(h, "edgeWidth", 1)
-            };
-            let edge = match shape {
-                Some("LINEAR") => Edge::Linear,
-                Some("SMOOTH") => Edge::Smooth,
-                Some("ROUNDED") => Edge::Rounded,
-                None if thickness != 1 => Edge::Rounded,
-                _ => Edge::Sheer,
-            };
-            let anchor = match s.string_field(h, "layerAnchor") {
-                Some("TERRAIN") => Anchor::Terrain,
-                Some("TOP_OF_LAYER") => Anchor::Top,
-                _ => Anchor::Bedrock,
-            };
-            let n = s.reference(h, "noiseSettings");
-            let noise = if n == Handle::default() {
-                None
-            } else {
-                Some(NoiseHeightMap::load(
-                    s,
-                    n,
-                    d.seed().wrapping_add(135101785),
-                )?)
-            };
-            let full_snow = p.intern("snow[layers=8]")?;
-            out.push(Self {
-                layer,
-                index: s.number(s.reference(h, "index"), "value").map(|i| i as i32),
-                priority: s.int(h, "priority", 30),
-                thickness,
-                width,
-                edge,
-                anchor,
-                noise,
-                smooth: s.int(h, "smooth", 0) != 0 || material.single() == Some(full_snow),
-                material,
-                full_snow,
-                snow_block: p.intern("snow_block")?,
-            });
+            out.push(Self::read(w, d, p, layer, h)?);
         }
         Ok(out)
+    }
+    pub(crate) fn read(
+        w: &World2,
+        d: &Dimension,
+        p: &mut NamedPalette,
+        layer: Layer,
+        h: Handle,
+    ) -> Result<Self> {
+        let s = &w.stream;
+        let thickness = match s.int(h, "thickness", 1) {
+            0 => 1,
+            i32::MIN => return Err("invalid cover thickness".into()),
+            v => v,
+        };
+        let mixed = s.reference(h, "mixedMaterial");
+        let material = if mixed == Handle::default() {
+            MixedMaterial::simple(p.intern(&s.material_state(s.reference(h, "material"))?)?)
+        } else {
+            MixedMaterial::load(s, mixed, d.seed(), p)?
+        };
+        let shape = s.string_field(h, "edgeShape");
+        let width = if shape.is_none() {
+            1
+        } else {
+            s.int(h, "edgeWidth", 1)
+        };
+        let edge = match shape {
+            Some("LINEAR") => Edge::Linear,
+            Some("SMOOTH") => Edge::Smooth,
+            Some("ROUNDED") => Edge::Rounded,
+            None if thickness != 1 => Edge::Rounded,
+            _ => Edge::Sheer,
+        };
+        let anchor = match s.string_field(h, "layerAnchor") {
+            Some("TERRAIN") => Anchor::Terrain,
+            Some("TOP_OF_LAYER") => Anchor::Top,
+            _ => Anchor::Bedrock,
+        };
+        let n = s.reference(h, "noiseSettings");
+        let noise = if n == Handle::default() {
+            None
+        } else {
+            Some(NoiseHeightMap::load(
+                s,
+                n,
+                d.seed().wrapping_add(135101785),
+            )?)
+        };
+        let full_snow = p.intern("snow[layers=8]")?;
+        Ok(Self {
+            layer,
+            index: s.number(s.reference(h, "index"), "value").map(|i| i as i32),
+            priority: s.int(h, "priority", 30),
+            thickness,
+            width,
+            edge,
+            anchor,
+            noise,
+            smooth: s.int(h, "smooth", 0) != 0 || material.single() == Some(full_snow),
+            material,
+            full_snow,
+            snow_block: p.intern("snow_block")?,
+        })
+    }
+    pub(crate) fn incidental(
+        &mut self,
+        d: &Dimension,
+        r: &mut crate::export::Region,
+        p: &NamedPalette,
+        [x, y, z]: [i32; 3],
+    ) {
+        let Some(id) = r.block(x, y, z - 1) else {
+            return;
+        };
+        let base = p.properties(id);
+        if base.empty || base.insubstantial {
+            return;
+        }
+        let count = (self.thickness.abs() as f64
+            + self.noise.as_ref().map_or(0., |n| n.variation_2d(x, y))) as i32;
+        let (min, max) = d.build_limits();
+        for i in 0..count {
+            let a = if self.thickness > 0 { z + i } else { z - 1 - i };
+            if a < min + i32::from(!d.bottomless) || a >= max {
+                break;
+            }
+            let Some(old) = r.block(x, y, a) else { break };
+            let props = p.properties(old);
+            if self.thickness < 0 && props.empty {
+                continue;
+            }
+            let mat = self.material.sample(x, y, a as f32);
+            let m = p.properties(mat);
+            if self.thickness < 0
+                || !m.empty && (!m.very_insubstantial || props.empty || props.insubstantial)
+            {
+                r.set_block(x, y, a, mat);
+            }
+        }
     }
     fn thickness_at(&self, d: &Dimension, x: i32, y: i32) -> (i32, f32) {
         let n = self.thickness.abs();

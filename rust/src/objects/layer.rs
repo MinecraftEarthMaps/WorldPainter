@@ -40,8 +40,6 @@ impl Bo2LayerExporter {
         p: &mut NamedPalette,
     ) -> Result<Vec<Box<dyn SecondPassLayerExporter>>> {
         let s = &world.stream;
-        let platform = s.string_field(s.reference(world.source, "platform"), "id");
-        let wet_leaves = platform != Some("org.pepsoft.anvil.1.18");
         let mut layers: Vec<_> = world
             .layers
             .values()
@@ -58,75 +56,143 @@ impl Bo2LayerExporter {
         });
         let mut result: Vec<Box<dyn SecondPassLayerExporter>> = Vec::new();
         for (layer, h) in layers {
-            let provider = s.reference(h, "objectProvider");
-            let tube =
-                s.class_name(provider) == Some("org.pepsoft.worldpainter.layers.bo2.Bo2ObjectTube");
-            let handles = if tube {
-                s.list(s.reference(provider, "objects"))?
-            } else {
-                vec![provider]
-            };
-            let density = match s.int(h, "density", 20) {
-                0 => 20,
-                n => n,
-            }
-            .checked_mul(64)
-            .ok_or("object density overflow")?;
-            let grid = match s.int(h, "gridX", 1) {
-                0 => [1, 1],
-                gx => [gx, s.int(h, "gridY", 1)],
-            };
-            let displacement = s.int(h, "randomDisplacement", 0);
-            if density <= 0 || grid.iter().any(|&v| v <= 0) || displacement < 0 {
-                return Err("invalid object grid or density".into());
-            }
-            let mut total = 0i32;
-            let mut objects = Vec::new();
-            let mut weights = Vec::new();
-            let mut radius = 0i64;
-            for item in handles {
-                let object = Object::load(s, item, p)?;
-                let freq = if tube {
-                    object.attr("frequency", 100)
-                } else {
-                    1
-                };
-                if freq < 0 {
-                    return Err("negative custom object frequency".into());
-                }
-                total = total
-                    .checked_add(freq)
-                    .ok_or("custom object weight overflow")?;
-                for axis in 0..2 {
-                    let start = i64::from(object.offset[axis]);
-                    let end = start + i64::from(object.size[axis]) - 1;
-                    radius = radius.max(start.abs()).max(end.abs());
-                }
-                objects.push(object);
-                weights.push(total);
-            }
-            if total <= 0 {
-                return Err("empty custom object provider".into());
-            }
-            let margin = ((radius * 2 + i64::from(displacement) + 16) / 16).try_into()?;
-            let index = s.number(s.reference(h, "index"), "value").map(|v| v as i32);
-            result.push(Box::new(Self {
-                layer,
-                priority: s.int(h, "priority", 50),
-                index,
-                density,
-                grid,
-                displacement,
-                objects,
-                weights,
-                total,
-                margin,
-                wet_leaves,
-                cache: HashMap::new(),
-                fixups: Vec::new(),
-            }));
+            result.push(Box::new(Self::read(world, layer, h, p)?));
         }
         Ok(result)
+    }
+    pub(crate) fn read(
+        world: &World2,
+        layer: Layer,
+        h: crate::object_stream::Handle,
+        p: &mut NamedPalette,
+    ) -> Result<Self> {
+        let s = &world.stream;
+        let platform = s.string_field(s.reference(world.source, "platform"), "id");
+        let wet_leaves = platform != Some("org.pepsoft.anvil.1.18");
+        let provider = s.reference(h, "objectProvider");
+        let tube =
+            s.class_name(provider) == Some("org.pepsoft.worldpainter.layers.bo2.Bo2ObjectTube");
+        let handles = if tube {
+            s.list(s.reference(provider, "objects"))?
+        } else {
+            vec![provider]
+        };
+        let density = match s.int(h, "density", 20) {
+            0 => 20,
+            n => n,
+        }
+        .checked_mul(64)
+        .ok_or("object density overflow")?;
+        let grid = match s.int(h, "gridX", 1) {
+            0 => [1, 1],
+            gx => [gx, s.int(h, "gridY", 1)],
+        };
+        let displacement = s.int(h, "randomDisplacement", 0);
+        if density <= 0 || grid.iter().any(|&v| v <= 0) || displacement < 0 {
+            return Err("invalid object grid or density".into());
+        }
+        let mut total = 0i32;
+        let mut objects = Vec::new();
+        let mut weights = Vec::new();
+        let mut radius = 0i64;
+        for item in handles {
+            let object = Object::load(s, item, p)?;
+            let freq = if tube {
+                object.attr("frequency", 100)
+            } else {
+                1
+            };
+            if freq < 0 {
+                return Err("negative custom object frequency".into());
+            }
+            total = total
+                .checked_add(freq)
+                .ok_or("custom object weight overflow")?;
+            for axis in 0..2 {
+                let start = i64::from(object.offset[axis]);
+                let end = start + i64::from(object.size[axis]) - 1;
+                radius = radius.max(start.abs()).max(end.abs());
+            }
+            objects.push(object);
+            weights.push(total);
+        }
+        if total <= 0 {
+            return Err("empty custom object provider".into());
+        }
+        let margin = ((radius * 2 + i64::from(displacement) + 16) / 16).try_into()?;
+        let index = s.number(s.reference(h, "index"), "value").map(|v| v as i32);
+        Ok(Self {
+            layer,
+            priority: s.int(h, "priority", 50),
+            index,
+            density,
+            grid,
+            displacement,
+            objects,
+            weights,
+            total,
+            margin,
+            wet_leaves,
+            cache: HashMap::new(),
+            fixups: Vec::new(),
+        })
+    }
+    pub(crate) fn incidental(
+        &mut self,
+        d: &Dimension,
+        r: &mut Region,
+        p: &mut NamedPalette,
+        [x, y, z]: [i32; 3],
+        intensity: i32,
+        seed: i64,
+    ) -> Result<()> {
+        let mut rng = Random::new(seed);
+        if rng.bounded(self.density / 64 * 20) > intensity * intensity / 225 {
+            return Ok(());
+        }
+        let choice = Random::new(seed.wrapping_add(1)).bounded(self.total);
+        let index = self.weights.partition_point(|&n| n < choice);
+        let o = &self.objects[index];
+        let mut height = if o.attr("heightMode", 1) == 1 { z } else { 0 };
+        height = height.wrapping_add(o.attr("verticalOffset", 0));
+        let variation = o.attr("yVariation", 0);
+        if variation > 0 {
+            let n = variation.checked_add(1).ok_or("invalid object variation")?;
+            height = height.wrapping_add(rng.bounded(n) - n / 2);
+        }
+        let (min, max) = d.build_limits();
+        if !(min..max).contains(&height) {
+            return Ok(());
+        }
+        let mut w = Renderer {
+            d,
+            region: r,
+            p,
+            cache: &mut self.cache,
+            wet_leaves: self.wet_leaves,
+        };
+        let current = w.p.name(w.id([x, y, height]));
+        let soft = w.p.properties(w.id([x, y, height - 1])).very_insubstantial;
+        if !(o.flag("spawnInLava", false) && current == "lava"
+            || o.flag("spawnInWater", false) && current == "water"
+            || o.flag("spawnOnLand", true) && !soft
+            || !o.flag("needsFoundation", true) && soft)
+        {
+            return Ok(());
+        }
+        let place = Placement {
+            anchor: [x, y, height],
+            floating: false,
+            transform: Transform::pick(o, &mut rng),
+        };
+        if w.room(o, place) {
+            if Renderer::fits_single_region(o, place) {
+                w.render(o, place, &mut rng)?;
+            } else {
+                self.fixups.push((index, place, seed));
+            }
+        }
+        Ok(())
     }
     fn placement(w: &Renderer, o: &Object, x: i32, y: i32, rng: &mut Random) -> Option<Placement> {
         let ground = w.d.int_height_at(x, y)?;
