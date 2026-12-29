@@ -1394,27 +1394,144 @@ globalThis.print = (...args) => __print(args.join(" "));
         constructor(image,x,y) { super(); this.image = image; this.x = x; this.y = y; }
         specs() { return [{mask:[this.image.handle(),this.x,this.y]}]; }
     }
-    class DefaultFilter extends Filter {
-        constructor(steps, layers) {
+    const Condition = enumType(["EQUAL","LOWER_THAN_OR_EQUAL","HIGHER_THAN_OR_EQUAL"]);
+    class LayerValue {
+        constructor(layer,value=-1,condition=arguments.length===1 ? null : Condition.EQUAL) {
+            const limit=layer.getDataSize().maxValue;
+            value=Number(value)|0;
+            if (arguments.length>1 && Math.abs(value)>limit) throw new Error("value "+value);
+            Object.assign(this,{layer,value,condition});
+            Object.freeze(this);
+        }
+    }
+    const ObjectType=enumType(["TERRAIN","BIT_LAYER","INT_LAYER_ANY","INT_LAYER_EQUAL",
+        "INT_LAYER_EQUAL_OR_HIGHER","INT_LAYER_EQUAL_OR_LOWER","BIOME","WATER","LAND","LAVA",
+        "AUTO_BIOME","ANNOTATION_ANY","ANNOTATION"]);
+    class TerrainOrLayerFilter extends Filter {
+        constructor(dimension,item,prefix) {
             super();
-            this.steps = steps;
-            this.layers = layers;
-            this.dimension = null;
+            this.dimension=dimension;
+            this.layer=this.terrain=null;
+            this.value=-1;
+            const step=(kind,value=null,layer=null)=>[[prefix+kind,value,layer?.index ?? null]];
+            const builtin={Land:"LAND",Water:"WATER",Lava:"LAVA","Automatic Biomes":"BIOME"};
+            if (terrainValues.includes(item)) {
+                this.type=ObjectType.TERRAIN;
+                this.terrain=item;
+                this.steps=step("TerrainOrdinal",item.ordinal());
+            } else if (typeof item==="string" && Object.hasOwn(builtin,item)) {
+                this.type=ObjectType[builtin[item]];
+                if (this.type===ObjectType.BIOME) this.value=255;
+                this.steps=step(this.value===255 ? "AutoBiomes" : item);
+            } else if (item instanceof Layer || item instanceof LayerValue) {
+                const lv=item instanceof LayerValue;
+                const layer=lv ? item.layer : item;
+                const bit=layer.getDataSize().maxValue===1;
+                this.steps=step("Layer",null,layer);
+                if (lv && layer===builtins.get("Biome")) {
+                    this.type=item.value<0 ? ObjectType.AUTO_BIOME : ObjectType.BIOME;
+                    this.value=Math.abs(item.value);
+                    this.steps=step("Biome",item.value);
+                } else if (lv && layer===builtins.get("Annotations")) {
+                    this.type=item.condition ? ObjectType.ANNOTATION : ObjectType.ANNOTATION_ANY;
+                    if (item.condition) {
+                        this.value=item.value;
+                        this.steps.push(["withValue",item.value,null]);
+                    }
+                } else {
+                    if (lv && (bit || layer.getDataSize()===LayerDataSize.NONE))
+                        throw new Error("Layer value of type "+layer.getName()+" not supported");
+                    this.layer=layer;
+                    this.type=bit ? ObjectType.BIT_LAYER : ObjectType.INT_LAYER_ANY;
+                    if (lv && item.condition) {
+                        this.value=item.value;
+                        if (item.condition===Condition.EQUAL) {
+                            this.type=ObjectType.INT_LAYER_EQUAL;
+                            this.steps.push(["withValue",item.value,null]);
+                        } else {
+                            const higher=item.condition===Condition.HIGHER_THAN_OR_EQUAL;
+                            this.type=higher ? ObjectType.INT_LAYER_EQUAL_OR_HIGHER : ObjectType.INT_LAYER_EQUAL_OR_LOWER;
+                            this.steps=step(higher ? "Higher" : "Lower",item.value,layer);
+                        }
+                    }
+                }
+            } else throw new Error("Don't know how to filter on "+item);
+        }
+        static create(dimension,item) {
+            return Array.isArray(item) ? new CombinedFilter(item.map(v=>this.create(dimension,v))) : new this(dimension,item);
+        }
+        getDimension() { return this.dimension; }
+        getObjectType() { return this.type; }
+        getTerrain() { return this.terrain; }
+        getLayer() { return this.layer; }
+        getValue() { return this.value; }
+        specs() { return [{steps:this.steps,dimension:dimensionIds.get(this.dimension)}]; }
+    }
+    Object.assign(TerrainOrLayerFilter,{LAND:"Land",WATER:"Water",LAVA:"Lava",AUTO_BIOMES:"Automatic Biomes",ObjectType});
+    class OnlyOnTerrainOrLayerFilter extends TerrainOrLayerFilter {
+        constructor(d,item) { super(d,item,"onlyOn"); }
+    }
+    class ExceptOnTerrainOrLayerFilter extends TerrainOrLayerFilter {
+        constructor(d,item) { super(d,item,"exceptOn"); }
+    }
+    class FilterBuilder {
+        // Builder's Java int fields default to zero, unlike CreateFilterOp.
+        constructor(d) { this.args=[d,false,false,0,0,false,false,null,false,null,0,false]; }
+        inSelection() { this.args[1]=true; return this; }
+        outsideSelection() { this.args[2]=true; return this; }
+        aboveLevel(n) { this.args[3]=n; return this; }
+        belowLevel(n) { this.args[4]=n; return this; }
+        betweenLevels(a,b) { return this.aboveLevel(a).belowLevel(b); }
+        feather() { this.args[5]=true; return this; }
+        onlyOn(v) { this.args[6]=v!=null; this.args[7]=v; return this; }
+        exceptOn(v) { this.args[8]=v!=null; this.args[9]=v; return this; }
+        slopeIsAbove(n) { this.args[10]=n; this.args[11]=true; return this; }
+        slopeIsBelow(n) { this.args[10]=n; this.args[11]=false; return this; }
+        build() { return new DefaultFilter(...this.args); }
+    }
+    class DefaultFilter extends Filter {
+        static buildForDimension(d) { return new FilterBuilder(d); }
+        static fromOperation(steps,layers) {
+            return Object.assign(Object.create(DefaultFilter.prototype),{steps,layers,targets:[],dimension:null});
+        }
+        constructor(d,inside,outside,above,below,feather,only,on,except,off,degrees,higher) {
+            super();
+            this.targets=[];
+            if (inside && outside) throw new Error("inSelection and outsideSelection are mutually exclusive");
+            this.dimension=d;
+            this.layers={};
+            this.steps=[["aboveLevel",above|0,null],["belowLevel",below|0,null]];
+            if (inside || outside) this.steps.push([inside ? "inSelection" : "outsideSelection",null,null]);
+            if (feather) this.steps.push(["feather",null,null]);
+            if ((degrees|0)>=0) this.steps.push([higher ? "slopeIsAbove" : "slopeIsBelow",degrees|0,null]);
+            for (const [name,enabled,item,cls] of [["exceptOn",except,off,ExceptOnTerrainOrLayerFilter],
+                ["onlyOn",only,on,OnlyOnTerrainOrLayerFilter]]) {
+                if (item==null) continue;
+                const target=cls.create(d,item);
+                this.layers[name]=target.getLayer?.();
+                if (enabled) this.targets.push(target);
+            }
         }
         getAboveLevel() { return this.steps.findLast(s => s[0] === "aboveLevel")?.[1] ?? -2147483648; }
         getBelowLevel() { return this.steps.findLast(s => s[0] === "belowLevel")?.[1] ?? -2147483648; }
         isInSelection() { return this.steps.some(s => s[0] === "inSelection"); }
         getOnlyOnLayer() { return this.layers.onlyOn ?? null; }
         getExceptOnLayer() { return this.layers.exceptOn ?? null; }
-        setDimension(d) { this.dimension = d; }
+        setDimension(d) {
+            this.dimension=d;
+            for (const target of this.targets) if (target instanceof TerrainOrLayerFilter) target.dimension=d;
+        }
         getDimension() { return this.dimension; }
-        specs() { return [{steps:this.steps,dimension:dimensionIds.get(this.dimension)}]; }
+        specs() {
+            return [...this.targets.flatMap(t=>t.specs()),{steps:this.steps,dimension:dimensionIds.get(this.dimension)}];
+        }
     }
+    Object.assign(DefaultFilter,{Condition,LayerValue,Builder:FilterBuilder});
     function createFilter() {
         const steps = [];
         const layers = {};
         let last, valued = false;
-        const builder = operation("createFilter", [], () => new DefaultFilter(steps.slice(), {...layers}));
+        const builder = operation("createFilter", [], () => DefaultFilter.fromOperation(steps.slice(), {...layers}));
         const names = ["aboveLevel", "belowLevel", "feather", "withValue", "orHigher", "orLower",
             "aboveDegrees", "belowDegrees", "inSelection", "outsideSelection"];
         for (const prefix of ["onlyOn", "exceptOn"]) {
@@ -2960,6 +3077,14 @@ globalThis.print = (...args) => __print(args.join(" "));
         ["org.pepsoft.worldpainter.biomeschemes.CustomBiome",CustomBiome],
         ["org.pepsoft.worldpainter.biomeschemes.CustomBiomeManager",CustomBiomeManager],
         ["org.pepsoft.worldpainter.operations.Filter", Filter],
+        ["org.pepsoft.worldpainter.panels.DefaultFilter", DefaultFilter],
+        ["org.pepsoft.worldpainter.panels.DefaultFilter$Builder", FilterBuilder],
+        ["org.pepsoft.worldpainter.panels.DefaultFilter$Condition", Condition],
+        ["org.pepsoft.worldpainter.panels.DefaultFilter$LayerValue", LayerValue],
+        ["org.pepsoft.worldpainter.panels.TerrainOrLayerFilter", TerrainOrLayerFilter],
+        ["org.pepsoft.worldpainter.panels.TerrainOrLayerFilter$ObjectType", ObjectType],
+        ["org.pepsoft.worldpainter.panels.OnlyOnTerrainOrLayerFilter", OnlyOnTerrainOrLayerFilter],
+        ["org.pepsoft.worldpainter.panels.ExceptOnTerrainOrLayerFilter", ExceptOnTerrainOrLayerFilter],
         ["org.pepsoft.worldpainter.panels.CombinedFilter", CombinedFilter],
         ["org.pepsoft.worldpainter.layers.exporters.ResourcesExporter$ResourcesExporterSettings", ResourceSettings],
         ["java.util.ArrayList", ArrayList],

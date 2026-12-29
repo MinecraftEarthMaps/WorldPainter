@@ -93,6 +93,15 @@ fn launch(args: &[String]) -> Result<String> {
 }
 
 fn run(args: Vec<String>, dir: String) -> Result<()> {
+    if let Ok(count) = env::var("WP_THREADS") {
+        let count = count.parse::<usize>()?;
+        if count == 0 {
+            return Err("invalid WP_THREADS".into());
+        }
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(count)
+            .build_global()?;
+    }
     let script = args[0].clone();
     let mut argv = Vec::new();
     let mut params = BTreeMap::new();

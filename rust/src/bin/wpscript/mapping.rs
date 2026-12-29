@@ -144,6 +144,73 @@ impl Mapping {
             let [x, y, w, h] = r.map(i64::from);
             [x, y, x.wrapping_add(w), y.wrapping_add(h)]
         });
+        // Math.round(double) rounds ties towards positive infinity. Adding
+        // 0.5 first can round the double immediately below 0.5 up to 1.
+        let sample = |x, y| {
+            let Some(image) = &image else {
+                return Some(constant);
+            };
+            let h = image.sample(x, y);
+            let floor = h.floor();
+            let n = floor as i64 + i64::from(h - floor >= 0.5);
+            table.get(n as usize).copied().filter(|&v| v != -1)
+        };
+        let write = |tile: &mut Tile, u, v, out| {
+            if let Some(l) = layer {
+                // Constants become booleans after feathering. Only image
+                // values are limited to 0/1 before applying the filter.
+                let out = if limit == 1 { i32::from(out != 0) } else { out };
+                if (self.mode == "higher" && i32::from(tile.value(l, u, v)) >= out)
+                    || (self.mode == "lower" && i32::from(tile.value(l, u, v)) <= out)
+                {
+                    return true;
+                }
+                if !(0..=limit).contains(&out) {
+                    return false;
+                }
+                tile.set_value(l, u, v, out as u8);
+            } else {
+                let Some(t) = Terrain::from_script_index(out) else {
+                    return false;
+                };
+                tile.set_terrain(u, v, t.0);
+            }
+            true
+        };
+        // Keep fallible colour reads and invalid constants on the ordered
+        // path so a failure leaves the same partial edits as MappingOp.go().
+        if !filter.reads_target()
+            && (image.is_none() || grey)
+            && (image.is_some() || valid(constant) || limit == 1)
+        {
+            d.edit_tiles_in_parallel(bounds, |tile| {
+                let left = i64::from(tile.x) * 128;
+                let top = i64::from(tile.y) * 128;
+                let [x1, y1, x2, y2] = bounds.unwrap_or([left, top, left + 128, top + 128]);
+                // Preserve x-major order for BIT_PER_CHUNK, whose cells alias.
+                for x in left.max(x1)..(left + 128).min(x2) {
+                    for y in top.max(y1)..(top + 128).min(y2) {
+                        let (x, y) = (x as i32, y as i32);
+                        let Some(value) = sample(x, y) else {
+                            continue;
+                        };
+                        let Some(out) = ScriptFilter::scale_value(
+                            filter.strength(None, x, y, 1.0),
+                            value,
+                            grey,
+                            layer,
+                        ) else {
+                            continue;
+                        };
+                        if !write(tile, (x & 127) as usize, (y & 127) as usize, out) {
+                            return Err(format!("invalid destination value {out}"));
+                        }
+                    }
+                }
+                Ok(())
+            })?;
+            return Ok(());
+        }
         // Dimension setters ignore absent tiles. Iterate existing tiles in
         // vertical strips to preserve the original x-major scan even across seams.
         let mut tiles = d.tiles().map(|t| (t.x, t.y)).collect::<Vec<_>>();
@@ -161,22 +228,16 @@ impl Mapping {
                     });
                     for y in lo..hi {
                         let y = y as i32;
-                        let v = if let Some(image) = &image {
-                            if grey {
-                                let n = (image.sample(x, y) + 0.5).floor() as i64;
-                                if !(0..=65535).contains(&n) || table[n as usize] == -1 {
-                                    continue;
-                                }
-                                table[n as usize]
-                            } else {
-                                let rgb = image.colour(x, y)?;
-                                let Some(&value) = colours.get(&rgb) else {
-                                    continue;
-                                };
-                                value
-                            }
+                        let v = if let Some(image) = image.as_ref().filter(|_| !grey) {
+                            let Some(&value) = colours.get(&image.colour(x, y)?) else {
+                                continue;
+                            };
+                            value
                         } else {
-                            constant
+                            let Some(value) = sample(x, y) else {
+                                continue;
+                            };
+                            value
                         };
                         let Some(out) = ScriptFilter::scale_value(
                             filter.strength(Some(d), x, y, 1.0),
@@ -186,27 +247,9 @@ impl Mapping {
                         ) else {
                             continue;
                         };
-                        if let Some(l) = layer {
-                            // MappingOp converts nonzero constants to true after
-                            // feathering. Only image values are limited to 0/1.
-                            let out = if limit == 1 { i32::from(out != 0) } else { out };
-                            let old = i32::from(d.value(l, x, y));
-                            if (self.mode == "higher" && old >= out)
-                                || (self.mode == "lower" && old <= out)
-                            {
-                                continue;
-                            }
-                            if !(0..=limit).contains(&out) {
-                                return Err(format!("invalid destination value {out}").into());
-                            }
-                            d.set_value(l, x, y, out as u8);
-                        } else {
-                            let (tile, u, v) = d.at_mut(x, y).unwrap();
-                            tile.set_terrain(
-                                u,
-                                v,
-                                Terrain::from_script_index(out).ok_or("invalid terrain")?.0,
-                            );
+                        let (tile, u, v) = d.at_mut(x, y).unwrap();
+                        if !write(tile, u, v, out) {
+                            return Err(format!("invalid destination value {out}").into());
                         }
                     }
                 }

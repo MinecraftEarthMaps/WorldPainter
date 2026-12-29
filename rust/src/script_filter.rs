@@ -15,6 +15,9 @@ enum Target {
     Terrain(Terrain),
     Layer(Layer),
     Value(Layer, i32),
+    Higher(Layer, i32),
+    Lower(Layer, i32),
+    Lava,
     Water,
     Land,
 }
@@ -53,6 +56,11 @@ impl Target {
             // OnlyOnTerrainOrLayerFilter rejects equality for ordinary
             // INT_LAYER_EQUAL, while ExceptOn rejects inequality.
             Self::Value(layer, value) => i32::from(d.value(layer, x, y)) != value,
+            Self::Higher(layer, value) => i32::from(d.value(layer, x, y)) < value,
+            Self::Lower(layer, value) => i32::from(d.value(layer, x, y)) > value,
+            Self::Lava => {
+                d.water_at(x, y) > d.int_height_at(x, y) && d.value(FLOOD_WITH_LAVA, x, y) != 0
+            }
             Self::Water => {
                 d.water_at(x, y) > d.int_height_at(x, y) && d.value(FLOOD_WITH_LAVA, x, y) == 0
             }
@@ -93,16 +101,16 @@ impl ScriptFilter {
                 }
             }
             "feather" => self.feather = true,
-            "aboveDegrees" | "belowDegrees" => {
+            "aboveDegrees" | "belowDegrees" | "slopeIsAbove" | "slopeIsBelow" => {
                 let n = number()?;
-                if !(0..=90).contains(&n) {
+                if !method.starts_with("slopeIs") && !(0..=90).contains(&n) {
                     return Err("Degrees must be between 0 and 90 (inclusive)".into());
                 }
                 if self.slope.is_some() {
                     return Err("aboveDegrees and belowDegrees may not both be specified".into());
                 }
                 let slope = (f64::from(n) / (180.0 / std::f64::consts::PI)).tan() as f32;
-                self.slope = Some((slope, method == "aboveDegrees"));
+                self.slope = Some((slope, matches!(method, "aboveDegrees" | "slopeIsAbove")));
             }
             "inSelection" | "outsideSelection" => {
                 let inside = method == "inSelection";
@@ -169,6 +177,10 @@ impl ScriptFilter {
                     "Biome" => Target::value(BIOME, number()?)?,
                     "AutoBiome" => Target::value(BIOME, number()?.wrapping_neg())?,
                     "AutoBiomes" => Target::Value(BIOME, 255),
+                    "Lava" => Target::Lava,
+                    "TerrainOrdinal" => Target::Terrain(Terrain(number()?.try_into()?)),
+                    "Higher" => Target::Higher(layer.ok_or("layer required")?, number()?),
+                    "Lower" => Target::Lower(layer.ok_or("layer required")?, number()?),
                     "Water" => Target::Water,
                     "Land" => Target::Land,
                     _ => return Err(format!("unknown filter method {method}").into()),

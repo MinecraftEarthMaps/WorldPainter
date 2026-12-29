@@ -277,6 +277,26 @@ impl Dimension {
     pub fn tiles(&self) -> impl Iterator<Item = &Tile> {
         self.tiles.values().map(Arc::as_ref)
     }
+    /// Edit independent tiles without changing insertion order. Only unshare
+    /// tiles that intersect the requested block rectangle (exclusive maxima).
+    pub fn edit_tiles_in_parallel<E: Send>(
+        &mut self,
+        bounds: Option<[i64; 4]>,
+        edit: impl Fn(&mut Tile) -> Result<(), E> + Sync + Send,
+    ) -> Result<(), E> {
+        use rayon::prelude::*;
+        Arc::make_mut(&mut self.tiles)
+            .par_iter_mut()
+            .try_for_each(|(&(tx, ty), tile)| {
+                let (x, y) = (i64::from(tx) * 128, i64::from(ty) * 128);
+                if bounds.is_none_or(|[left, top, right, bottom]| {
+                    x < right && y < bottom && x + 128 > left && y + 128 > top
+                }) {
+                    edit(Arc::make_mut(tile))?;
+                }
+                Ok(())
+            })
+    }
     pub(crate) fn tiles_in(
         &self,
         [x0, y0]: [i32; 2],

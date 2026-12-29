@@ -106,6 +106,10 @@ impl<'a> Chain<'a> {
         Ok((Self(stages), destination))
     }
 
+    pub fn reads_target(&self) -> bool {
+        self.0.iter().any(|s| matches!(s, Stage::Default(_, None)))
+    }
+
     pub fn strength(&self, target: Option<&Dimension>, x: i32, y: i32, mut strength: f32) -> f32 {
         if strength <= 0.0 {
             return 0.0;
