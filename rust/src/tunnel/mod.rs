@@ -59,91 +59,143 @@ pub(crate) fn load(
     used: &mut BTreeSet<Anchor>,
     skip_resources: bool,
 ) -> Result<(First, Second)> {
-    let s = &w.stream;
-    let version = w.export_version()?;
-    let mut layers = w
-        .layers
-        .values()
-        .copied()
-        .filter(|&(l, h)| {
-            s.class_name(h) == Some("org.pepsoft.worldpainter.layers.tunnel.TunnelLayer")
-                && s.exports_custom_layer(h)
-                && d.has_layer(l)
-        })
-        .collect::<Vec<_>>();
-    layers.sort_by_key(|&(_, h)| {
-        let pal = s.string_field(h, "palette");
-        (pal.is_none(), pal, s.string_field(h, "name"))
-    });
-    let mut first: First = vec![];
-    let mut second: Second = vec![];
-    for (layer, h) in layers {
-        let floating =
-            s.int(h, "wpVersion", 0) >= 4 && s.string_field(h, "mode") == Some("FLOATING");
-        let name = s.string_field(h, "name").unwrap_or("unnamed");
-        let custom = if floating || s.string_field(h, "floorMode") == Some("CUSTOM_DIMENSION") {
-            let a = Anchor {
-                role: if floating {
-                    "FLOATING_FLOOR"
-                } else {
-                    "CAVE_FLOOR"
-                }
-                .into(),
-                id: s.int(s.reference(h, "floorDimensionId"), "value", -1),
-                ..anchor.clone()
-            };
-            let project = w.dimensions.get(&a);
-            if project.is_some() {
-                used.insert(a);
-            } else {
-                pending.insert(format!("missing floor dimension for {name}"));
-                if floating {
-                    continue;
-                }
-            }
-            project
-        } else {
-            None
-        };
-        let decorations = decoration::Decorations::load(w, d, h, custom.is_some(), p, pending)?;
-        let shape = Arc::new(Shape::load(w, d, layer, h, custom, floating)?);
-        let (mut floor_first, features) = if let Some(project) = custom {
-            let floor = &project.dimension;
-            (
-                w.first_layers(floor, project.source, p, skip_resources)?,
-                w.feature_layers(floor, project.source, p, false)?,
-            )
-        } else {
-            (vec![], vec![])
-        };
-        let carve = if floating {
-            first.push(Box::new(floating::Floating::new(
-                shape.clone(),
-                std::mem::take(&mut floor_first),
-                s,
-                h,
-                version >= 2724,
-            )));
-            None
-        } else {
-            Some(carve::Carve::load(
-                s,
-                h,
-                d.seed(),
-                custom.is_some(),
-                version,
-                p,
-            )?)
-        };
-        second.push(Box::new(Tunnel {
-            shape,
-            decorations,
-            first: floor_first,
-            features,
-            carve,
-        }));
+    Loader {
+        w,
+        p,
+        pending,
+        used,
+        skip_resources,
+        active: BTreeSet::new(),
     }
-    Ok((first, second))
+    .layers(anchor, d)
+}
+
+struct Loader<'a> {
+    w: &'a World2,
+    p: &'a mut NamedPalette,
+    pending: &'a mut BTreeSet<String>,
+    used: &'a mut BTreeSet<Anchor>,
+    skip_resources: bool,
+    active: BTreeSet<Anchor>,
+}
+impl Loader<'_> {
+    fn layers(&mut self, anchor: &Anchor, d: &Dimension) -> Result<(First, Second)> {
+        // A floor may be reused by siblings, but cannot contain itself.
+        if !self.active.insert(anchor.clone()) {
+            return Err(format!("recursive tunnel floor dimension {anchor:?}").into());
+        }
+        let w = self.w;
+        let s = &w.stream;
+        let version = w.export_version()?;
+        let mut layers = w
+            .layers
+            .values()
+            .copied()
+            .filter(|&(l, h)| {
+                s.class_name(h) == Some("org.pepsoft.worldpainter.layers.tunnel.TunnelLayer")
+                    && s.exports_custom_layer(h)
+                    && d.has_layer(l)
+            })
+            .collect::<Vec<_>>();
+        layers.sort_by_key(|&(_, h)| {
+            let pal = s.string_field(h, "palette");
+            (pal.is_none(), pal, s.string_field(h, "name"))
+        });
+        let mut first: First = vec![];
+        let mut second: Second = vec![];
+        for (layer, h) in layers {
+            let floating =
+                s.int(h, "wpVersion", 0) >= 4 && s.string_field(h, "mode") == Some("FLOATING");
+            let name = s.string_field(h, "name").unwrap_or("unnamed");
+            let custom = if floating || s.string_field(h, "floorMode") == Some("CUSTOM_DIMENSION") {
+                let a = Anchor {
+                    role: if floating {
+                        "FLOATING_FLOOR"
+                    } else {
+                        "CAVE_FLOOR"
+                    }
+                    .into(),
+                    id: s.int(s.reference(h, "floorDimensionId"), "value", -1),
+                    ..anchor.clone()
+                };
+                let project = w.dimensions.get_key_value(&a);
+                if project.is_some() {
+                    self.used.insert(a);
+                } else {
+                    self.pending
+                        .insert(format!("missing floor dimension for {name}"));
+                    if floating {
+                        continue;
+                    }
+                }
+                project
+            } else {
+                None
+            };
+            let decorations =
+                decoration::Decorations::load(w, d, h, custom.is_some(), self.p, self.pending)?;
+            let shape = Arc::new(Shape::load(
+                w,
+                d,
+                layer,
+                h,
+                custom.map(|(_, floor)| floor),
+                floating,
+            )?);
+            let (mut floor_first, features) = if let Some((floor_anchor, project)) = custom {
+                let floor = &project.dimension;
+                let mut first =
+                    w.first_layers(floor, project.source, self.p, self.skip_resources)?;
+                let mut second = w.feature_layers(floor, project.source, self.p, false)?;
+                let (nested_first, nested_second) = self.layers(floor_anchor, floor)?;
+                first.extend(nested_first);
+                second.extend(nested_second);
+                first.sort_by_key(|l| {
+                    (
+                        l.export_index().is_none(),
+                        l.export_index().unwrap_or(l.priority()),
+                    )
+                });
+                second.sort_by_key(|l| {
+                    (
+                        l.export_index().is_none(),
+                        l.export_index().unwrap_or(l.priority()),
+                    )
+                });
+                (first, second)
+            } else {
+                (vec![], vec![])
+            };
+            let carve = if floating {
+                first.push(Box::new(floating::Floating::new(
+                    shape.clone(),
+                    std::mem::take(&mut floor_first),
+                    s,
+                    h,
+                    version >= 2724,
+                )));
+                None
+            } else {
+                Some(carve::Carve::load(
+                    s,
+                    h,
+                    d.seed(),
+                    custom.is_some(),
+                    version,
+                    self.p,
+                )?)
+            };
+            second.push(Box::new(Tunnel {
+                shape,
+                decorations,
+                first: floor_first,
+                features,
+                carve,
+            }));
+        }
+        self.active.remove(anchor);
+        Ok((first, second))
+    }
 }
 impl SecondPassLayerExporter for Tunnel {
     fn priority(&self) -> i32 {
