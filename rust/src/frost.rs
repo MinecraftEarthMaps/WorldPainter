@@ -11,8 +11,9 @@ use crate::{
     tile::FROST,
 };
 
+#[derive(Clone, Copy)]
 pub struct FrostExporter {
-    everywhere: bool,
+    pub(crate) everywhere: bool,
     mode: i32,
     under_trees: bool,
 }

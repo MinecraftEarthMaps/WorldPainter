@@ -197,7 +197,7 @@ impl Loader<'_> {
                 };
                 let mut first =
                     w.first_layers(floor, project.source, self.p, self.skip_resources, scope)?;
-                let mut second = w.feature_layers(floor, project.source, self.p, false)?;
+                let mut second = w.feature_layers(floor, project.source, self.p, false, scope)?;
                 let (nested_first, nested_second) = self.layers(floor_anchor, floor)?;
                 first.extend(nested_first);
                 second.extend(nested_second);

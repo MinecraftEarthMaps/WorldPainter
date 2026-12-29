@@ -38,6 +38,14 @@ impl TreesExporter {
         h: Handle,
         d: &Dimension,
     ) -> Result<Vec<Box<dyn SecondPassLayerExporter>>> {
+        Self::load_in(s, h, d, crate::world_export::LayerScope::Main)
+    }
+    pub(crate) fn load_in(
+        s: &Stream,
+        h: Handle,
+        d: &Dimension,
+        scope: crate::world_export::LayerScope,
+    ) -> Result<Vec<Box<dyn SecondPassLayerExporter>>> {
         let settings = s.entries(s.reference(h, "layerSettings"))?;
         let mut result: Vec<Box<dyn SecondPassLayerExporter>> = Vec::new();
         for (layer, class, id, priority) in [
@@ -60,9 +68,11 @@ impl TreesExporter {
             } else {
                 setting
             };
-            result.push(Box::new(Self::read(
-                s, setting, layer, id, priority, minimum,
-            )?));
+            for _ in 0..scope.feature_count(d, layer, minimum > 0) {
+                result.push(Box::new(Self::read(
+                    s, setting, layer, id, priority, minimum,
+                )?));
+            }
         }
         Ok(result)
     }

@@ -38,6 +38,19 @@ pub(crate) enum LayerScope {
     FloatingFloor,
 }
 
+impl LayerScope {
+    pub(crate) fn feature_count(
+        self,
+        d: &crate::dimension::Dimension,
+        layer: crate::tile::Layer,
+        minimum: bool,
+    ) -> usize {
+        // AbstractTunnelLayerExporter.addFeatures uses the same list
+        // construction for floating floors and custom cave floors.
+        1 + usize::from(self != Self::Main && minimum && d.has_layer(layer))
+    }
+}
+
 pub struct ExportReport {
     pub dimensions: BTreeMap<i32, ExportStats>,
     pub pending: BTreeSet<String>,
@@ -382,9 +395,10 @@ impl World2 {
         h: crate::object_stream::Handle,
         palette: &mut NamedPalette,
         skip_caves: bool,
+        scope: LayerScope,
     ) -> Result<Vec<Box<dyn crate::export::SecondPassLayerExporter>>> {
         let s = &self.stream;
-        let mut second_pass = crate::trees::TreesExporter::load(s, h, d)?;
+        let mut second_pass = crate::trees::TreesExporter::load_in(s, h, d, scope)?;
         if !skip_caves {
             second_pass.extend(crate::caves::Carver::load_for_version(
                 s,
@@ -402,7 +416,9 @@ impl World2 {
             self, d, palette,
         )?);
         if let Some(frost) = crate::frost::FrostExporter::load(s, h, d)? {
-            second_pass.push(Box::new(frost));
+            for _ in 0..scope.feature_count(d, crate::tile::FROST, frost.everywhere) {
+                second_pass.push(Box::new(frost));
+            }
         }
         second_pass.sort_by(|a, b| a.order().compare(b.order()));
         Ok(second_pass)
@@ -450,8 +466,13 @@ impl World2 {
             Some("BARIER") => Some(palette.intern("barrier")?),
             _ => None,
         };
-        let mut second_pass =
-            self.feature_layers(d, h, &mut palette, options.skips(Step::Caves))?;
+        let mut second_pass = self.feature_layers(
+            d,
+            h,
+            &mut palette,
+            options.skips(Step::Caves),
+            LayerScope::Main,
+        )?;
         if !options.skips(Step::Caves) {
             let (first, tunnels) =
                 crate::tunnel::load(self, anchor, d, &mut palette, pending, used, options)?;
