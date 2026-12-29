@@ -189,12 +189,7 @@ impl Loader<'_> {
                 first.extend(nested_first);
                 second.extend(nested_second);
                 first.sort_by(|a, b| a.order().compare(b.order()));
-                second.sort_by_key(|l| {
-                    (
-                        l.export_index().is_none(),
-                        l.export_index().unwrap_or(l.priority()),
-                    )
-                });
+                second.sort_by(|a, b| a.order().compare(b.order()));
                 (first, second)
             } else {
                 (vec![], vec![])

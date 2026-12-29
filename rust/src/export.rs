@@ -87,6 +87,13 @@ pub trait SecondPassLayerExporter {
         None
     }
     fn priority(&self) -> i32;
+    fn order(&self) -> crate::layer_order::LayerOrder<&str> {
+        crate::layer_order::LayerOrder::builtin(
+            self.priority(),
+            self.export_index(),
+            self.required_layer(),
+        )
+    }
     fn export_index(&self) -> Option<i32> {
         None
     }
@@ -186,23 +193,13 @@ pub(crate) fn export_pipeline(
 ) -> Result<ExportStats> {
     let properties = properties.filter(|p| p.enabled());
     let mut stats = ExportStats::default();
-    layers.sort_by_key(|l| {
-        (
-            l.export_index().is_none(),
-            l.export_index().unwrap_or(l.priority()),
-        )
-    });
+    layers.sort_by(|a, b| a.order().compare(b.order()));
     if let Some(c) = ceiling.as_mut() {
         let (min, max) = factory.dimension.build_limits();
         if c.factory.dimension.build_limits() != (min, max) || c.height <= min || c.height > max {
             return Err("incompatible ceiling build limits".into());
         }
-        c.layers.sort_by_key(|l| {
-            (
-                l.export_index().is_none(),
-                l.export_index().unwrap_or(l.priority()),
-            )
-        });
+        c.layers.sort_by(|a, b| a.order().compare(b.order()));
     }
     let upper = ceiling.as_ref().map(|c| c.factory.dimension);
     let edges = crate::border::Edges::new(factory.dimension, selection.is_none());

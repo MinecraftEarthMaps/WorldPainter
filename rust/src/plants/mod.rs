@@ -28,8 +28,7 @@ struct Choice {
 }
 pub(crate) struct PlantLayer {
     layer: Layer,
-    index: Option<i32>,
-    priority: i32,
+    order: crate::layer_order::LayerOrder<String>,
     choices: Vec<Choice>,
     total: i32,
     check: bool,
@@ -49,10 +48,7 @@ impl PlantLayer {
                     && d.has_layer(l)
             })
             .collect::<Vec<_>>();
-        layers.sort_by_key(|&(_, k)| {
-            let palette = s.string_field(k, "palette");
-            (palette.is_none(), palette, s.string_field(k, "name"))
-        });
+        layers.sort_by_key(|&(layer, _)| layer);
         let mut out: Vec<Box<dyn SecondPassLayerExporter>> = Vec::new();
         for (l, h) in layers {
             if let Some(layer) = Self::read(w, l, h)? {
@@ -115,8 +111,8 @@ impl PlantLayer {
         }
         Ok(Some(Self {
             layer,
-            index: s.number(s.reference(h, "index"), "value").map(|v| v as i32),
-            priority: s.int(h, "priority", 35),
+            order: crate::layer_order::LayerOrder::load(s, h, 35),
+
             choices,
             total,
             check: version < 2 || s.int(h, "onlyOnValidBlocks", 1) != 0,
@@ -257,10 +253,13 @@ impl SecondPassLayerExporter for PlantLayer {
         Some(self.layer)
     }
     fn priority(&self) -> i32 {
-        self.priority
+        self.order.priority
     }
     fn export_index(&self) -> Option<i32> {
-        self.index
+        self.order.index
+    }
+    fn order(&self) -> crate::layer_order::LayerOrder<&str> {
+        self.order.view()
     }
     fn supports(&self, stage: Stage) -> bool {
         stage == Stage::AddFeatures

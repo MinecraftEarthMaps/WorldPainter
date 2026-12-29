@@ -387,12 +387,7 @@ impl World2 {
         if let Some(frost) = crate::frost::FrostExporter::load(s, h, d)? {
             second_pass.push(Box::new(frost));
         }
-        second_pass.sort_by_key(|l| {
-            (
-                l.export_index().is_none(),
-                l.export_index().unwrap_or(l.priority()),
-            )
-        });
+        second_pass.sort_by(|a, b| a.order().compare(b.order()));
         Ok(second_pass)
     }
     fn passes<'a>(

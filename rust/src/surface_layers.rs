@@ -17,7 +17,7 @@ struct VoidEdge {
 }
 struct Cliff {
     layer: Layer,
-    index: Option<i32>,
+    order: crate::layer_order::LayerOrder<String>,
 }
 struct Annotations;
 
@@ -55,14 +55,11 @@ pub(crate) fn load(
                 && present(l)
         })
         .collect::<Vec<_>>();
-    cliffs.sort_by_key(|&(_, k)| {
-        let palette = s.string_field(k, "palette");
-        (palette.is_none(), palette, s.string_field(k, "name"))
-    });
+    cliffs.sort_by_key(|&(layer, _)| layer);
     for (layer, k) in cliffs {
         out.push(Box::new(Cliff {
             layer,
-            index: s.number(s.reference(k, "index"), "value").map(|i| i as i32),
+            order: crate::layer_order::LayerOrder::load(s, k, 24),
         }));
     }
     Ok(out)
@@ -155,10 +152,13 @@ impl SecondPassLayerExporter for Cliff {
         Some(self.layer)
     }
     fn priority(&self) -> i32 {
-        24
+        self.order.priority
     }
     fn export_index(&self) -> Option<i32> {
-        self.index
+        self.order.index
+    }
+    fn order(&self) -> crate::layer_order::LayerOrder<&str> {
+        self.order.view()
     }
     fn supports(&self, stage: Stage) -> bool {
         stage == Stage::Carve

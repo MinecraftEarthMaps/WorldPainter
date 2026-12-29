@@ -19,8 +19,7 @@ use std::{collections::HashMap, sync::Arc};
 
 pub struct Bo2LayerExporter {
     layer: Layer,
-    priority: i32,
-    index: Option<i32>,
+    order: crate::layer_order::LayerOrder<String>,
     density: i32,
     grid: [i32; 2],
     displacement: i32,
@@ -49,10 +48,7 @@ impl Bo2LayerExporter {
                     && d.has_layer(l)
             })
             .collect();
-        layers.sort_by_key(|&(_, h)| {
-            let palette = s.string_field(h, "palette");
-            (palette.is_none(), palette, s.string_field(h, "name"))
-        });
+        layers.sort_by_key(|&(layer, _)| layer);
         let mut result: Vec<Box<dyn SecondPassLayerExporter>> = Vec::new();
         for (layer, h) in layers {
             result.push(Box::new(Self::read(world, layer, h, p)?));
@@ -120,11 +116,11 @@ impl Bo2LayerExporter {
         if total <= 0 {
             return Err("empty custom object provider".into());
         }
-        let index = s.number(s.reference(h, "index"), "value").map(|v| v as i32);
+
         Ok(Self {
             layer,
-            priority: s.int(h, "priority", 50),
-            index,
+
+            order: crate::layer_order::LayerOrder::load(s, h, 50),
             density,
             grid,
             displacement,
@@ -249,10 +245,13 @@ impl SecondPassLayerExporter for Bo2LayerExporter {
         Some(self.layer)
     }
     fn priority(&self) -> i32 {
-        self.priority
+        self.order.priority
     }
     fn export_index(&self) -> Option<i32> {
-        self.index
+        self.order.index
+    }
+    fn order(&self) -> crate::layer_order::LayerOrder<&str> {
+        self.order.view()
     }
     fn supports(&self, s: Stage) -> bool {
         s == Stage::AddFeatures
