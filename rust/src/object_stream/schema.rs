@@ -153,6 +153,25 @@ impl Graph {
             entries.into_iter().flat_map(|(k, v)| [k, v]),
         )
     }
+    /// LinkedHashSet inherits HashSet.writeObject. Preserve the actual
+    /// traversal order of script selections in the serialized project.
+    pub fn ordered_set(&mut self, items: Vec<Handle>) -> Result<Handle> {
+        let n = i32::try_from(items.len())?;
+        let capacity = (items.len() * 4 / 3 + 1)
+            .next_power_of_two()
+            .clamp(16, 1 << 30) as i32;
+        let set = self.object("java.util.LinkedHashSet", &[])?;
+        self.custom(
+            set,
+            [
+                capacity.to_be_bytes(),
+                0.75f32.to_be_bytes(),
+                n.to_be_bytes(),
+            ]
+            .concat(),
+            items.into_iter(),
+        )
+    }
     pub fn list(&mut self, items: Vec<Handle>) -> Result<Handle> {
         let n = i32::try_from(items.len())?;
         let h = self.object("java.util.ArrayList", &[("size", Number(n.into()))])?;

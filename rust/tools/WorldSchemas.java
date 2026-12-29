@@ -7,6 +7,7 @@ import java.io.*;
 import java.util.*;
 import java.util.zip.GZIPOutputStream;
 import org.pepsoft.worldpainter.*;
+import org.pepsoft.worldpainter.exporting.WorldExportSettings;
 
 class WorldSchemas {
     static final String WP = "org.pepsoft.worldpainter.";
@@ -18,7 +19,8 @@ class WorldSchemas {
     public static void main(String[] args) throws Exception {
         try (var stream = new ObjectOutputStream(new GZIPOutputStream(new FileOutputStream(args[0])))) {
             out = stream;
-            for (Class<?> c : new Class<?>[] {HashMap.class, LinkedHashMap.class, TreeMap.class, ArrayList.class, BitSet.class, Date.class,
+            for (Class<?> c : new Class<?>[] {HashMap.class, LinkedHashMap.class, LinkedHashSet.class, TreeMap.class, ArrayList.class, BitSet.class, Date.class,
+                    WorldExportSettings.class, World2.BorderSettings.class, GameType.class, Dimension.Anchor.class, Dimension.Role.class,
                     UUID.class, File.class, Serializable[].class, Integer.class, Boolean.class, java.awt.Point.class, javax.vecmath.Point3i.class,
                     byte[].class, short[].class, int[].class, long[].class, double[].class, Object[].class,
                     MixedMaterial[].class, MixedMaterial.Row[].class, Terrain[].class,
@@ -60,6 +62,8 @@ class WorldSchemas {
             emit("border",new World2.BorderSettings());
             emit("north",org.pepsoft.minecraft.Direction.NORTH);
             emit("survival",GameType.SURVIVAL);
+            emit("exportEverything", WorldExportSettings.EXPORT_EVERYTHING);
+            for (var step : WorldExportSettings.Step.values()) emit("step." + step.name(), step);
             emit("surface",Dimension.Anchor.NORMAL_DETAIL);
             emit("bedrock",Dimension.LayerAnchor.BEDROCK);
             emit("subsurface",Terrain.STONE_MIX);

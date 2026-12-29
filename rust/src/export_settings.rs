@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! WorldExportSettings and World2's legacy export selection.
+mod scripting;
 use crate::{
     anvil::Result,
     export::Coordinates,
@@ -27,10 +28,13 @@ impl FromStr for Step {
         }
     }
 }
-/// Empty sets mean all dimensions, all tiles, and no skipped steps.
+/// A default selection includes everything. Java can also supply a non-null
+/// set with zero members, distinct from an unrestricted (null) selection.
 #[derive(Default, Clone, Debug)]
 pub struct WorldExportSettings {
     pub dimensions: HashSet<i32>,
+    pub explicit_dimensions: bool,
+    pub explicit_tiles: bool,
     pub tiles: HashSet<Coordinates>,
     /// Iteration order of a saved tile selection. Ignored if membership changes.
     pub tile_order: Vec<Coordinates>,
@@ -64,6 +68,8 @@ impl World2 {
         }
         let settings = s.reference(self.source, "exportSettings");
         let mut out = self.selection(settings, 11)?;
+        out.explicit_dimensions = s.reference(settings, "dimensionsToExport") != Handle::default();
+        out.explicit_tiles = s.reference(settings, "tilesToExport") != Handle::default();
         for item in s.set_elements(s.reference(settings, "stepsToSkip"))? {
             out.skip
                 .insert(s.text(item).ok_or("invalid saved export step")?.parse()?);
@@ -108,6 +114,7 @@ impl World2 {
 impl WorldExportSettings {
     /// Construct the same iteration order as adding points to a Java HashSet.
     pub fn select_tiles(&mut self, tiles: impl IntoIterator<Item = Coordinates>) {
+        self.explicit_tiles = false;
         self.tiles.clear();
         self.tile_order = tiles
             .into_iter()
@@ -116,7 +123,7 @@ impl WorldExportSettings {
         crate::export::point_order::sort(&mut self.tile_order);
     }
     pub(crate) fn selected_tiles(&self) -> Option<crate::export::TileSelection<'_>> {
-        if self.tiles.is_empty() {
+        if !self.explicit_tiles && self.tiles.is_empty() {
             return None;
         }
         if self.tile_order.len() == self.tiles.len()
@@ -131,13 +138,13 @@ impl WorldExportSettings {
         }
     }
     pub fn includes(&self, dim: i32) -> bool {
-        self.dimensions.is_empty() || self.dimensions.contains(&dim)
+        (!self.explicit_dimensions && self.dimensions.is_empty()) || self.dimensions.contains(&dim)
     }
     pub fn skips(&self, step: Step) -> bool {
         self.skip.contains(&step)
     }
     pub(crate) fn validate(&self, w: &World2) -> Result<()> {
-        if !self.tiles.is_empty() && self.dimensions.len() != 1 {
+        if (self.explicit_tiles || !self.tiles.is_empty()) && self.dimensions.len() != 1 {
             return Err("tile selection requires exactly one dimension".into());
         }
         for &dim in &self.dimensions {
@@ -161,8 +168,12 @@ impl WorldExportSettings {
     }
     pub(crate) fn spawn(&self, w: &World2) -> [i32; 3] {
         let mut pos = w.spawn;
-        let relocated = !self.tiles.is_empty() && !self.tiles.contains(&(pos[0] >> 7, pos[1] >> 7));
-        if relocated {
+        let relocated = (self.explicit_tiles || !self.tiles.is_empty())
+            && !self.tiles.contains(&(pos[0] >> 7, pos[1] >> 7));
+        if relocated && self.tiles.is_empty() {
+            // Java starts with MAX_VALUE and MIN_VALUE, whose sum is -1.
+            pos = [0, 0];
+        } else if relocated {
             for i in 0..2 {
                 let coords = self.tiles.iter().map(|&(x, y)| if i == 0 { x } else { y });
                 let low = coords.clone().min().unwrap() * 128;

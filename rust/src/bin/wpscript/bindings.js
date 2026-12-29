@@ -143,6 +143,7 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
             toJSON: () => name, equals(other) { return this === other; }
         }));
         return Object.freeze({...Object.fromEntries(values.map(v => [v.name(),v])),
+            get class() { return this; },
             values: () => values.slice(),
             valueOf(name) {
                 const item = values.find(v => v.name() === String(name));
@@ -296,6 +297,136 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
     }
     const worlds = new WeakMap();
     const worldObjects = new Map();
+    // Java sets compare Points by their coordinates, even if the script
+    // constructs another Point when querying or removing a member.
+    class HashSet {
+        constructor(items) {
+            this.members = new Map();
+            this.locked = false;
+            if (items != null && typeof items !== "number") this.addAll(items);
+        }
+        key(value) { return value instanceof Point ? "point:"+value.x+","+value.y : value; }
+        writable() { if (this.locked) throw new Error("UnsupportedOperationException"); }
+        contains(value) { return this.members.has(this.key(value)); }
+        containsAll(values) { return Array.from(values).every(v => this.contains(v)); }
+        add(value) {
+            this.writable();
+            const key = this.key(value);
+            if (this.members.has(key)) return false;
+            this.members.set(key,value);
+            return true;
+        }
+        addAll(values) {
+            this.writable();
+            const before = this.size();
+            for (const v of values) this.add(v);
+            return this.size() !== before;
+        }
+        remove(value) { this.writable(); return this.members.delete(this.key(value)); }
+        removeAll(values) {
+            this.writable();
+            const before = this.size();
+            for (const v of values) this.remove(v);
+            return this.size() !== before;
+        }
+        clear() { this.writable(); this.members.clear(); }
+        size() { return this.members.size; }
+        isEmpty() { return this.size() === 0; }
+        [Symbol.iterator]() { return this.members.values(); }
+        toArray() { return Array.from(this); }
+        iterator() {
+            const source = this[Symbol.iterator]();
+            let next = source.next(), last;
+            return {
+                hasNext: () => !next.done,
+                next: () => {
+                    if (next.done) throw new Error("No such element");
+                    last = next;
+                    next = source.next();
+                    return last.value;
+                },
+                remove: () => {
+                    if (!last) throw new Error("No current element");
+                    this.remove(last.value);
+                    last = null;
+                }
+            };
+        }
+    }
+    class LinkedHashSet extends HashSet {}
+    function fixedSet(...items) {
+        const result = new LinkedHashSet(items);
+        if (result.size() !== items.length) throw new Error("Duplicate set element");
+        result.locked = true;
+        return result;
+    }
+    const ExportStep = enumType(["CAVES","RESOURCES","LIGHTING","LEAVES"]);
+    const EnumSet = {
+        of: (...items) => new LinkedHashSet(items),
+        copyOf: values => new LinkedHashSet(values),
+        allOf: type => new LinkedHashSet(type.values()),
+        noneOf: () => new LinkedHashSet()
+    };
+    class WorldExportSettings {
+        constructor(dimensions=null,tiles=null,steps=null) {
+            this.dimensions = dimensions;
+            this.tiles = tiles;
+            this.steps = steps;
+        }
+        getDimensionsToExport() { return this.dimensions; }
+        getTilesToExport() { return this.tiles; }
+        getStepsToSkip() { return this.steps; }
+        setDimensionsToExport(values) { this.dimensions = values; }
+        setTilesToExport(values) { this.tiles = values; }
+        setStepsToSkip(values) { this.steps = values; }
+        isExportEverything() {
+            return [this.dimensions,this.tiles,this.steps].every(set => set == null || set[Symbol.iterator]().next().done);
+        }
+        toJSON() {
+            const pack = (values,fn) => values == null ? null : Array.from(values,fn);
+            return {dimensions:pack(this.dimensions,Number),tiles:pack(this.tiles,p => coordinates(p)),
+                steps:pack(this.steps,String),immutable:this === WorldExportSettings.EXPORT_EVERYTHING,
+                hashTiles:this.tiles instanceof HashSet && !(this.tiles instanceof LinkedHashSet)};
+        }
+        static from(data) {
+            if (!data) return null;
+            if (data.immutable) return this.EXPORT_EVERYTHING;
+            const set = (values,fn) => values == null ? null : new LinkedHashSet(values.map(fn));
+            return new WorldExportSettings(set(data.dimensions,Number),set(data.tiles,p => new Point(...p)),
+                set(data.steps,ExportStep.valueOf));
+        }
+    }
+    WorldExportSettings.Step = ExportStep;
+    WorldExportSettings.EXPORT_EVERYTHING = Object.freeze(new WorldExportSettings());
+    // Export settings retain their mutable Java Set references. Synchronise
+    // changes (including edits to Points) only at save and export boundaries.
+    const selectionState = new WeakMap();
+    const packState = new WeakMap(), projectFiles = new WeakSet();
+    function packEntries(files) {
+        return files == null ? null : Array.from(files, file => {
+            if (!(file instanceof File)) throw new TypeError("Expected a data pack File");
+            return [file.getPath(), !projectFiles.has(file)];
+        });
+    }
+    function syncWorld(world) {
+        const packs = packState.get(world);
+        if (packs) {
+            const entries = packEntries(packs.files);
+            const snapshot = JSON.stringify(entries);
+            if (snapshot !== packs.snapshot) {
+                call("setWorldDataPacks",worlds.get(world),entries);
+                packs.snapshot = snapshot;
+            }
+        }
+        world.setSpawnPoint(world.getSpawnPoint());
+        const state = selectionState.get(world);
+        if (!state) return;
+        const snapshot = JSON.stringify(state.settings);
+        if (snapshot !== state.snapshot) {
+            call("setWorldExportSettings",worlds.get(world),state.settings);
+            state.snapshot = snapshot;
+        }
+    }
     const worldMaterials = new WeakMap();
     const MaterialMode = enumType(["SIMPLE","BLOBS","NOISE","LAYERED"]);
     function mixedMaterial(m) {
@@ -363,6 +494,30 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
                 return new Point(u>>7,v>>7);
             },
             getBorderSettings: () => border,
+            getDataPacks() {
+                if (!packState.has(world)) {
+                    const paths = call("worldDataPacks", index);
+                    const files = paths == null ? null : ArrayList.from(paths, path => {
+                        const file = new File(path);
+                        projectFiles.add(file);
+                        return file;
+                    });
+                    packState.set(world,{files,snapshot:JSON.stringify(packEntries(files))});
+                }
+                return packState.get(world).files;
+            },
+            setDataPacks(files) { packState.set(world,{files:files ?? null}); },
+            getExportSettings() {
+                if (!selectionState.has(world)) {
+                    const settings = WorldExportSettings.from(call("worldExportSettings",index));
+                    selectionState.set(world,{settings,snapshot:JSON.stringify(settings)});
+                }
+                return selectionState.get(world).settings;
+            },
+            setExportSettings(settings) {
+                if (settings != null && !(settings instanceof WorldExportSettings)) throw new TypeError("Expected WorldExportSettings");
+                selectionState.set(world,{settings:settings ?? null});
+            },
             getGameType: () => GameType.valueOf(props.gameType),
             setGameType(mode) {
                 const key = GameType.valueOf(mode).name();
@@ -601,7 +756,7 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
         getWorld: () => operation("getWorld", ["fromFile"], o => wrapWorld(call("getWorld", o.fromFile))),
         saveWorld: world => operation("saveWorld", ["toFile"], o => {
             if (o.toFile == null) throw new Error("Missing project filename");
-            world.setSpawnPoint(world.getSpawnPoint());
+            syncWorld(world);
             call("saveWorld", worlds.get(world), String(o.toFile));
         }),
         exportWorld(world) {
@@ -611,7 +766,7 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
                 const index = worlds.get(world);
                 // ExportWorldOp also refreshes Terrain's static registry for subsequent script operations.
                 for (let i=0; i<customMaterials.length; i++) Terrain.setCustomMaterial(i,world.getMixedMaterial(i));
-                world.setSpawnPoint(world.getSpawnPoint());
+                syncWorld(world);
                 return call("exportWorld",index,String(o.toDirectory ?? dir));
             });
         },
@@ -823,6 +978,13 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
         JavaExportSettings.prototype["is"+name] = function() { return this.flags[i]; };
     });
     class ArrayList extends Array {
+        constructor(source) {
+            super();
+            if (typeof source === "number") {
+                if (source < 0) throw new RangeError("Negative capacity");
+            } else if (source != null) for (const item of source) this.push(item);
+        }
+        static get [Symbol.species]() { return Array; }
         iterator() {
             let i = 0;
             return {hasNext: () => i < this.length, next: () => {
@@ -1024,7 +1186,14 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
         ["java.awt.Point",Point],
         ["org.mcearthmaps.ForestFloor", {apply(d, ...args) { d.forestFloor(...args); }}],
         ["java.awt.Color", Color],
-        ["java.util.Arrays", {asList: items => items}],
+        ["java.util.Arrays", {asList: (...items) => ArrayList.from(items.length === 1 && Array.isArray(items[0]) ? items[0] : items)}],
+        ["java.util.HashSet",HashSet],
+        ["java.util.LinkedHashSet",LinkedHashSet],
+        ["java.util.Set",{of:fixedSet,copyOf:values => fixedSet(...new LinkedHashSet(values))}],
+        ["java.util.Collections",{emptySet:() => fixedSet(),singleton:v => fixedSet(v)}],
+        ["java.util.EnumSet",EnumSet],
+        ["org.pepsoft.worldpainter.exporting.WorldExportSettings",WorldExportSettings],
+        ["org.pepsoft.worldpainter.exporting.WorldExportSettings$Step",ExportStep],
         ["org.pepsoft.minecraft.Material", Material],
         ["org.pepsoft.worldpainter.MixedMaterial", MixedMaterial],
         ["org.pepsoft.worldpainter.MixedMaterial$Mode", MaterialMode],

@@ -18,6 +18,7 @@ use wp_slope::{
 #[derive(Default)]
 pub struct Host {
     worlds: Vec<World2>,
+    script_packs: std::collections::HashMap<usize, Vec<std::path::PathBuf>>,
     layers: Vec<super::assets::LayerAsset>,
     terrains: Vec<Vec<u8>>,
     material_refs: Vec<(usize, Handle)>,
@@ -114,6 +115,41 @@ impl Host {
                     .and_then(|(_, c)| u32::from_str_radix(c, 16).ok())
                     .unwrap_or(0xff00ff);
                 Ok(json!(colour))
+            }
+            "worldDataPacks" => Ok(json!(self
+                .worlds
+                .get(index(&a[1])?)
+                .ok_or("missing world")?
+                .script_data_packs()?)),
+            "setWorldDataPacks" => {
+                let id = index(&a[1])?;
+                let files: Option<Vec<(String, bool)>> = serde_json::from_value(a[2].clone())?;
+                let allowed = files
+                    .iter()
+                    .flatten()
+                    .filter(|(_, explicit)| *explicit)
+                    .map(|(path, _)| path.into())
+                    .collect();
+                self.worlds
+                    .get_mut(id)
+                    .ok_or("missing world")?
+                    .set_script_data_packs(
+                        files.map(|items| items.into_iter().map(|(path, _)| path).collect()),
+                    )?;
+                self.script_packs.insert(id, allowed);
+                Ok(Value::Null)
+            }
+            "worldExportSettings" => self
+                .worlds
+                .get(index(&a[1])?)
+                .ok_or("missing world")?
+                .script_export_settings(),
+            "setWorldExportSettings" => {
+                self.worlds
+                    .get_mut(index(&a[1])?)
+                    .ok_or("missing world")?
+                    .set_script_export_settings(&a[2])?;
+                Ok(Value::Null)
             }
             "worldProperties" => Ok(self
                 .worlds
@@ -564,6 +600,11 @@ impl Host {
                 }
                 let settings = WorldExportSettings {
                     threads: env::var("WP_THREADS").ok().map(|s| s.parse()).transpose()?,
+                    data_packs: self
+                        .script_packs
+                        .get(&index(&a[1])?)
+                        .cloned()
+                        .unwrap_or_default(),
                     ..world.saved_export_settings()?
                 };
                 if settings.threads == Some(0) {
