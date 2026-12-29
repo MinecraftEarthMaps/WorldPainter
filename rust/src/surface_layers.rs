@@ -207,13 +207,16 @@ impl SecondPassLayerExporter for Cliff {
                 for (a, b) in points {
                     r.set_block(a, b, z, air);
                     if replace && r.block(a, b, z - 1).is_some_and(|i| p.solid(i)) {
-                        let id = p.material(Sample {
-                            terrain,
-                            x: a,
-                            y: b,
-                            z: (z - 1) as f32,
-                            surface: z - 1,
-                        })?;
+                        let id = p.material_at_seed(
+                            d.seed(),
+                            Sample {
+                                terrain,
+                                x: a,
+                                y: b,
+                                z: (z - 1) as f32,
+                                surface: z - 1,
+                            },
+                        )?;
                         r.set_block(a, b, z - 1, id);
                     }
                 }

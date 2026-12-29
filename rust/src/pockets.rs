@@ -155,13 +155,16 @@ impl FirstPassLayerExporter for Pockets {
                     {
                         c.columns[idx][(z - c.min) as usize] = match &mut self.source {
                             Source::Mixed(m) => m.sample(x, y, z as f32),
-                            Source::Terrain(terrain) => p.material(Sample {
-                                terrain: *terrain,
-                                x,
-                                y,
-                                z: z as f32,
-                                surface,
-                            })?,
+                            Source::Terrain(terrain) => p.material_at_seed(
+                                d.seed(),
+                                Sample {
+                                    terrain: *terrain,
+                                    x,
+                                    y,
+                                    z: z as f32,
+                                    surface,
+                                },
+                            )?,
                         };
                     }
                 }
