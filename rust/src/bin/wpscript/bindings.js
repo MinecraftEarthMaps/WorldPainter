@@ -3432,7 +3432,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             const state=this.manager?.renderState();
             const changes=state?.key===this.biomeKey ? null : state.rows;
             flushPaints();
-            call("renderTile",this.handle(),image.handle(),[tile.getX(),tile.getY(),x,y],this.options,changes,this.paintRevision!==paintRevision);
+            call("renderTile",this.handle(),image.handle(),[tile.getX(),tile.getY(),x,y],this.options,changes,this.paintRevision!==paintRevision,dimensionIds.get(this.dimension));
             this.paintRevision=paintRevision;
             this.biomeKey=state?.key;
             image.changed();

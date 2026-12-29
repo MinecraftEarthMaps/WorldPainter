@@ -11,6 +11,13 @@ use wp_slope::{
     world_io::{Anchor, World2},
 };
 
+#[derive(Clone, Deserialize)]
+pub struct Source {
+    #[serde(flatten)]
+    anchor: Anchor,
+    loose: Option<usize>,
+}
+
 #[derive(Deserialize)]
 #[serde(untagged)]
 pub enum Spec {
@@ -19,7 +26,7 @@ pub enum Spec {
     },
     Default {
         steps: Vec<(String, Option<i32>, Option<usize>)>,
-        dimension: Option<Key>,
+        dimension: Option<(usize, Source)>,
     },
 }
 enum Stage<'a> {
@@ -34,6 +41,7 @@ impl<'a> Chain<'a> {
         specs: &[Spec],
         target: Option<(usize, i32)>,
         worlds: &'a mut [World2],
+        loose: impl Fn(usize, usize, &Anchor) -> Result<&'a Dimension>,
         layers: &mut Vec<LayerAsset>,
         bitmaps: &'a [Option<std::sync::Arc<Bitmap>>],
     ) -> Result<(Self, Option<&'a mut Dimension>)> {
@@ -66,7 +74,13 @@ impl<'a> Chain<'a> {
                         filter.push(name, *n, layer)?;
                     }
                     filter.bind_world(worlds.get(id).ok_or("unknown filter world")?);
-                    let source = (id, dim);
+                    // A detached source can share its anchor with the mapping
+                    // target, but never shares its buffers.
+                    if let Some(slot) = dim.loose {
+                        stages.push(Stage::Default(filter, Some(loose(slot, id, &dim.anchor)?)));
+                        continue;
+                    }
+                    let source = (id, dim.anchor);
                     if Some(&source) != dest.as_ref() {
                         sources.push((stages.len(), source));
                     }

@@ -274,13 +274,15 @@ impl Host {
     }
     pub fn invoke(&mut self, request: &str) -> Result<Value> {
         let a: Value = serde_json::from_str(request)?;
-        if a[2].get("loose").is_some()
-            && matches!(
-                a[0].as_str(),
-                Some("dimension" | "applyCombined" | "applyCompiledTheme")
-            )
-        {
-            return self.invoke_loose(a);
+        let (owner, route) = match a[0].as_str() {
+            Some("dimension" | "applyCombined" | "applyCompiledTheme") => (&a[1], &a[2]),
+            Some("newRenderer") => (&a[1][0], &a[1][1]),
+            Some("renderTile") => (&a[7][0], &a[7][1]),
+            _ => return self.dispatch(a),
+        };
+        if route.get("loose").is_some() {
+            let slot = self.loose_slot(owner, route)?;
+            return self.invoke_loose(a, slot);
         }
         self.dispatch(a)
     }
@@ -1056,6 +1058,7 @@ impl Host {
                     &specs,
                     None,
                     &mut self.worlds,
+                    |slot, owner, anchor| dimensions::lookup(&self.loose, slot, owner, anchor),
                     &mut self.layers,
                     &self.bitmaps,
                 )?;
@@ -1075,6 +1078,7 @@ impl Host {
                     &request.filters,
                     Some((request.world, request.dimension)),
                     &mut self.worlds,
+                    |slot, owner, anchor| dimensions::lookup(&self.loose, slot, owner, anchor),
                     &mut self.layers,
                     &self.bitmaps,
                 )?;

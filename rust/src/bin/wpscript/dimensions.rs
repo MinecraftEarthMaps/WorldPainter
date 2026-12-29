@@ -8,24 +8,36 @@ pub(super) struct Loose {
     project: ProjectDimension,
 }
 
+pub(super) fn lookup<'a>(
+    slots: &'a [Option<Loose>],
+    slot: usize,
+    wi: usize,
+    anchor: &Anchor,
+) -> Result<&'a wp_slope::dimension::Dimension> {
+    let d = slots
+        .get(slot)
+        .and_then(Option::as_ref)
+        .filter(|d| d.owner == wi && &d.anchor == anchor)
+        .ok_or("invalid detached dimension")?;
+    Ok(&d.project.dimension)
+}
+
 impl Host {
-    fn loose_slot(&self, a: &Value) -> Result<usize> {
-        let wi = index(&a[1])?;
-        let anchor: Anchor = serde_json::from_value(a[2].clone())?;
-        let slot = index(&a[2]["loose"])?;
-        self.loose
-            .get(slot)
-            .and_then(Option::as_ref)
-            .filter(|d| d.owner == wi && d.anchor == anchor)
-            .ok_or("invalid detached dimension")?;
+    pub(super) fn loose_slot(&self, owner: &Value, route: &Value) -> Result<usize> {
+        let slot = index(&route["loose"])?;
+        lookup(
+            &self.loose,
+            slot,
+            index(owner)?,
+            &serde_json::from_value(route.clone())?,
+        )?;
         Ok(slot)
     }
 
     // A constructor does not register the dimension. Give existing native methods
     // its view only for this synchronous request, even if an attached sibling
     // uses the same anchor. Restore the old view on both success and failure.
-    pub(super) fn invoke_loose(&mut self, a: Value) -> Result<Value> {
-        let slot = self.loose_slot(&a)?;
+    pub(super) fn invoke_loose(&mut self, a: Value, slot: usize) -> Result<Value> {
         let Loose {
             owner,
             anchor,
@@ -68,7 +80,7 @@ impl Host {
         let owner = index(&a[1])?;
         let anchor: Anchor = serde_json::from_value(a[2].clone())?;
         if op == "attachDimension" {
-            let slot = self.loose_slot(a)?;
+            let slot = self.loose_slot(&a[1], &a[2])?;
             let world = &mut self.worlds[owner];
             if world.dimensions.contains_key(&anchor) {
                 return Err("dimension already exists".into());
