@@ -19,7 +19,9 @@ esac
 case "$WP_THREADS" in
     ''|0|*[!0-9]*) echo 'Invalid WorldPainter thread count' >&2; exit 1 ;;
 esac
-export WP_THREADS
+# Select the import and fixup semantics of the bundled MCEM WPCore.
+WP_MCEM_ENGINE=1
+export WP_THREADS WP_MCEM_ENGINE
 shift 5
 root=$(CDPATH='' cd -P "$(dirname "$0")/../../.." && pwd)
 exec "$root/target/release/wpscript" "$@"

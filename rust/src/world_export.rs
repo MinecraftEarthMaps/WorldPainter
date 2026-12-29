@@ -748,6 +748,7 @@ impl World2 {
                 (!options.disable_block_rules).then_some(&post),
                 Some(&properties),
                 options.threads,
+                options.global_fixups,
                 crate::export::Output::Files(&|region, p| {
                     for c in region.chunks.values_mut() {
                         crate::block_entities::normalise(c, p);

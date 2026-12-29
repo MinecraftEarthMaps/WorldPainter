@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! AbstractWorldExporter region scheduling and landscape passes.
+mod fixups;
 mod parallel;
 pub(crate) mod point_order;
 mod store;
@@ -376,6 +377,7 @@ pub fn export_with_ceiling(
         None,
         None,
         Some(1),
+        false,
         Output::Callback(&mut save),
     )
 }
@@ -402,6 +404,7 @@ pub(crate) fn export_pipeline(
     post: Option<&crate::post_process::PostProcessor>,
     properties: Option<&crate::lighting::BlockPropertiesCalculator>,
     threads: Option<usize>,
+    global_fixups: bool,
     mut output: Output<'_>,
 ) -> Result<ExportStats> {
     let started = Instant::now();
@@ -425,14 +428,7 @@ pub(crate) fn export_pipeline(
     } else {
         None
     };
-    let sequence: BTreeMap<_, _> = order
-        .iter()
-        .copied()
-        .enumerate()
-        .map(|(i, k)| (k, i))
-        .collect();
-    let mut batches = BTreeMap::<usize, Vec<_>>::new();
-    let mut waiting = point_order::Table::new();
+    let mut fixups = fixups::Queue::new(&order, global_fixups);
     let mut cache = std::collections::HashMap::new();
     let mut generated = Vec::new();
     let plan = parallel::Plan {
@@ -539,40 +535,12 @@ pub(crate) fn export_pipeline(
                         generated.push(region.coords);
                     }
                     if !jobs.is_empty() {
-                        // Wait for the eight scheduled neighbours. A displaced or oversized
-                        // object may also need chunks beyond that ring for light samples.
-                        let mut ready = index;
-                        for dx in -1..=1 {
-                            for dy in -1..=1 {
-                                if let Some(&i) = sequence.get(&(rx + dx, rz + dy)) {
-                                    ready = ready.max(i);
-                                }
-                            }
-                        }
-                        for job in &jobs {
-                            // A displaced entity may depend on a region beyond both
-                            // the neighbour ring and the object's lighting samples.
-                            for (cx, cy) in job.entity_chunks(factory.dimension.build_limits()) {
-                                if let Some(&i) = sequence.get(&(cx >> 5, cy >> 5)) {
-                                    ready = ready.max(i);
-                                }
-                            }
-                            let (lo, hi) = job.bounds()?;
-                            let [a, b] = [lo[0], lo[1]].map(|v| v.saturating_sub(17) >> 9);
-                            let [c, d] = [hi[0], hi[1]].map(|v| v.saturating_add(17) >> 9);
-                            if a < rx - 1 || b < rz - 1 || c > rx + 1 || d > rz + 1 {
-                                for (&(_, y), &i) in sequence.range((a, i32::MIN)..=(c, i32::MAX)) {
-                                    if (b..=d).contains(&y) {
-                                        ready = ready.max(i);
-                                    }
-                                }
-                            }
-                        }
-                        waiting.insert(region.coords);
-                        batches
-                            .entry(ready)
-                            .or_default()
-                            .push((region.coords, jobs));
+                        fixups.push(
+                            index,
+                            region.coords,
+                            jobs,
+                            factory.dimension.build_limits(),
+                        )?;
                     }
                     if save_region {
                         let start = Instant::now();
@@ -594,21 +562,25 @@ pub(crate) fn export_pipeline(
                     stats.record(ExportStage::DiskWriting, start.elapsed());
                 }
             }
-            // Even an empty region can release waiting batches. The map
-            // traversal determines which overlapping object gets placed first.
-            if let Some(mut ready) = batches.remove(&index) {
-                waiting.drain_ready(&mut ready);
+            // No worker can be reused after the final owner was staged.
+            // Release its palette and exporter clones before the global pass.
+            if index + 1 == order.len() {
+                workers.clear();
+            }
+            // Even an empty region can release pending object placements.
+            if let Some(ready) = fixups.release(index) {
                 let store = staged.as_mut().expect("only staged regions queue fixups");
+                let mut chunks = fixups::Cache::new();
                 for (coords, jobs) in ready {
                     let start = Instant::now();
-                    let mut window = Region::new(coords);
-                    let mut touched = HashSet::new();
+                    chunks.window.coords = coords;
                     // Reuse master terrain for the region and its usual object overhang.
                     let (x, y) = (coords.0 * 32, coords.1 * 32);
                     let view = factory
                         .dimension
                         .region_view([x - 2, y - 2], [x + 33, y + 33]);
                     for job in jobs {
+                        let window = &mut chunks.window;
                         let (lo, hi) = job.bounds()?;
                         let x0 = lo[0].saturating_sub(1) >> 4;
                         let y0 = lo[1].saturating_sub(1) >> 4;
@@ -616,7 +588,7 @@ pub(crate) fn export_pipeline(
                         let y1 = hi[1].saturating_add(1) >> 4;
                         let margin = i32::from(properties.is_some());
                         store.load(
-                            &mut window,
+                            window,
                             [x0 - margin, y0 - margin, x1 + margin, y1 + margin],
                             Some(palette),
                         )?;
@@ -625,49 +597,38 @@ pub(crate) fn export_pipeline(
                         let entity_chunks = job.entity_chunks(factory.dimension.build_limits());
                         for &(cx, cy) in &entity_chunks {
                             if !window.chunks.contains_key(&(cx, cy)) {
-                                store.load(&mut window, [cx, cy, cx, cy], Some(palette))?;
+                                store.load(window, [cx, cy, cx, cy], Some(palette))?;
                             }
                         }
                         // Outlying object columns and the frost anchor are
                         // resolved on demand by the dimension view.
                         let d = view.as_ref();
-                        if job.apply(d, &mut window, palette, &mut cache)? {
-                            touched.extend(entity_chunks);
+                        let placed = job.apply(d, window, palette, &mut cache)?;
+                        if placed {
                             for layer in layers.iter_mut() {
-                                layer.after_fixups(d, &mut window, palette)?;
+                                layer.after_fixups(d, window, palette)?;
                             }
                             window.object_fixups.clear();
                             if let Some(post) = post {
-                                post.after_object(&mut window, palette, lo, hi)?;
+                                post.after_object(window, palette, lo, hi)?;
                             }
                             if let Some(calc) = properties {
-                                calc.after_object(
-                                    &mut window,
-                                    palette,
-                                    [x0, y0, x1, y1],
-                                    lo[2],
-                                    hi[2],
-                                )?;
+                                calc.after_object(window, palette, [x0, y0, x1, y1], lo[2], hi[2])?;
                             }
-                            touched.extend(
-                                window
-                                    .chunks
-                                    .range((x0, i32::MIN)..=(x1, i32::MAX))
-                                    .filter_map(|(&key, _)| {
-                                        (y0..=y1).contains(&key.1).then_some(key)
-                                    }),
-                            );
                         }
+                        chunks.finish_job(
+                            store,
+                            [x0, y0, x1, y1],
+                            margin,
+                            &entity_chunks,
+                            placed,
+                        )?;
                     }
                     stats.record(ExportStage::Fixups, start.elapsed());
-                    let flush = Instant::now();
-                    for (key, c) in window.chunks {
-                        if touched.contains(&key) {
-                            store.put(c)?;
-                        }
-                    }
-                    stats.record(ExportStage::DiskWriting, flush.elapsed());
                 }
+                let flush = Instant::now();
+                chunks.flush(store)?;
+                stats.record(ExportStage::DiskWriting, flush.elapsed());
             }
         }
     }

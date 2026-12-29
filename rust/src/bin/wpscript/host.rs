@@ -16,6 +16,13 @@ use wp_slope::{
     world_io::{script_custom::LayerEdit, Anchor, World2},
 };
 
+// The backend also sets MCEM_EXPORT_DIRECTORY to an empty string for
+// editable projects. Its presence identifies the patched importer.
+fn mcem_engine() -> bool {
+    env::var_os("MCEM_EXPORT_DIRECTORY").is_some()
+        || env::var("WP_MCEM_ENGINE").as_deref() == Ok("1")
+}
+
 #[derive(Default)]
 pub struct Host {
     worlds: Vec<World2>,
@@ -1151,7 +1158,7 @@ impl Host {
                 let options = serde_json::from_value(a[3].clone())?;
                 // MC Earth Maps ships a patched ImportHeightMapOp which
                 // replaces Random.nextLong with 326 before factory creation.
-                let seed = if env::var_os("MCEM_EXPORT_DIRECTORY").is_some() {
+                let seed = if mcem_engine() {
                     326
                 } else {
                     wp_slope::random::Random::unseeded().next_long()
@@ -1228,6 +1235,7 @@ impl Host {
                     return Err("invalid world name".into());
                 }
                 let settings = WorldExportSettings {
+                    global_fixups: mcem_engine() || a[3] == true,
                     threads: env::var("WP_THREADS").ok().map(|s| s.parse()).transpose()?,
                     data_packs: self
                         .script_packs

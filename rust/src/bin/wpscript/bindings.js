@@ -515,6 +515,7 @@ globalThis.print = (...args) => __print(args.join(" "));
     }
     const worlds = new WeakMap();
     const worldObjects = new Map();
+    const mcemExports = new WeakSet();
     function compareStrings(left,right) {
         for (let i=0;i<Math.min(left.length,right.length);i++) {
             const delta=left.charCodeAt(i)-right.charCodeAt(i);
@@ -1571,7 +1572,7 @@ globalThis.print = (...args) => __print(args.join(" "));
                 // ExportWorldOp also refreshes Terrain's static registry for subsequent script operations.
                 for (let i=0; i<customMaterials.length; i++) Terrain.setCustomMaterial(i,world.getMixedMaterial(i));
                 syncWorld(world);
-                const result = call("exportWorld",index,String(o.toDirectory ?? dir));
+                const result = call("exportWorld",index,String(o.toDirectory ?? dir),mcemExports.has(world));
                 const file = new File(result.path);
                 if (result.dimension == null)
                     world.addHistoryEntry(HistoryEntry.WORLD_EXPORTED_FULL,world.getName(),file);
@@ -3037,6 +3038,7 @@ globalThis.print = (...args) => __print(args.join(" "));
             this.prepareExport(d);
         }, prepareExport(d) {
             if (!d) throw new Error("Missing export dimension");
+            mcemExports.add(d.getWorld());
         }}]
     ]);
     const builtins=new Map();

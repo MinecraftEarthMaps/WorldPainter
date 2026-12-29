@@ -23,6 +23,10 @@ JAVA_HOME="$PWD/tools/wpscript-home" mc-earth-maps
 ```
 
 The private `bin/java` adapter accepts only the backend's ScriptingTool command.
+It sets `WP_MCEM_ENGINE=1` to match the bundled WPCore patches. Imports use
+terrain seed 326. Deferred object placements wait for all regions in the
+dimension, then run in ascending region Z and X order. The setting applies
+only to the current process and is never written to the project.
 It forwards the original script and its arguments, preserves the working
 directory and configuration environment, and passes the worker count as
 `WP_THREADS`. Rust ignores the JVM heap limit and classpath. The backend still
@@ -31,7 +35,11 @@ over `JAVA_HOME`. The adapter cannot run other Java applications. Keep this
 setting local to the invocation. Omit it to restore normal Java discovery.
 
 Launchers that support a direct executable override can point straight at
-`target/release/wpscript` without the adapter.
+`target/release/wpscript` without the adapter. The backend's
+`MCEM_EXPORT_DIRECTORY` variable also selects the bundled behavior, including
+when its value is empty. For manual MC Earth Maps calls outside the backend,
+set `WP_MCEM_ENGINE=1` on the command. Ordinary WorldPainter scripts use
+random import seeds and process pending objects as neighboring regions finish.
 
 QuickJS runs the JavaScript. Rust implements the WorldPainter operations,
 project I/O and export. Neither the build nor generation starts a JVM.

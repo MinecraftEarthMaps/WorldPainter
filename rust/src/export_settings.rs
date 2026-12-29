@@ -43,6 +43,8 @@ pub struct WorldExportSettings {
     pub disable_block_rules: bool,
     /// Maximum simultaneous regions. None uses available memory and CPU count.
     pub threads: Option<usize>,
+    /// MC Earth Maps runtime policy. Never stored in World2.exportSettings.
+    pub global_fixups: bool,
     /// Local files or directories to search for data packs referenced by the project.
     pub data_packs: Vec<std::path::PathBuf>,
     /// CSV files or directories overriding WorldPainter's materials directory.
