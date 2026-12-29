@@ -2045,23 +2045,23 @@ impl Host {
                     }
                     "getAllTerrains" => return Ok(super::dimension::terrain_set(d.tiles())),
                     "visitOrder" => return Ok(json!(d.visit_order())),
-                    "snapshotOrder" | "snapshotRanges" => {
+                    "snapshotTiles" => {
+                        // Supply the constructor limits with the live tile list so
+                        // getTiles() need not cross the JS bridge for every tile.
+                        let entries = d
+                            .ordered_tiles()
+                            .into_iter()
+                            .filter_map(|(x, y)| {
+                                let limits = d.tile(x, y)?.build_limits();
+                                Some((x, y, limits))
+                            })
+                            .collect::<Vec<_>>();
+                        return Ok(json!(entries));
+                    }
+                    "snapshotOrder" => {
                         let mut points: Vec<(i32, i32)> = serde_json::from_value(a[4].clone())?;
                         wp_slope::dimension::Dimension::snapshot_order(&mut points);
-                        if method == "snapshotOrder" {
-                            return Ok(json!(points));
-                        }
-                        let tiles = points
-                            .into_iter()
-                            .map(|(x, y)| {
-                                d.tile(x, y)
-                                    .ok_or_else(|| "Missing tile buffer in undo snapshot".into())
-                            })
-                            .collect::<Result<Vec<_>>>()?;
-                        return Ok(super::dimension::height_ranges(
-                            tiles.into_iter(),
-                            d.build_limits(),
-                        ));
+                        return Ok(json!(points));
                     }
                     "containsOneOf" => {
                         return Ok(json!(d

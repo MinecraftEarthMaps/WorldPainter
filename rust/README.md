@@ -119,8 +119,12 @@ Call `savePoint()` immediately after `getSnapshot()` to freeze its tile buffers.
 As in WPCore, `getTile(Point)` looks up uncached tiles in the live dimension,
 `getTileCoords()` stays live and `getTiles()` retains previously cached tiles.
 The inherited `getTile(x, y)` reads the snapshot's empty internal tile map.
-Removing and replacing a tile at the same coordinates can still differ from
-Java because Rust stores buffers by coordinates. Direct setters track writes
+Snapshot reads track the original tile and each undo buffer separately.
+After removal, a previously read buffer stays accessible. An unread buffer
+cannot be fetched from a replacement tile at the same coordinates.
+For build ranges over 256 blocks, WPCore's `TileSnapshot` leaves its tall
+height and water arrays zeroed. The script bindings reproduce this behavior
+for snapshot reads. Direct setters track writes
 even when values are unchanged. Bulk operations still infer replay events
 from differences in buffer contents.
 

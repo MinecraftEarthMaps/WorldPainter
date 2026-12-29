@@ -39,8 +39,14 @@ globalThis.__undoBindings=function(events,attributes) {
     // A dimension snapshot follows its current buffers until the frame
     // ends. Never keep discarded script snapshots alive through history.
     function watchSnapshot(d,capture) {
-        const manager=owners.get(d).manager;
-        (manager.history[manager.index].captures ??= []).push(new WeakRef(capture));
+        const state=owners.get(d), manager=state.manager;
+        const frame=manager.history[manager.index];
+        (frame.captures ??= []).push(new WeakRef(capture));
+        const id=frame.id, registration=state.registration;
+        return {
+            frame:()=>manager.history.some(entry=>entry.id===id),
+            registered:tile=>state.manager===manager && state.registration===registration && !state.excluded.has(tile)
+        };
     }
     function captureSnapshots(frame) {
         if (!frame.captures) return;
@@ -258,6 +264,7 @@ globalThis.__undoBindings=function(events,attributes) {
             for (const tile of Array.from(standalone.get(d)?.keys() ?? [])) unregisterTile(tile);
             state.excluded.clear();
             state.manager=manager;
+            state.registration=Symbol();
             owners.set(d,state);
             manager.addListener(d);
             manager.clearRedo();
