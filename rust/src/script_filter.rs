@@ -385,6 +385,20 @@ impl ScriptFilter {
         Ok(())
     }
 
+    /// A necessary equality check for OnlyOnTerrainOrLayerFilter. Automatic
+    /// biome selectors also need the inferred biome, checked by modify_cell.
+    /// No inference or other filter stage can admit a mismatching cell.
+    pub fn required_grid<'a>(&self, tile: &'a Tile) -> Option<(&'a [u8], u8)> {
+        match self.only? {
+            Target::Terrain(t) => Some((tile.terrain_ordinals(), t.0)),
+            Target::Value(BIOME, id) => {
+                let painted = if id < 0 { BIOME.default } else { id as u8 };
+                Some((tile.painted_biomes(), painted))
+            }
+            _ => None,
+        }
+    }
+
     pub fn needs_slope(&self) -> bool {
         self.slope.is_some()
     }

@@ -301,67 +301,46 @@ impl Mapping {
     }
 }
 
-// A one-level byte mask is common for biomes and object layers. Scan
-// contiguous source rows, then consume the bits in MappingOp's x-major
-// order. Only the source is snapshotted: filters see every prior write.
-struct LevelMask<'a> {
+// Read contiguous source rows, then visit the matches in MappingOp's
+// X-major order. One bit per Y preserves the ordering of chunk-layer writes.
+#[derive(Clone, Copy)]
+struct ByteGrid<'a> {
     data: &'a [u8],
-    width: usize,
-    shift: [i32; 2],
-    level: u8,
-    value: i32,
+    stride: usize,
+    origin: [i64; 2],
 }
 
-impl<'a> LevelMask<'a> {
-    fn new(
-        (source, dx, dy): (&'a dyn wp_slope::HeightRaster, i32, i32),
-        table: &[i32],
-    ) -> Option<Self> {
-        let (data, width) = source.byte_grid()?;
-        let mut mapped = table
-            .iter()
-            .take(256)
-            .enumerate()
-            .filter(|(_, v)| **v != -1);
-        let (level, &value) = mapped.next()?;
-        if mapped.next().is_some() {
+impl<'a> ByteGrid<'a> {
+    fn window(self, x: i64, y: i64, width: usize, height: usize) -> Option<Self> {
+        let sx = usize::try_from(x - self.origin[0]).ok()?;
+        let sy = usize::try_from(y - self.origin[1]).ok()?;
+        if sx.checked_add(width)? > self.stride
+            || sy.checked_add(height)? > self.data.len() / self.stride
+        {
             return None;
         }
         Some(Self {
-            data,
-            width,
-            shift: [dx, dy],
-            level: level as u8,
-            value,
+            data: &self.data[sy * self.stride + sx..],
+            origin: [x, y],
+            ..self
         })
     }
 
-    fn columns(&self, x: i64, y: i64, width: usize, height: usize) -> Option<[u128; 128]> {
-        let sx = usize::try_from(x - i64::from(self.shift[0])).ok()?;
-        let sy = usize::try_from(y - i64::from(self.shift[1])).ok()?;
-        if sx.checked_add(width)? > self.width
-            || sy.checked_add(height)? > self.data.len() / self.width
-        {
-            return None;
-        }
-        let mut result = [0u128; 128];
-        for (i, row) in self.data[sy * self.width..]
-            .chunks_exact(self.width)
-            .take(height)
-            .enumerate()
-        {
-            let samples = &row[sx..sx + width];
-            if !samples.contains(&self.level) {
+    fn columns(self, level: u8, width: usize, height: usize) -> [u128; SIZE] {
+        let mut result = [0u128; SIZE];
+        for (i, row) in self.data.chunks(self.stride).take(height).enumerate() {
+            let samples = &row[..width];
+            if !samples.contains(&level) {
                 continue;
             }
             let bit = 1u128 << i;
             for (column, &sample) in result.iter_mut().zip(samples) {
-                if sample == self.level {
+                if sample == level {
                     *column |= bit;
                 }
             }
         }
-        Some(result)
+        result
     }
 }
 
@@ -476,7 +455,24 @@ impl Plan {
             // x-major traversal within a tile, including chunk-sized masks.
             let context = MappingContext::new(d, bounds, filter.needs_target_slopes());
             let raster = self.raster();
-            let mask = raster.and_then(|r| LevelMask::new(r, &self.table));
+            let grid = raster.and_then(|(source, dx, dy)| {
+                let (data, stride) = source.byte_grid()?;
+                Some(ByteGrid {
+                    data,
+                    stride,
+                    origin: [i64::from(dx), i64::from(dy)],
+                })
+            });
+            let single = grid.and_then(|_| {
+                let mut mapped = self
+                    .table
+                    .iter()
+                    .take(256)
+                    .enumerate()
+                    .filter(|(_, v)| **v != -1);
+                let (level, &value) = mapped.next()?;
+                mapped.next().is_none().then_some((level as u8, value))
+            });
             d.edit_tiles_in_parallel(bounds, |mut tile| -> std::result::Result<(), String> {
                 let local = context.tile(tile.x, tile.y);
                 let mut changes = None;
@@ -489,6 +485,32 @@ impl Plan {
                 if rows.is_empty() || cols.is_empty() {
                     return Ok(());
                 }
+                let width = (cols.end - cols.start) as usize;
+                let height = (rows.end - rows.start) as usize;
+
+                // Multi-level tree cover is reused for many biome-specific
+                // layers. Scan the required selector before reading the cover.
+                // Terrain and painted biomes have one value per cell, so no
+                // earlier write in this pass can change a later candidate.
+                let selected = grid
+                    .and_then(|g| g.window(cols.start, rows.start, width, height))
+                    .and_then(|source| {
+                        if let Some((level, value)) = single {
+                            return Some((
+                                source.columns(level, width, height),
+                                source,
+                                Some(value),
+                            ));
+                        }
+                        let (data, level) = filter.required_grid(&tile)?;
+                        let selector = ByteGrid {
+                            data,
+                            stride: SIZE,
+                            origin: [left, top],
+                        }
+                        .window(cols.start, rows.start, width, height)?;
+                        Some((selector.columns(level, width, height), source, None))
+                    });
                 let mut apply = |x: i32, y: i32, value: i32| -> std::result::Result<(), String> {
                     let Some(out) = ScriptFilter::scale_value(
                         filter.strength(Some(FilterSource::Tile(&tile, local)), x, y, 1.0),
@@ -506,21 +528,22 @@ impl Plan {
                     }
                     Ok(())
                 };
-                let matches = mask.as_ref().and_then(|mask| {
-                    let bits = mask.columns(
-                        cols.start,
-                        rows.start,
-                        (cols.end - cols.start) as usize,
-                        (rows.end - rows.start) as usize,
-                    )?;
-                    Some((bits, mask.value))
-                });
-                if let Some((bits, value)) = matches {
-                    for (x, mut column) in cols.zip(bits) {
+                if let Some((bits, source, constant)) = selected {
+                    for (u, mut column) in bits.into_iter().take(width).enumerate() {
                         while column != 0 {
-                            let y = rows.start + i64::from(column.trailing_zeros());
-                            apply(x as i32, y as i32, value)?;
+                            let v = column.trailing_zeros() as usize;
                             column &= column - 1;
+                            let value = constant.unwrap_or_else(|| {
+                                let sample = source.data[v * source.stride + u];
+                                self.table.get(sample as usize).copied().unwrap_or(-1)
+                            });
+                            if value != -1 {
+                                apply(
+                                    (cols.start + u as i64) as i32,
+                                    (rows.start + v as i64) as i32,
+                                    value,
+                                )?;
+                            }
                         }
                     }
                 } else {

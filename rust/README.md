@@ -238,7 +238,10 @@ greyscale and constant mappings in parallel even when filters read the
 destination. Each worker reads current layer and terrain values in X-major order within its
 tile. For single-level byte masks, Rust scans contiguous raster rows into
 a 2 KiB bitset per active tile and visits only matching cells in that same
-order. Slope filters also read a one-block border of neighbouring elevations
+order. For multi-level byte masks with a required terrain or biome, Rust
+builds the bitset from the destination tile and reads the mask only at
+candidate cells. The full filter still decides each write, including checks
+for inferred biomes and slope. Slope filters read a one-block border of neighbouring elevations
 captured before the mapping starts. Colour mappings stay ordered so errors
 leave earlier writes in place.
 
@@ -247,6 +250,8 @@ leave earlier writes in place.
 in X-major order. Rust samples each mapped input before calling the filter,
 including coordinates in gaps between tiles. It looks up the destination
 again after the callback, so nested edits are visible to the current write.
+The scan keeps its initial bounds. Edits to the source raster from a filter
+or tile listener take effect when the next pixel is sampled.
 
 Filters bound to scaled and flattened dimensions read through the view's
 accessors. They share the native filter rules and short-circuit in Java order.

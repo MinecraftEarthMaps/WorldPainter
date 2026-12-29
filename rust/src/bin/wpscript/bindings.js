@@ -1197,7 +1197,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             },
             count:callbacks.count
         });
-        dimensionMappings.set(api,(req,layer,callback,sampler=null)=>{
+        dimensionMappings.set(api,(req,layer,filter,map)=>{
             const kind=layer ? "layerDataChanged" : "terrainChanged";
             function notify(x,y,changed) {
                 const target=dirtyTiles ? inhibit(tile(x,y)) : tiles.get(x+","+y);
@@ -1205,22 +1205,43 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
                 if (target) events.notify(target,kind,layer);
                 else api.changed();
             }
-            if (callback || sampler) {
-                const mask=layer ? (layer.size==="BIT" || layer.size==="BIT_PER_CHUNK" ? 8 : 16) : 2;
-                const handle=call("mapping",req,"live");
-                runFilterMapping(handle,(x,y)=>{
-                    const strength=callback ? Math.fround(callback.modifyStrength(x,y,1)) : 1;
-                    if (strength!==0) undo.edit(api,x>>7,y>>7,mask,true);
-                    return strength;
-                },notify,sampler);
-                return null;
-            }
-            undo.edit(api);
             let mode=dirtyTiles ? "deferred" : "count";
             if (!dirtyTiles) for (const t of tiles.values()) {
                 if (t.isEventsInhibited()) mode="deferred";
                 else if (events.observed(t)) { mode="live"; break; }
             }
+            const scripted=map!=null && !heightMaps.nativeTree(map);
+            // MappingOp fixes the intersection before the first sample. A
+            // filter or tile listener may still edit the image or replace a
+            // child map before the next sample, including on a skipped write.
+            function bindReader() {
+                const r=map.getExtent()==null ? null : map.getExtent();
+                req.extent=r && [r.x|0,r.y|0,r.width|0,r.height|0];
+                req.scripted=true;
+                return (x,y,colour,scaled)=>{
+                    if (colour) return map.getColour(x,y)>>>0;
+                    return Number(map[scaled ? "getHeight(float,float)" : "getHeight(int,int)"](x,y));
+                };
+            }
+            let sampler=scripted ? bindReader() : null;
+            if (filter instanceof DefaultFilter) filter.setDimension(api);
+            const specs=scripted ? null : filter?.specs?.();
+            if (map && !sampler) {
+                if (mode==="live" || (filter && specs==null)) sampler=bindReader();
+                else req.image=map.nativeId();
+            }
+            if (sampler || (filter && specs==null)) {
+                const mask=layer ? (layer.size==="BIT" || layer.size==="BIT_PER_CHUNK" ? 8 : 16) : 2;
+                const handle=call("mapping",req,"live");
+                runFilterMapping(handle,(x,y)=>{
+                    const strength=filter ? Math.fround(filter.modifyStrength(x,y,1)) : 1;
+                    if (strength!==0) undo.edit(api,x>>7,y>>7,mask,true);
+                    return strength;
+                },notify,sampler);
+                return null;
+            }
+            req.filters=specs ?? [];
+            undo.edit(api);
             if (mode!=="live") {
                 const {changes,failure}=call("mapping",req,mode);
                 if (mode==="count") callbacks.count(changes);
@@ -2839,26 +2860,11 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             call("validateMapping",req,operationName==="applyHeightMap",outputLayer?.size);
             const dimension=destination.getDimension(req.dimension);
             if (!dimension) throw new ScriptException("Non existent dimension specified");
-            let sampler=null;
-            if (operationName === "applyHeightMap") {
-                if (source instanceof heightMaps.AbstractHeightMap && heightMaps.nativeTree(source)) {
-                    req.image = source.nativeId();
-                } else {
-                    const map=source instanceof heightMaps.AbstractHeightMap ? source : new heightMaps.AbstractHeightMap(source);
-                    req.scripted=true;
-                    // MappingOp checks for null and then reads the extent again for intersection.
-                    const r=map.getExtent()==null ? null : map.getExtent();
-                    req.extent=r && [r.x|0,r.y|0,r.width|0,r.height|0];
-                    sampler=(x,y,colour,scaled)=>{
-                        if (colour) return map.getColour(x,y)>>>0;
-                        return Number(map[scaled ? "getHeight(float,float)" : "getHeight(int,int)"](x,y));
-                    };
-                }
-            }
-            if (filter instanceof DefaultFilter) filter.setDimension(dimension);
-            const specs=sampler ? null : filter?.specs?.();
-            req.filters=specs ?? [];
-            return dimensionMappings.get(dimension)(req,outputLayer,specs==null ? filter : null,sampler);
+            const map=operationName!=="applyHeightMap" ? null :
+                source instanceof heightMaps.AbstractHeightMap ? source : new heightMaps.AbstractHeightMap(source);
+            // A reused builder can alternate between bulk and live execution.
+            // Keep the source handle and callback state local to this go().
+            return dimensionMappings.get(dimension)({...req},outputLayer,filter,map);
         });
         const next = fn => (...args) => { fn(...args); return builder; };
         builder.toWorld = next(world => { destination = world; req.world = worlds.get(world); });

@@ -121,6 +121,14 @@ impl<'a> Chain<'a> {
         Ok((Self(stages, biomes), destination))
     }
 
+    // Only selectors bound to the mapping destination can use this tile.
+    pub fn required_grid<'t>(&self, tile: &'t wp_slope::tile::Tile) -> Option<(&'t [u8], u8)> {
+        self.0.iter().find_map(|stage| match stage {
+            Stage::Default(filter, None) => filter.required_grid(tile),
+            _ => None,
+        })
+    }
+
     pub fn needs_target_slopes(&self) -> bool {
         self.0
             .iter()

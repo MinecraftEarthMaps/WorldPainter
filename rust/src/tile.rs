@@ -256,6 +256,13 @@ impl Tile {
             Elevations::Tall { water, .. } => water[i] = raw as u16,
         }
     }
+    /// Raw painted biome IDs in row order. A missing buffer is entirely
+    /// automatic, just as for individual getLayerValue(Biome) calls.
+    pub(crate) fn painted_biomes(&self) -> &[u8] {
+        self.layers
+            .get(&BIOME)
+            .map_or(&[BIOME.default; AREA], Vec::as_slice)
+    }
     pub fn terrain_ordinals(&self) -> &[u8] {
         &self.terrain
     }
