@@ -51,4 +51,5 @@ pub mod object_stream;
 pub mod perlin;
 pub mod terrain;
 pub mod tile;
+pub mod world_export;
 pub mod world_io;

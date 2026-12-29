@@ -1,0 +1,222 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! JavaWorldExporter settings and native detail dimension export.
+use crate::{
+    anvil::{self, Result},
+    chunk_factory::WorldPainterChunkFactory,
+    export::{export_regions, ExportStats},
+    materials::NamedPalette,
+    mc118::AnvilWriter,
+    object_stream::{Field, Handle},
+    world_io::{ProjectDimension, World2},
+};
+use fastnbt::{nbt, Value};
+use flate2::{write::GzEncoder, Compression};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, File},
+    path::Path,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+pub struct ExportReport {
+    pub dimensions: BTreeMap<i32, ExportStats>,
+    pub pending: BTreeSet<String>,
+}
+
+impl World2 {
+    fn detail(&self, dim: i32) -> Option<&ProjectDimension> {
+        self.dimensions
+            .iter()
+            .find(|(a, _)| a.dim == dim && a.role == "DETAIL" && !a.invert && a.id == 0)
+            .map(|(_, d)| d)
+    }
+    fn level_tag(&self, ms: i64, pending: &mut BTreeSet<String>) -> Result<Value> {
+        let s = &self.stream;
+        let w = self.source;
+        let platform = s
+            .string_field(s.reference(w, "platform"), "id")
+            .unwrap_or("unknown");
+        let version = match platform {
+            "org.pepsoft.anvil.1.18" => 2860,
+            "org.pepsoft.anvil.1.19" => 3105,
+            "org.pepsoft.anvil.1.20.5" => 3837,
+            "org.pepsoft.anvil.1.21.11" => 4671,
+            _ => return Err(format!("unsupported export platform {platform}").into()),
+        };
+        let surface = self.detail(0).ok_or("missing overworld detail dimension")?;
+        let [x, z] = self.spawn;
+        let spawn_dim = s.reference(w, "spawnPointDimension");
+        let d = self.detail(s.int(spawn_dim, "dim", 0)).unwrap_or(surface);
+        let y = d
+            .dimension
+            .int_height_at(x, z)
+            .into_iter()
+            .chain(d.dimension.water_at(x, z))
+            .max()
+            .unwrap_or(63)
+            + 1;
+        let mut root = anvil::level(&self.name, [x, y, z], ms);
+        let Value::Compound(tags) = &mut root else {
+            unreachable!()
+        };
+        let Some(Value::Compound(data)) = tags.get_mut("Data") else {
+            unreachable!()
+        };
+        if version >= 3837 {
+            data.remove("SpawnDimension");
+        }
+        data.insert("DataVersion".into(), Value::Int(version));
+        data.insert(
+            "Version".into(),
+            nbt!({"Id":version,"Name":"WorldPainter","Snapshot":1i8}),
+        );
+        data.insert(
+            "MapHeight".into(),
+            Value::Int(surface.dimension.build_limits().1),
+        );
+        let mode = s.string_field(w, "gameTypeObj").unwrap_or("SURVIVAL");
+        let hard = mode == "HARDCORE";
+        let game = match mode {
+            "CREATIVE" => 1,
+            "ADVENTURE" => 2,
+            _ => 0,
+        };
+        data.insert("GameType".into(), Value::Int(game));
+        data.insert("hardcore".into(), Value::Byte(hard as i8));
+        data.insert(
+            "Difficulty".into(),
+            Value::Byte(if hard {
+                3
+            } else {
+                s.int(w, "difficulty", 2) as i8
+            }),
+        );
+        if hard {
+            data.insert("DifficultyLocked".into(), Value::Byte(1));
+        }
+        data.insert(
+            "allowCommands".into(),
+            Value::Byte((!hard && s.int(w, "allowCheats", 0) != 0) as i8),
+        );
+        let border = s.reference(w, "borderSettings");
+        for (key, field) in [
+            ("BorderCenterX", "centreX"),
+            ("BorderCenterZ", "centreY"),
+            ("BorderSize", "size"),
+            ("BorderSafeZone", "safeZone"),
+            ("BorderWarningBlocks", "warningBlocks"),
+            ("BorderWarningTime", "warningTime"),
+            ("BorderSizeLerpTarget", "sizeLerpTarget"),
+        ] {
+            if let Some(n) = s.number(border, field) {
+                data.insert(key.into(), Value::Double(n as f64));
+            }
+        }
+        if let Some(Field::Float(n)) = s.field(border, "damagePerBlock") {
+            data.insert("BorderDamagePerBlock".into(), Value::Double(*n));
+        }
+        data.insert(
+            "BorderSizeLerpTime".into(),
+            Value::Long(s.number(border, "sizeLerpTime").unwrap_or(0)),
+        );
+        let seed = surface.minecraft_seed;
+        let mut dims = std::collections::HashMap::new();
+        for (id, key, preset) in [
+            (0, "minecraft:overworld", "minecraft:overworld"),
+            (1, "minecraft:the_nether", "minecraft:nether"),
+            (2, "minecraft:the_end", "minecraft:end"),
+        ] {
+            let generator = self
+                .detail(id)
+                .map(|d| s.reference(d.source, "generator"))
+                .unwrap_or_default();
+            let settings = match s.string_field(generator, "type") {
+                Some("LARGE_BIOMES") => "minecraft:large_biomes",
+                Some("AMPLIFIED") => "minecraft:amplified",
+                None | Some("DEFAULT" | "NETHER" | "END") => preset,
+                Some(other) => {
+                    pending.insert(format!("generator {other} uses {preset} fallback"));
+                    preset
+                }
+            };
+            dims.insert(
+                key.to_owned(),
+                anvil::dimension(
+                    key,
+                    preset,
+                    settings,
+                    s.number(generator, "seed").unwrap_or(seed),
+                ),
+            );
+        }
+        data.insert("WorldGenSettings".into(),nbt!({"seed":seed,"generate_features":(s.int(w,"mapFeatures",1) as i8),"dimensions":dims}));
+        Ok(root)
+    }
+
+    /// Export into a new directory so a failed export cannot overwrite an existing world.
+    pub fn export(&self, path: &Path) -> Result<ExportReport> {
+        let time = SystemTime::now().duration_since(UNIX_EPOCH)?;
+        let mut pending = BTreeSet::new();
+        let mut dimensions = BTreeMap::new();
+        let level = self.level_tag(time.as_millis().try_into()?, &mut pending)?;
+        let s = &self.stream;
+        fs::create_dir(path)?;
+        for (a, project) in &self.dimensions {
+            if a.role != "DETAIL" || a.invert || a.id != 0 {
+                pending.insert(format!("unmerged dimension {a:?}"));
+                continue;
+            }
+            let dir = match a.dim {
+                0 => path.to_owned(),
+                1 => path.join("DIM-1"),
+                2 => path.join("DIM1"),
+                _ => return Err("unsupported realm".into()),
+            };
+            let h = project.source;
+            let d = &project.dimension;
+            let mut factory = WorldPainterChunkFactory::new(d);
+            factory.supports_population = true;
+            factory.top_relative = s.string_field(h, "topLayerAnchor") == Some("TERRAIN");
+            factory.subsurface_relative =
+                s.string_field(h, "subsurfaceLayerAnchor") == Some("TERRAIN");
+            let mut palette = NamedPalette::new(d.seed());
+            factory.roof = match s.string_field(h, "roofType") {
+                Some("BEDROCK") => Some(palette.intern("bedrock")?),
+                Some("BARIER") => Some(palette.intern("barrier")?),
+                _ => None,
+            };
+            for field in ["border", "wallType"] {
+                if s.reference(h, field) != Handle::default() {
+                    pending.insert(format!("dimension {} {field}", a.dim));
+                }
+            }
+            for (id, (_, key)) in &self.layers {
+                if !matches!(
+                    s.class_name(*key).and_then(|n| n.rsplit('.').next()),
+                    Some(
+                        "Biome" | "FloodWithLava" | "NotPresent" | "ReadOnly" | "Populate" | "Void"
+                    )
+                ) {
+                    pending.insert(format!("layer {id} has no dedicated exporter"));
+                }
+            }
+            let writer = AnvilWriter {
+                custom_biomes: project.custom_biomes.clone(),
+            };
+            let stats = export_regions(&mut factory, None, &mut palette, &mut [], |region, p| {
+                writer.write_region(&dir, region, p, time.as_secs() as u32)
+            })?;
+            dimensions.insert(a.dim, stats);
+        }
+        let mut gz = GzEncoder::new(
+            File::create(path.join("level.dat"))?,
+            Compression::default(),
+        );
+        fastnbt::to_writer(&mut gz, &level)?;
+        gz.finish()?;
+        Ok(ExportReport {
+            dimensions,
+            pending,
+        })
+    }
+}

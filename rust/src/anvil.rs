@@ -6,7 +6,7 @@ use std::{
     path::Path,
 };
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-fn dimension(kind: &str, preset: &str, settings: &str, seed: i64) -> Value {
+pub(crate) fn dimension(kind: &str, preset: &str, settings: &str, seed: i64) -> Value {
     let source = if kind == "minecraft:the_end" {
         nbt!({"type":kind,"seed":seed})
     } else {

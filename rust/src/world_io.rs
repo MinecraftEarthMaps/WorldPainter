@@ -37,10 +37,10 @@ pub struct World2 {
     pub stream: Stream,
 }
 impl Stream {
-    fn string_field(&self, h: Handle, name: &str) -> Option<&str> {
+    pub(crate) fn string_field(&self, h: Handle, name: &str) -> Option<&str> {
         self.text(self.reference(h, name))
     }
-    fn int(&self, h: Handle, name: &str, default: i32) -> i32 {
+    pub(crate) fn int(&self, h: Handle, name: &str, default: i32) -> i32 {
         self.number(h, name).map_or(default, |n| n as i32)
     }
     pub fn entries(&self, h: Handle) -> Result<Vec<(Handle, Handle)>> {
