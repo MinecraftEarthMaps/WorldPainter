@@ -62,9 +62,9 @@ impl World2 {
         if s.legacy_world(self.source) {
             return Ok(0);
         }
-        if s.int(self.source, "wpVersion", 0) < 6
-            && s.reference(self.source, "platform") == crate::object_stream::Handle::default()
-        {
+        // World2.readObject replaces the platform at version six, even
+        // when a stream also carries a newer platform field.
+        if s.int(self.source, "wpVersion", 0) < 6 {
             return Ok(match s.int(self.source, "version", 0) {
                 0x4abc => 0,
                 0x4abd => 1343,
@@ -212,14 +212,19 @@ impl World2 {
             nbt!({"Id":version,"Name":"WorldPainter","Snapshot":1i8}),
         );
         data.insert("MapHeight".into(), Value::Int(max_height));
-        let mode =
-            s.string_field(w, "gameTypeObj")
-                .unwrap_or_else(|| match s.int(w, "gameType", 0) {
-                    1 => "CREATIVE",
-                    2 => "ADVENTURE",
-                    3 => "HARDCORE",
-                    _ => "SURVIVAL",
-                });
+        let wp = s.int(w, "wpVersion", 0);
+        let mode = if wp < 6 {
+            match s.int(w, "gameType", 0) {
+                1 => "CREATIVE",
+                2 => "ADVENTURE",
+                3 => "HARDCORE",
+                // World2 resets the old -1 sentinel to survival.
+                -1 | 0 => "SURVIVAL",
+                other => return Err(format!("invalid legacy game type {other}").into()),
+            }
+        } else {
+            s.string_field(w, "gameTypeObj").unwrap_or("SURVIVAL")
+        };
         let hard = mode == "HARDCORE";
         let game = match mode {
             "CREATIVE" => 1,
@@ -232,7 +237,7 @@ impl World2 {
             "Difficulty".into(),
             Value::Byte(if hard {
                 3
-            } else if s.int(w, "wpVersion", 0) < 2 {
+            } else if wp < 2 {
                 2
             } else {
                 s.int(w, "difficulty", 2) as i8
@@ -245,7 +250,13 @@ impl World2 {
             "allowCommands".into(),
             Value::Byte((!hard && s.int(w, "allowCheats", 0) != 0) as i8),
         );
-        let border = s.reference(w, "borderSettings");
+        // Older streams get a fresh BorderSettings with the defaults
+        // already supplied by anvil::level.
+        let border = if wp < 4 {
+            Handle::default()
+        } else {
+            s.reference(w, "borderSettings")
+        };
         for (key, field) in [
             ("BorderCenterX", "centreX"),
             ("BorderCenterZ", "centreY"),
