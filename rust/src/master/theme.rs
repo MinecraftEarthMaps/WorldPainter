@@ -85,11 +85,18 @@ impl Theme {
         }
         let mut levels = Vec::new();
         let discrete = s.entries(s.reference(h, "discreteValues"))?;
+        let mut occurrences = BTreeMap::<Layer, usize>::new();
         for (filter, key) in s.entries(s.reference(h, "layerMap"))? {
             let &(layer, _) = w
                 .layers
                 .get(s.layer_id(key)?)
                 .ok_or("unregistered tile factory theme layer")?;
+            // initCaches appends one row per filter, including the filters
+            // we can evaluate ourselves. Track the corresponding occurrence
+            // when recovering levels for a filter supplied by a plugin.
+            let occurrence = occurrences.entry(layer).or_default();
+            let row = *occurrence;
+            *occurrence += 1;
             // SimpleTheme.readObject rebuilds these levels per filter. Multiple
             // height bands can target the same layer, so a lookup by layer
             // alone can silently reuse the wrong band's values.
@@ -140,7 +147,12 @@ impl Theme {
                     ("layerCache", "layerLevelCache"),
                     ("bitLayerCache", "bitLayerLevelCache"),
                 ] {
-                    if let Some(i) = s.elements(s.reference(h, names)).position(|v| v == key) {
+                    if let Some((i, _)) = s
+                        .elements(s.reference(h, names))
+                        .enumerate()
+                        .filter(|&(_, v)| v == key || s.layer_id(v).ok() == s.layer_id(key).ok())
+                        .nth(row)
+                    {
                         if let Some(Node::PrimitiveArray(b'I', bytes)) =
                             s.elements(s.reference(h, values)).nth(i).map(|v| s.node(v))
                         {
