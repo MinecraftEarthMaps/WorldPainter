@@ -144,7 +144,10 @@ impl Ceiling<'_> {
                 land_area: 0,
                 water_area: 0,
             });
-        for (column, ceiling) in dest.columns.iter_mut().zip(&source.columns) {
+        let track_entities =
+            !source.nbt.block_entities.is_empty() || !dest.nbt.block_entities.is_empty();
+        let mut moved = std::collections::BTreeSet::new();
+        for (index, (column, ceiling)) in dest.columns.iter_mut().zip(&source.columns).enumerate() {
             for i in usize::from(!bottomless && !(span == 1 && overwrite_top))..span {
                 let old = p.properties(column[i]);
                 let top = overwrite_top && i == span - 1;
@@ -161,24 +164,43 @@ impl Ceiling<'_> {
                     }
                 {
                     column[i] = id;
+                    if track_entities && new.tile_entity {
+                        // mergeCeilingChunk visits Y, X, Z in that order.
+                        moved.insert((
+                            min + i as i32,
+                            source.x * 16 + (index as i32 & 15),
+                            source.z * 16 + (index as i32 >> 4),
+                        ));
+                    }
                 }
             }
         }
         flip_entities(&mut source, self.height + min - 1, (0, 0));
         dest.nbt.entities.append(&mut source.nbt.entities);
-        for tag in source.nbt.block_entities {
-            if let Value::Compound(fields) = &tag {
-                if let (Some(Value::Int(x)), Some(Value::Int(y)), Some(Value::Int(z))) =
-                    (fields.get("x"), fields.get("y"), fields.get("z"))
-                {
-                    if (min..self.height).contains(y)
-                        && p.properties(dest.material((x & 15) as usize, *y, (z & 15) as usize))
-                            .tile_entity
-                    {
-                        dest.nbt.block_entities.push(tag);
-                    }
+        if !moved.is_empty() {
+            // moveEntityTileData replaces the destination tag only where
+            // the incoming block won the collision, even if its NBT is absent.
+            let position = |tag: &Value| {
+                let Value::Compound(fields) = tag else {
+                    return None;
+                };
+                let [Some(Value::Int(y)), Some(Value::Int(x)), Some(Value::Int(z))] =
+                    ["y", "x", "z"].map(|k| fields.get(k))
+                else {
+                    return None;
+                };
+                Some((*y, *x, *z))
+            };
+            dest.nbt
+                .block_entities
+                .retain(|tag| !position(tag).is_some_and(|pos| moved.contains(&pos)));
+            let mut incoming = std::collections::BTreeMap::new();
+            for tag in source.nbt.block_entities {
+                if let Some(pos) = position(&tag).filter(|pos| moved.contains(pos)) {
+                    incoming.entry(pos).or_insert(tag);
                 }
             }
+            dest.nbt.block_entities.extend(incoming.into_values());
         }
         Ok(())
     }
