@@ -212,6 +212,9 @@ impl Graph {
             self.s.nodes[h.0] = self.s.node(*layer).clone();
             return Ok(());
         }
+        // Descriptor binding fills in Java's zero values, so distinguish a
+        // missing synthetic scale from an explicit one before binding.
+        let default_scale = self.s.field(h, "scale").is_none();
         let new = self.object(&name, &[])?;
         let Node::Object { fields, .. } = std::mem::replace(&mut self.s.nodes[h.0], Node::Null)
         else {
@@ -230,12 +233,15 @@ impl Graph {
             self.s.set_field(h, "type", Ref(self.get(ty)?))?;
         }
         if name == "org.pepsoft.worldpainter.MixedMaterial" {
+            if default_scale {
+                self.s.set_field(h, "scale", Float(1.0))?;
+            }
             if self.s.reference(h, "name") == Handle::default() {
                 let text = self.text("Layer material");
                 self.s.set_field(h, "name", Ref(text))?;
             }
         }
-        if name == "org.pepsoft.worldpainter.MixedMaterial$Row" {
+        if name == "org.pepsoft.worldpainter.MixedMaterial$Row" && default_scale {
             self.s.set_field(h, "scale", Float(1.0))?;
         }
         if self

@@ -28,7 +28,7 @@ class WorldSchemas {
                     org.pepsoft.worldpainter.layers.plants.PlantLayer.PlantSettings[].class}) {
                 emit(c.getName(), c);
             }
-            for (String name : ("World2 Dimension Tile history.HistoryEntry MixedMaterial MixedMaterial$Row MixedMaterial$Mode "
+            for (String name : ("World2 Dimension Tile NoiseSettings history.HistoryEntry MixedMaterial MixedMaterial$Row MixedMaterial$Mode "
                     + "layers.Layer$DataSize layers.plants.PlantLayer layers.plants.PlantLayer$PlantSettings "
                     + "layers.groundcover.GroundCoverLayer layers.groundcover.GroundCoverLayer$LayerAnchor "
                     + "layers.groundcover.GroundCoverLayer$EdgeShape layers.Bo2Layer layers.bo2.Bo2ObjectTube "

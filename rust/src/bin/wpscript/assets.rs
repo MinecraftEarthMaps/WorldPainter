@@ -3,6 +3,7 @@ use super::mapping;
 use flate2::read::GzDecoder;
 use serde_json::{json, Value};
 use std::{collections::HashMap, fs};
+use wp_slope::world_io::script_material::CoverChanges;
 use wp_slope::{anvil::Result, object_stream::Stream, tile::Layer, world_io::World2};
 
 use wp_slope::world_io::scripted::Plants;
@@ -10,6 +11,12 @@ use wp_slope::world_io::scripted::{GenericObject, ObjectLayer};
 enum Source {
     Objects(ObjectLayer, Vec<GenericObject>, Vec<usize>),
     Plants(Plants),
+    Cover {
+        id: String,
+        name: String,
+        material: String,
+        colour: i32,
+    },
     Builtin(Layer),
     Project(usize, Layer),
     File(Vec<u8>),
@@ -17,8 +24,7 @@ enum Source {
 pub struct LayerAsset {
     source: Source,
     bound: HashMap<usize, Layer>,
-    thickness: Option<i32>,
-    width: Option<i32>,
+    edits: std::collections::BTreeMap<String, CoverChanges>,
 }
 impl LayerAsset {
     pub fn objects(
@@ -36,8 +42,7 @@ impl LayerAsset {
         Ok(Self {
             source: Source::Objects(config, objects, order),
             bound: HashMap::new(),
-            thickness: None,
-            width: None,
+            edits: Default::default(),
         })
     }
     pub fn update_objects(&mut self, worlds: &mut [World2], config: ObjectLayer) -> Result<()> {
@@ -54,8 +59,7 @@ impl LayerAsset {
         Self {
             source: Source::Plants(config),
             bound: HashMap::new(),
-            thickness: None,
-            width: None,
+            edits: Default::default(),
         }
     }
     pub fn update_plants(&mut self, worlds: &mut [World2], config: Plants) -> Result<()> {
@@ -94,6 +98,10 @@ impl LayerAsset {
                 material["index"] = json!(terrains.len());
                 terrains.push(writer.finish()?);
                 info["cover"] = super::host::cover_info(&s, h, material);
+            } else if s.class_name(h)
+                == Some("org.pepsoft.worldpainter.layers.groundcover.GroundCoverLayer")
+            {
+                info["cover"] = super::host::cover_info(&s, h, Value::Null);
             }
             (Source::File(bytes), info)
         } else {
@@ -122,8 +130,7 @@ impl LayerAsset {
             Self {
                 source,
                 bound: HashMap::new(),
-                thickness: None,
-                width: None,
+                edits: Default::default(),
             },
             info,
         ))
@@ -137,32 +144,47 @@ impl LayerAsset {
                 config,
                 &order.iter().map(|&i| &objects[i]).collect::<Vec<_>>(),
             )?,
+            Source::Cover {
+                id,
+                name,
+                material,
+                colour,
+            } => world.new_cover(id, name, material, *colour)?,
             Source::Plants(config) => world.plant_layer(config, None)?,
             Source::Builtin(l) => *l,
             Source::Project(i, l) if *i == id => *l,
             Source::Project(..) => return Err("layer belongs to another world".into()),
             Source::File(data) => world.import_layer(data)?,
         };
-        if self.thickness.is_some() || self.width.is_some() {
-            world.set_cover_parameters(layer, self.thickness, self.width)?;
+        for edit in self.edits.values() {
+            world.update_cover(layer, edit)?;
         }
         self.bound.insert(id, layer);
         Ok(layer)
     }
-    pub fn set(&mut self, worlds: &mut [World2], key: &str, value: i32) -> Result<()> {
-        match key {
-            "thickness" => self.thickness = Some(value),
-            "edgeWidth" => self.width = Some(value),
-            _ => return Err("invalid layer property".into()),
+    pub fn cover(id: String, name: String, material: String, colour: i32, bytes: Vec<u8>) -> Self {
+        let edit = CoverChanges {
+            material: Some(bytes),
+            ..Default::default()
+        };
+        Self {
+            source: Source::Cover {
+                id,
+                name,
+                material,
+                colour,
+            },
+            bound: HashMap::new(),
+            edits: std::collections::BTreeMap::from([("material".into(), edit)]),
         }
+    }
+    pub fn set(&mut self, worlds: &mut [World2], key: &str, edit: CoverChanges) -> Result<()> {
         for (&i, &layer) in &self.bound {
-            worlds[i].set_cover_parameters(layer, self.thickness, self.width)?;
+            worlds[i].update_cover(layer, &edit)?;
         }
+        self.edits.insert(key.into(), edit);
         Ok(())
     }
-}
-
-impl LayerAsset {
     pub fn project_key(&self) -> Option<(usize, Layer)> {
         if let Source::Project(wi, key) = self.source {
             Some((wi, key))
@@ -195,8 +217,7 @@ impl LayerAsset {
         assets.push(Self {
             source,
             bound: HashMap::from([(wi, key)]),
-            thickness: None,
-            width: None,
+            edits: Default::default(),
         });
         assets.len() - 1
     }

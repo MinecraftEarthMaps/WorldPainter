@@ -98,7 +98,6 @@ globalThis.print = (...args) => __print(args.join(" "));
     }
     const coordinates = (x,y) => typeof x === "object" ? [Number(x.x),Number(x.y)] : [Number(x),Number(y)];
     const layerHandles = new Map();
-    const populate = wrapLayer(call("getLayer", null, "Populate", null));
     function readOnlyList(values) {
         return Object.freeze(ArrayList.from(values));
     }
@@ -466,22 +465,29 @@ globalThis.print = (...args) => __print(args.join(" "));
     }
     const worldMaterials = new WeakMap();
     const MaterialMode = enumType(["SIMPLE","BLOBS","NOISE","LAYERED"]);
-    function mixedMaterial(m) {
-        if (m == null) return null;
-        let rows;
-        function getRows() {
-            if (!rows) {
-                if (m.material) rows = [{material:m.material,occurrence:3,scale:1}];
-                else rows = call("materialRows",m.reference,m.index).map(({state,occurrence,scale}) => {
-                    const [name,props] = state.split("[");
-                    const properties = props ? Object.fromEntries(props.slice(0,-1).split(",").map(p => p.split("="))) : {};
-                    return {material:Material.get(name.includes(":") ? name : "minecraft:"+name,properties),occurrence,scale};
-                });
+    function mixedMaterial(m,rows) {
+        if (m == null || m instanceof MixedMaterial) return m;
+        Object.setPrototypeOf(m,MixedMaterial.prototype);
+        const variation = NoiseSettings.from(m.variation);
+        let id;
+        function getId() {
+            if (id === undefined) {
+                const value = call("materialId",m.reference,m.index);
+                id = value == null ? null : Object.freeze({toString:()=>value,equals: other => String(other) === value});
             }
-            return rows;
+            return id;
+        }
+        function getMaterial(seed,x,y,z) {
+            if (m.getMode() === MaterialMode.SIMPLE) return getRows()[0].material;
+            return stateMaterial(call("sampleMaterial",m.reference,m.index,String(seed),[Number(x)|0,Number(y)|0,Math.fround(z)]));
+        }
+        function getRows() {
+            return rows ??= call("materialRows",m.reference,m.index).map(({state,occurrence,scale}) =>
+                new MaterialRow(stateMaterial(state),occurrence,scale));
         }
         return Object.assign(m,{
-            getRows, getSingleMaterial: () => m.getMode() === MaterialMode.SIMPLE ? getRows()[0].material : null,
+            getId,getMaterial,"getMaterial(long,int,int,int)":getMaterial,"getMaterial(long,int,int,float)":getMaterial,
+            getRows, getVariation: () => variation, getSingleMaterial: () => m.getMode() === MaterialMode.SIMPLE ? getRows()[0].material : null,
             getPatternHeight: () => m.getMode() === MaterialMode.LAYERED ? getRows().reduce((n,r) => n+r.occurrence,0) : 0,
             getScale: () => m.scale ?? 1, isRepeat: () => !!m.repeat,
             getLayerXSlope: () => m.xSlope ?? 0, getLayerYSlope: () => m.ySlope ?? 0,
@@ -702,9 +708,95 @@ globalThis.print = (...args) => __print(args.join(" "));
     }
     const EdgeShape = enumType(["SHEER","LINEAR","SMOOTH","ROUNDED"]);
     const LayerAnchor = enumType(["BEDROCK","TERRAIN","TOP_OF_LAYER"]);
+    class GroundCoverLayer {
+        constructor(name,material,paint) {
+            if (!(material instanceof MixedMaterial)) throw new TypeError("Expected MixedMaterial");
+            const colour = paint == null ? -1 : paint.getRGB();
+            const {id,index} = call("newCover",String(name),material,colour);
+            return wrapLayer({name:String(name),id,index,size:"BIT",priority:30,
+                description:"a layer of "+material.getName()+" on top of the terrain",
+                cover:{material,colour,biome:-1,opacity:1,hide:false,export:true,palette:"Custom Layers",paletteIndex:null,
+                    anchor:"TERRAIN",shape:"SHEER",smooth:false,noise:null,width:1,thickness:1}});
+        }
+        getType() { return "Ground Cover"; }
+        getPaint() { return new Color(this.cover.colour); }
+        setPaint(paint) { this.update("colour",paint == null ? -1 : paint.getRGB()); }
+        getOpacity() { return this.cover.opacity; }
+        setOpacity(n) {
+            n = Math.fround(n);
+            if (!(n >= 0 && n <= 1)) throw new RangeError("Invalid opacity");
+            this.update("opacity",n);
+        }
+        getBiome() { return this.cover.biome; }
+        setBiome(i) { this.update("biome",Number(i)|0); }
+        getPalette() { return this.cover.palette; }
+        setPalette(palette) { this.update("palette",palette == null ? null : String(palette)); }
+        getPaletteIndex() { return this.cover.paletteIndex; }
+        setPaletteIndex(i) { this.update("paletteIndex",i == null ? null : Number(i)|0); }
+        isExport() { return this.cover.export; }
+        setExport(value) { this.update("export",!!value); }
+        isHide() { return this.cover.hide; }
+        setHide(value) { this.update("hide",!!value); }
+        clone() {
+            const copy = new GroundCoverLayer(this.name,this.getMaterial().clone(),this.getPaint());
+            copy.setThickness(this.getThickness());
+            copy.setEdgeWidth(this.getEdgeWidth());
+            copy.setLayerAnchor(this.getLayerAnchor());
+            copy.setEdgeShape(this.getEdgeShape());
+            copy.setSmooth(this.isSmooth());
+            copy.setNoiseSettings(this.getNoiseSettings()?.clone() ?? null);
+            copy.setExportIndex(this.getExportIndex());
+            copy.setExport(this.isExport());
+            copy.setBiome(this.getBiome());
+            copy.setPalette(this.getPalette());
+            copy.setPaletteIndex(this.getPaletteIndex());
+            copy.setOpacity(this.getOpacity());
+            return copy;
+        }
+        getLayerAnchor() { return LayerAnchor.valueOf(this.cover.anchor); }
+        getEdgeShape() { return EdgeShape.valueOf(this.cover.shape); }
+        getNoiseSettings() { return this.cover.noise; }
+        getExportIndex() { return this.cover.exportIndex ?? null; }
+        isSmooth() { return this.cover.smooth; }
+        getMaterial() { return this.cover.material; }
+        getThickness() { return this.cover.thickness; }
+        getEdgeWidth() { return this.cover.width; }
+        update(key,value) {
+            call("layerProperty",this.index,key,value);
+            this.cover[key === "edgeWidth" ? "width" : key] = value;
+        }
+        setMaterial(material) {
+            if (!(material instanceof MixedMaterial)) throw new TypeError("Expected MixedMaterial");
+            this.update("material",material);
+        }
+        setExportIndex(i) { this.update("exportIndex",i == null ? null : Number(i)|0); }
+        setLayerAnchor(a) { this.update("anchor",LayerAnchor.valueOf(a).name()); }
+        setEdgeShape(shape) { this.update("shape",EdgeShape.valueOf(shape).name()); }
+        setSmooth(value) { this.update("smooth",!!value); }
+        setEdgeWidth(width) { this.update("edgeWidth",Number(width)|0); }
+        setNoiseSettings(value) {
+            if (value != null && !(value instanceof NoiseSettings)) throw new TypeError("Expected NoiseSettings");
+            const previous = this.cover.noise;
+            this.update("noise",value ?? null);
+            previous?.listeners.delete(this);
+            this.observeNoise();
+        }
+        observeNoise() {
+            this.cover.noise?.listeners.set(this,n => this.update("noise",n));
+        }
+        setName(value) {
+            call("layerProperty",this.index,"name",String(value));
+            this.name = String(value);
+            this.describe();
+        }
+        setThickness(n) { this.update("thickness",Number(n)|0); this.describe(); }
+        describe() { this.description = "a "+this.cover.thickness+" block layer of "+this.name+" on top of the terrain"; }
+    }
+    GroundCoverLayer.LayerAnchor = LayerAnchor;
+    GroundCoverLayer.EdgeShape = EdgeShape;
     function wrapLayer(data) {
         let layer = layerHandles.get(data.index);
-        if (layer && (layer instanceof PlantLayer || layer instanceof Bo2Layer)) return layer;
+        if (layer instanceof PlantLayer || layer instanceof Bo2Layer || layer instanceof GroundCoverLayer) return layer;
         if (!layer) {
             layer = {index:data.index};
             layerHandles.set(data.index,layer);
@@ -720,26 +812,13 @@ globalThis.print = (...args) => __print(args.join(" "));
         layer.toString = () => layer.name;
         layer.equals = other => other?.getId?.() === layer.getId();
         if (layer.cover) {
-            const material = mixedMaterial(layer.cover.material);
-            layer.getLayerAnchor = () => LayerAnchor.valueOf(layer.cover.anchor);
-            layer.getEdgeShape = () => EdgeShape.valueOf(layer.cover.shape);
-            layer.isSmooth = () => layer.cover.smooth;
-            layer.getType = () => "Ground Cover";
-            layer.getMaterial = () => material;
-            layer.getThickness = () => layer.cover.thickness;
-            layer.getEdgeWidth = () => layer.cover.width;
+            Object.setPrototypeOf(layer,GroundCoverLayer.prototype);
+            layer.cover.material = layer.cover.legacy
+                ? MixedMaterial.create(platforms[1],stateMaterial(layer.cover.legacy))
+                : mixedMaterial(layer.cover.material);
+            layer.cover.noise = NoiseSettings.from(layer.cover.noise);
+            layer.observeNoise();
         }
-        layer.setThickness = n => {
-            call("layerProperty",layer.index,"thickness",Number(n));
-            if (layer.cover) {
-                layer.cover.thickness = Number(n);
-                layer.description = "a "+n+" block layer of "+layer.name+" on top of the terrain";
-            }
-        };
-        layer.setEdgeWidth = n => {
-            call("layerProperty",layer.index,"edgeWidth",Number(n));
-            if (layer.cover) layer.cover.width = Number(n);
-        };
         return layer;
     }
     // Filter.and prepends the argument. CombinedFilter.and appends it.
@@ -1055,20 +1134,153 @@ globalThis.print = (...args) => __print(args.join(" "));
         getBlue() { return this.rgb&255; }
         getAlpha() { return this.alpha; }
     }
-    const Material = {
-        get(name, properties, ...rest) {
+    for (const [name,rgb] of Object.entries({white:0xffffff,lightGray:0xc0c0c0,gray:0x808080,darkGray:0x404040,
+        black:0,red:0xff0000,pink:0xffafaf,orange:0xffc800,yellow:0xffff00,green:0x00ff00,
+        magenta:0xff00ff,cyan:0x00ffff,blue:0x0000ff})) {
+        Color[name] = Color[name.replace(/Gray$/,"_Gray").toUpperCase()] = new Color(rgb);
+    }
+    class NoiseSettings {
+        constructor(seed=0,range=0,roughness=0,scale=1) {
+            this.seed = BigInt(seed);
+            this.range = Number(range)|0;
+            this.roughness = Number(roughness)|0;
+            this.scale = Math.fround(scale);
+            this.listeners = new Map();
+        }
+        static from(n) {
+            if (n == null || n instanceof NoiseSettings) return n ?? null;
+            return new NoiseSettings(n.seed,n.range,n.roughness,n.scale);
+        }
+        toJSON() { return {seed:String(this.seed),range:this.range,roughness:this.roughness,scale:this.scale}; }
+        clone() { return new NoiseSettings(this.seed,this.range,this.roughness,this.scale); }
+        equals(n) {
+            return n instanceof NoiseSettings && n.range === this.range &&
+                n.roughness === this.roughness && Object.is(n.scale,this.scale);
+        }
+    }
+    for (const [name,cast] of Object.entries({Seed:BigInt,Range:n=>n|0,Roughness:n=>n|0,Scale:Math.fround})) {
+        const key = name.toLowerCase();
+        NoiseSettings.prototype["get"+name] = function() { return this[key]; };
+        NoiseSettings.prototype["set"+name] = function(value) {
+            this[key] = cast(value);
+            for (const notify of this.listeners.values()) notify(this);
+        };
+    }
+    const materialCache = new Map(), numberedMaterials = new Map();
+    function parseProperties(text) {
+        return text ? Object.fromEntries(text.split(",").map(p => p.split("="))) : {};
+    }
+    function stateMaterial(state) {
+        const [name,props] = state.split("[");
+        return Material.get(name.includes(":") ? name : "minecraft:"+name,parseProperties(props?.slice(0,-1)));
+    }
+    class Material {
+        static get(name, properties, ...rest) {
+            if (typeof name === "number") {
+                const data = Number(properties ?? 0);
+                return numberedMaterials.get(name+":"+data) ?? stateMaterial(call("legacyMaterial",name,data));
+            }
             if (typeof properties === "string") {
                 const pairs = [properties, ...rest];
                 properties = {};
-                for (let i=0; i<pairs.length; i+=2) properties[pairs[i]] = String(pairs[i+1]);
+                if (pairs.length % 2) throw new Error("Missing property value");
+                for (let i=0;i<pairs.length;i+=2) properties[pairs[i]] = pairs[i+1];
             }
-            return {name, properties: properties ?? {}, getName: () => name};
+            const entries = properties instanceof Map ? Array.from(properties) : Object.entries(properties ?? {});
+            const props = Object.fromEntries(entries.map(([k,v]) => [String(k),String(v)]).sort());
+            const key = JSON.stringify([name,props]);
+            if (!materialCache.has(key)) materialCache.set(key,new Material(name,props));
+            return materialCache.get(key);
         }
-    };
-    Material["get(java.lang.String,java.util.Map)"] = Material.get;
-    const MixedMaterial = {Mode:MaterialMode,create(name, material) {
-        return mixedMaterial({name, material});
-    }};
+        constructor(name,properties) {
+            this.name = String(name);
+            this.properties = Object.freeze(properties);
+            const split = this.name.indexOf(":");
+            this.simpleName = this.name.slice(split+1);
+            this.namespace = split < 0 ? "minecraft" : this.name.slice(0,split);
+            this.modded = this.namespace !== "minecraft";
+            this.blockType = this.data = -1;
+        }
+        toJSON() { return {name:this.name,properties:this.properties}; }
+        getName() { return this.name; }
+        getProperties() { return Object.keys(this.properties).length ? stringMap(this.properties) : null; }
+        getProperty(key) { return this.properties[key] ?? null; }
+        isPropertySet(key) { return Object.hasOwn(this.properties,key); }
+        withProperty(key,value) { return Material.get(this.name,{...this.properties,[key]:String(value)}); }
+        withoutProperty(key) { const props = {...this.properties}; delete props[key]; return Material.get(this.name,props); }
+        isNamed(name) { return this.name === name; }
+        isNotNamed(name) { return !this.isNamed(name); }
+        isNamedSameAs(other) { return this.isNamed(other.name); }
+        isNotNamedSameAs(other) { return !this.isNamedSameAs(other); }
+        isNamedOneOf(...names) {
+            if (names.length === 1 && typeof names[0] !== "string") names = Array.from(names[0]);
+            return names.includes(this.name);
+        }
+        isNotNamedOneOf(...names) { return !this.isNamedOneOf(...names); }
+        equals(other) { return this === other; }
+        toString() {
+            if (this.label != null) return this.label;
+            const parts = Object.entries(this.properties).filter(([,v]) => v !== "false" && v !== "0")
+                .map(([k,v]) => v === "true" ? k : k+": "+v);
+            return (this.modded ? this.name : this.simpleName)+(parts.length ? "("+parts.join(", ")+")" : "");
+        }
+        toLegacyString() { return this.legacyLabel ?? this.toString(); }
+    }
+    for (const row of call("materialCatalog").trimEnd().split("\n")) {
+        const [key,name,props,id,data,colour,label,legacyLabel] = row.split("\t");
+        const material = Material.get(name,parseProperties(props));
+        Object.assign(material,{blockType:Number(id),data:Number(data),colour:Number(colour),label,legacyLabel});
+        Material[key] = material;
+        if (material.blockType >= 0) numberedMaterials.set(id+":"+data,material);
+    }
+    for (const sig of ["java.lang.String,java.util.Map","int","int,int","java.lang.String,java.lang.Object[]"])
+        Material["get("+sig+")"] = Material.get;
+    class MaterialRow {
+        constructor(material,count,scale) {
+            this.material = material;
+            this.occurrence = Number(count)|0;
+            this.scale = Math.fround(scale);
+            Object.freeze(this);
+        }
+        toString() { return String(this.material); }
+        equals(other) {
+            return this.material === other?.material && this.occurrence === other.occurrence && Object.is(this.scale,other.scale);
+        }
+    }
+    class MixedMaterial {
+        constructor(name,input,biome,colour,...options) {
+            const single = input instanceof MaterialRow;
+            const rows = single ? [input] : Array.from(input);
+            const mode = single ? "SIMPLE" : options.length === 0 ? "NOISE" : options.length === 1 ? "BLOBS" : "LAYERED";
+            if (single ? options.length : ![0,1,4].includes(options.length)) throw new Error("Invalid MixedMaterial constructor");
+            const layered = mode === "LAYERED";
+            const data = {name:String(name),biome:Number(biome)|0,colour:colour == null ? null : Number(colour)|0,mode,
+                scale:mode === "BLOBS" ? Math.fround(options[0]) : 1,
+                variation:layered ? options[0] : null, xSlope:layered ? Number(options[1]) : 0,
+                ySlope:layered ? Number(options[2]) : 0, repeat:layered && !!options[3]};
+            data.index = call("mixedMaterial",{...data,rows});
+            return mixedMaterial(data,rows);
+        }
+        equals(other) {
+            return this === other || (other instanceof MixedMaterial && !!this.getId()?.equals(other.getId()));
+        }
+        clone() {
+            const name = this.name.startsWith("Copy of ") ? this.name : "Copy of "+this.name;
+            const rows = this.getRows();
+            const args = [name,this.getMode() === MaterialMode.SIMPLE ? rows[0] : rows,this.getBiome(),this.getColour()];
+            if (this.getMode() === MaterialMode.BLOBS) args.push(this.getScale());
+            if (this.getMode() === MaterialMode.LAYERED)
+                args.push(this.getVariation()?.clone() ?? null,this.getLayerXSlope(),this.getLayerYSlope(),this.isRepeat());
+            return new MixedMaterial(...args);
+        }
+        static create(name,material) {
+            if (typeof material === "number") material = Material.get(material);
+            if (name?.id) name = platforms.indexOf(name) >= 2 ? material.toString() : material.toLegacyString();
+            return new MixedMaterial(name,new MaterialRow(material,3,1),-1,null);
+        }
+    }
+    MixedMaterial.Row = MaterialRow;
+    MixedMaterial.Mode = MaterialMode;
     // Plants.ALL_PLANTS indices are persisted in PlantLayer.settings.
     const plantNames = call("plantNames");
     const Plants = {ALL_PLANTS: plantNames.map(name => ({name}))};
@@ -1391,6 +1603,7 @@ globalThis.print = (...args) => __print(args.join(" "));
         }
     }
     TileRenderer.LightOrigin = Object.fromEntries(["NORTHWEST","NORTHEAST","SOUTHEAST","SOUTHWEST","ABOVE"].map(k => [k,k]));
+    const populate = wrapLayer(call("getLayer", null, "Populate", null));
     const types = new Map([
         ["org.pepsoft.worldpainter.GameType", GameType],
         ["org.pepsoft.worldpainter.World2", {BorderSettings}],
@@ -1414,6 +1627,7 @@ globalThis.print = (...args) => __print(args.join(" "));
         ["java.util.HashMap", HashMap],
         ["java.util.LinkedHashMap", HashMap],
         ["org.pepsoft.worldpainter.layers.Layer$DataSize", LayerDataSize],
+        ["org.pepsoft.worldpainter.layers.groundcover.GroundCoverLayer",GroundCoverLayer],
         ["org.pepsoft.worldpainter.layers.groundcover.GroundCoverLayer$LayerAnchor", LayerAnchor],
         ["org.pepsoft.worldpainter.layers.groundcover.GroundCoverLayer$EdgeShape", EdgeShape],
         ["javax.vecmath.Point3i", Point3i],
@@ -1438,6 +1652,8 @@ globalThis.print = (...args) => __print(args.join(" "));
         ["org.pepsoft.worldpainter.exporting.WorldExportSettings",WorldExportSettings],
         ["org.pepsoft.worldpainter.exporting.WorldExportSettings$Step",ExportStep],
         ["org.pepsoft.minecraft.Material", Material],
+        ["org.pepsoft.worldpainter.NoiseSettings",NoiseSettings],
+        ["org.pepsoft.worldpainter.MixedMaterial$Row",MaterialRow],
         ["org.pepsoft.worldpainter.MixedMaterial", MixedMaterial],
         ["org.pepsoft.worldpainter.MixedMaterial$Mode", MaterialMode],
         ["org.pepsoft.worldpainter.layers.plants.Plants", Plants],
@@ -1470,10 +1686,31 @@ globalThis.print = (...args) => __print(args.join(" "));
     })) {
         types.set("org.pepsoft.worldpainter.layers."+name, {INSTANCE:wrapLayer(call("getLayer",null,label,null))});
     }
+    const arrayTypes = new Map(Object.entries({
+        "byte[]":Int8Array,"short[]":Int16Array,"int[]":Int32Array,"long[]":BigInt64Array,
+        "float[]":Float32Array,"double[]":Float64Array,"char[]":Uint16Array
+    }));
+    function arrayType(name) {
+        if (!arrayTypes.has(name)) {
+            const component = name.slice(0,-2);
+            if (!types.has(component) && !["boolean","java.lang.Object","java.lang.String"].includes(component))
+                throw new Error("Unknown array component "+component);
+            const isBoolean = component === "boolean";
+            arrayTypes.set(name,class extends Array {
+                constructor(n=0) { super(n); this.fill(isBoolean ? false : null); }
+                static get [Symbol.species]() { return Array; }
+            });
+        }
+        return arrayTypes.get(name);
+    }
+    for (const [name,type] of types) {
+        if (typeof type === "function" && !Object.hasOwn(type,"class")) Object.defineProperty(type,"class",{value:type});
+    }
     globalThis.java = {lang: {System, Integer, reflect: {Array: {
         newInstance(type, n) {
-            if (type !== "int") throw new Error("Unsupported array type " + type);
-            return new Int32Array(n);
+            if (typeof type === "string") return new (arrayType(type+"[]"))(n);
+            for (const [name,cls] of types) if (type === cls) return new (arrayType(name+"[]"))(n);
+            throw new Error("Unsupported array type " + type);
         }
     }}}, io: {File}};
     // Nashorn exposes registered classes by fully qualified package paths too.
@@ -1484,7 +1721,13 @@ globalThis.print = (...args) => __print(args.join(" "));
         for (const part of path) parent = (parent[part] ??= {});
         parent[key] = type;
     }
-    globalThis.Java = {from: values => Array.from(values), type(name) {
+    globalThis.Java = {from: values => Array.from(values),
+        to(values,type="java.lang.Object[]") {
+            const target = typeof type === "string" ? arrayType(type) : type;
+            return target === BigInt64Array ? target.from(values,BigInt) : target.from(values);
+        },
+        type(name) {
+        if (name.endsWith("[]")) return arrayType(name);
         if (!types.has(name)) throw new Error("No native binding for " + name);
         return types.get(name);
     }};

@@ -48,7 +48,7 @@ impl Stream {
             ],
         )
     }
-    fn text_node(&mut self, v: &str) -> Handle {
+    pub(super) fn text_node(&mut self, v: &str) -> Handle {
         self.append_node(Node::Text(v.to_owned()))
     }
     pub(super) fn map_node(&mut self, items: Vec<(Handle, Handle)>) -> Handle {
@@ -102,7 +102,7 @@ impl Stream {
             ],
         )
     }
-    fn boxed_int(&mut self, n: i32) -> Handle {
+    pub(super) fn boxed_int(&mut self, n: i32) -> Handle {
         self.object("java.lang.Integer", &[("value", Number(n.into()))])
     }
 }
@@ -117,13 +117,23 @@ impl World2 {
         self.install_material(h, slot)
     }
     fn script_layer(&mut self, class: &str, name: &str, size: &str) -> Result<(Layer, Handle)> {
+        let id = format!("script:{}:{name}", self.layers.len());
+        self.script_layer_with_id(class, name, size, &id)
+    }
+    pub(super) fn script_layer_with_id(
+        &mut self,
+        class: &str,
+        name: &str,
+        size: &str,
+        id: &str,
+    ) -> Result<(Layer, Handle)> {
         let s = &mut self.stream;
         let priority = match class.rsplit('.').next() {
             Some("PlantLayer") => 35,
             Some("Bo2Layer") => 50,
             _ => 30,
         };
-        let id = s.text_node(&format!("script:{}:{name}", self.layers.len()));
+        let id = s.text_node(id);
         let name = s.text_node(name);
         let size = s.text_node(size);
         let h = s.object(

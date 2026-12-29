@@ -372,30 +372,14 @@ impl World2 {
         thickness: Option<i32>,
         width: Option<i32>,
     ) -> Result<()> {
-        let &(_, h) = self
-            .layers
-            .values()
-            .find(|(l, _)| *l == key)
-            .ok_or("unknown layer")?;
-        if !self.stream.instance_of(
-            h,
-            "org.pepsoft.worldpainter.layers.groundcover.GroundCoverLayer",
-        ) {
-            return Err("expected a GroundCoverLayer".into());
-        }
-        if let Some(n) = thickness {
-            let name = self.stream.string_field(h, "name").unwrap_or_default();
-            let description = self.stream.append_node(Node::Text(format!(
-                "a {n} block layer of {name} on top of the terrain"
-            )));
-            self.stream.set_field(h, "description", Ref(description))?;
-        }
-        for (k, n) in [("thickness", thickness), ("edgeWidth", width)] {
-            if let Some(v) = n {
-                self.stream.set_field(h, k, Number(v.into()))?;
-            }
-        }
-        Ok(())
+        self.update_cover(
+            key,
+            &super::script_material::CoverChanges {
+                thickness,
+                width,
+                ..Default::default()
+            },
+        )
     }
     pub fn layer_by_name(&self, name: &str) -> Option<Layer> {
         self.layers

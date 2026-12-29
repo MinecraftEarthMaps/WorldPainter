@@ -5,6 +5,7 @@ pub mod import;
 mod layer_settings;
 mod properties;
 mod save;
+pub mod script_material;
 pub mod scripted;
 use crate::{
     anvil::Result,

@@ -63,7 +63,13 @@ impl Paint {
     fn load(s: &Stream, h: Handle) -> Result<Self> {
         let text = |key| s.text(s.reference(h, key)).unwrap_or_default().to_owned();
         Ok(Self {
-            colour: s.number(h, "colour").unwrap_or(-1) as u32,
+            colour: if s.class_name(h)
+                == Some("org.pepsoft.worldpainter.layers.groundcover.GroundCoverLayer")
+            {
+                s.script_colour(h)
+            } else {
+                s.number(h, "colour").unwrap_or(-1)
+            } as u32,
             opacity: s.real(h, "opacity", 1.) as f32,
             pattern: pattern(s, h)?,
             order: (

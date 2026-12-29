@@ -2,12 +2,31 @@
 // Extract the public names and indices from WPCore, without running scripts.
 // java -Djava.awt.headless=true -cp 'lib/*' tools/ScriptCatalog.java src/bin/wpscript
 import java.nio.file.*;
+import java.lang.reflect.Modifier;
+import java.util.*;
+import org.pepsoft.minecraft.Material;
 import org.pepsoft.worldpainter.Terrain;
 import org.pepsoft.worldpainter.biomeschemes.StaticBiomeInfo;
 
 class ScriptCatalog {
     public static void main(String[] args) throws Exception {
         Path dir = Path.of(args[0]);
+        try (var out = Files.newBufferedWriter(dir.resolve("materials.tsv"))) {
+            var fields = Material.class.getFields();
+            Arrays.sort(fields, Comparator.comparing(java.lang.reflect.Field::getName));
+            for (var field : fields) {
+                if (!Modifier.isStatic(field.getModifiers()) || field.getType() != Material.class) continue;
+                var material = (Material)field.get(null);
+                if (material == null) continue;
+                var properties = new StringJoiner(",");
+                if (material.getProperties() != null) {
+                    new TreeMap<>(material.getProperties()).forEach((k,v) -> properties.add(k + "=" + v));
+                }
+                out.write(String.join("\t",field.getName(),material.name,properties.toString(),
+                        Integer.toString(material.blockType), Integer.toString(material.data),
+                        Integer.toString(material.colour),material.toString(),material.toLegacyString()) + "\n");
+            }
+        }
         var scheme = StaticBiomeInfo.INSTANCE;
         try (var out = Files.newBufferedWriter(dir.resolve("biomes.tsv"))) {
             for (int i = 0; i < scheme.getBiomeCount(); i++) {

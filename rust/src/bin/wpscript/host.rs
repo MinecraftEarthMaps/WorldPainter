@@ -22,11 +22,21 @@ pub struct Host {
     layers: Vec<super::assets::LayerAsset>,
     terrains: Vec<Vec<u8>>,
     material_refs: Vec<(usize, Handle)>,
+    sample_palette: Option<wp_slope::materials::NamedPalette>,
+    samplers:
+        std::collections::HashMap<(bool, usize), (i64, wp_slope::mixed_material::MixedMaterial)>,
     bitmaps: Vec<Option<super::bitmap::Bitmap>>,
     configs: Vec<(Vec<u8>, usize)>,
     selected: Option<usize>,
     images: Vec<Option<super::canvas::Canvas>>,
     renderers: Vec<Option<super::preview::Renderer>>,
+}
+fn noise_info(s: &Stream, h: Handle) -> Value {
+    if h == Handle::default() {
+        return Value::Null;
+    }
+    json!({"seed":s.number(h,"seed").unwrap_or(0).to_string(),"range":s.number(h,"range").unwrap_or(0),
+        "roughness":s.number(h,"roughness").unwrap_or(0),"scale":s.real(h,"scale",1.)})
 }
 pub(super) fn material_info(s: &Stream, h: Handle) -> Value {
     let mode = s.text(s.reference(h, "mode")).unwrap_or_else(|| {
@@ -40,6 +50,7 @@ pub(super) fn material_info(s: &Stream, h: Handle) -> Value {
     });
     json!({"name":s.text(s.reference(h,"name")).unwrap_or(""),
         "biome":s.number(h,"biome").unwrap_or(-1),"colour":s.number(s.reference(h,"colour"),"value"),
+        "variation":noise_info(s,s.reference(h,"variation")),
         "mode":mode,"scale":s.real(h,"scale",1.),"repeat":s.number(h,"repeat").unwrap_or(0)!=0,
         "xSlope":s.real(h,"layerXSlope",0.),"ySlope":s.real(h,"layerYSlope",0.)})
 }
@@ -50,8 +61,21 @@ pub(super) fn cover_info(s: &Stream, h: Handle, material: Value) -> Value {
         _ => 1,
     };
     let shape = text("edgeShape");
+    let version = s
+        .number(h, "org.pepsoft.worldpainter.layers.CustomLayer#version")
+        .unwrap_or(0);
     json!({
         "material":material,
+        "colour":s.script_colour(h),
+        "palette":if version<2{Some("Custom Layers")}else{text("palette")},
+        "paletteIndex":s.number(s.reference(h,"paletteIndex"),"value"),
+        "biome":if version<1{-1}else{s.number(h,"biome").unwrap_or(-1)},
+        "hide":s.number(h,"hide").unwrap_or(0)!=0,
+        "export":s.exports_custom_layer(h),
+        "opacity":if version<4{1.}else{s.real(h,"opacity",1.)},
+        "legacy":if material.is_null(){s.material_state(s.reference(h,"material")).ok()}else{None},
+        "noise":noise_info(s,s.reference(h,"noiseSettings")),
+        "exportIndex":s.number(s.reference(h,"index"),"value"),
         "anchor":text("layerAnchor").unwrap_or("BEDROCK"),
         "thickness":thickness,
         "width":shape.and_then(|_|s.number(h,"edgeWidth")).unwrap_or(1),
@@ -94,6 +118,10 @@ fn layer_info(
             });
         material["reference"] = json!(reference);
         info["cover"] = cover_info(s, h, material);
+    } else if s.class_name(h)
+        == Some("org.pepsoft.worldpainter.layers.groundcover.GroundCoverLayer")
+    {
+        info["cover"] = cover_info(s, h, Value::Null);
     }
 
     info
@@ -110,6 +138,19 @@ pub(super) fn reader(file: &str) -> Result<BufReader<File>> {
     ))
 }
 impl Host {
+    fn material_bytes(&self, value: &Value) -> Result<Vec<u8>> {
+        if let Some(reference) = value.get("reference").filter(|v| !v.is_null()) {
+            let &(wi, h) = self
+                .material_refs
+                .get(index(reference)?)
+                .ok_or("unknown material reference")?;
+            return self.worlds[wi].stream.encode_mixed(h);
+        }
+        self.terrains
+            .get(index(&value["index"])?)
+            .cloned()
+            .ok_or_else(|| "unknown terrain".into())
+    }
     pub fn set_water(
         &mut self,
         world: usize,
@@ -237,7 +278,29 @@ impl Host {
                 }
                 Ok(Value::Array(slots))
             }
-            "materialRows" => {
+            "materialRows" | "sampleMaterial" | "materialId" => {
+                let id = if a[1].is_null() {
+                    (false, index(&a[2])?)
+                } else {
+                    (true, index(&a[1])?)
+                };
+                let sample = if op == "sampleMaterial" {
+                    let seed: i64 = string(&a[3])?.parse()?;
+                    let (x, y, z): (i32, i32, f32) = serde_json::from_value(a[4].clone())?;
+                    if let Some((previous, mix)) = self.samplers.get_mut(&id) {
+                        if *previous == seed {
+                            let material = mix.sample(x, y, z);
+                            return Ok(json!(self
+                                .sample_palette
+                                .as_ref()
+                                .ok_or("missing material palette")?
+                                .state(material)));
+                        }
+                    }
+                    Some((seed, x, y, z))
+                } else {
+                    None
+                };
                 let file;
                 let (s, h) = if a[1].is_null() {
                     let data = self.terrains.get(index(&a[2])?).ok_or("unknown terrain")?;
@@ -250,6 +313,26 @@ impl Host {
                         .ok_or("unknown material")?;
                     (&self.worlds[wi].stream, h)
                 };
+                if op == "materialId" {
+                    let uuid = s.reference(h, "id");
+                    let bits = s
+                        .number(uuid, "mostSigBits")
+                        .zip(s.number(uuid, "leastSigBits"));
+                    return Ok(json!(bits.map(|(msb, lsb)| uuid::Uuid::from_u64_pair(
+                        msb as u64, lsb as u64
+                    )
+                    .to_string())));
+                }
+                if let Some((seed, x, y, z)) = sample {
+                    let palette = self
+                        .sample_palette
+                        .get_or_insert_with(|| wp_slope::materials::NamedPalette::new(seed));
+                    let mut mix =
+                        wp_slope::mixed_material::MixedMaterial::load(s, h, seed, palette)?;
+                    let material = mix.sample(x, y, z);
+                    self.samplers.insert(id, (seed, mix));
+                    return Ok(json!(palette.state(material)));
+                }
                 let mut rows = Vec::new();
                 for row in s.elements(s.reference(h, "rows")) {
                     let state = s.material_state(s.reference(row, "material"))?;
@@ -388,6 +471,7 @@ impl Host {
                 .iter()
                 .map(|t| t.0)
                 .collect::<Vec<_>>())),
+            "materialCatalog" => Ok(json!(include_str!("materials.tsv"))),
             "terrainCatalog" => Ok(json!(include_str!("terrain.tsv"))),
             "listFiles" => {
                 let Ok(files) = fs::read_dir(string(&a[1])?) else {
@@ -474,13 +558,62 @@ impl Host {
                 self.layers.push(layer);
                 Ok(result)
             }
-            "layerProperty" => {
-                let l = self.layers.get_mut(index(&a[1])?).ok_or("unknown layer")?;
-                l.set(
-                    &mut self.worlds,
-                    string(&a[2])?,
+            "legacyMaterial" => Ok(json!(wp_slope::materials::legacy_state(
+                serde_json::from_value(a[1].clone())?,
+                serde_json::from_value(a[2].clone())?
+            ))),
+            "mixedMaterial" => {
+                let mix: wp_slope::world_io::script_material::Mix =
+                    serde_json::from_value(a[1].clone())?;
+                self.terrains.push(mix.encode()?);
+                Ok(json!(self.terrains.len() - 1))
+            }
+            "newCover" => {
+                let data = self.material_bytes(&a[2])?;
+                let name = string(&a[1])?;
+                let id = format!(
+                    "{name}.{:x}",
+                    wp_slope::random::Random::unseeded().next_long()
+                );
+                let layer = super::assets::LayerAsset::cover(
+                    id.clone(),
+                    name.into(),
+                    string(&a[2]["name"])?.into(),
                     serde_json::from_value(a[3].clone())?,
-                )?;
+                    data,
+                );
+                self.layers.push(layer);
+                Ok(json!({"index":self.layers.len()-1,"id":id}))
+            }
+            "layerProperty" => {
+                let key = string(&a[2])?;
+                let value = &a[3];
+                let mut edit = wp_slope::world_io::script_material::CoverChanges::default();
+                match key {
+                    "colour" => edit.colour = Some(serde_json::from_value(value.clone())?),
+                    "opacity" => edit.opacity = Some(serde_json::from_value(value.clone())?),
+                    "biome" => edit.biome = Some(serde_json::from_value(value.clone())?),
+                    "palette" => edit.palette = Some(serde_json::from_value(value.clone())?),
+                    "paletteIndex" => {
+                        edit.palette_index = Some(serde_json::from_value(value.clone())?)
+                    }
+                    "hide" => edit.hide = Some(serde_json::from_value(value.clone())?),
+                    "export" => edit.export = Some(serde_json::from_value(value.clone())?),
+                    "material" => edit.material = Some(self.material_bytes(value)?),
+                    "noise" => edit.noise = Some(serde_json::from_value(value.clone())?),
+                    "smooth" => edit.smooth = Some(serde_json::from_value(value.clone())?),
+                    "anchor" => edit.anchor = Some(string(value)?.into()),
+                    "shape" => edit.shape = Some(string(value)?.into()),
+                    "name" => edit.name = Some(string(value)?.into()),
+                    "thickness" => edit.thickness = Some(serde_json::from_value(value.clone())?),
+                    "edgeWidth" => edit.width = Some(serde_json::from_value(value.clone())?),
+                    "exportIndex" => edit.index = Some(serde_json::from_value(value.clone())?),
+                    _ => return Err("invalid layer property".into()),
+                }
+                self.layers
+                    .get_mut(index(&a[1])?)
+                    .ok_or("unknown layer")?
+                    .set(&mut self.worlds, key, edit)?;
                 Ok(Value::Null)
             }
             "getTerrain" => {
