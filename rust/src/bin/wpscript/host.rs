@@ -86,6 +86,10 @@ impl Host {
                     world
                 )?))
             }
+            "terrainPalette" => Ok(json!(wp_slope::terrain::Terrain::SCRIPT_VALUES
+                .iter()
+                .map(|t| t.0)
+                .collect::<Vec<_>>())),
             "terrainCatalog" => Ok(json!(include_str!("terrain.tsv"))),
             "listFiles" => {
                 let Ok(files) = fs::read_dir(string(&a[1])?) else {
@@ -188,22 +192,30 @@ impl Host {
                     serde_json::from_value(a[3].clone())?
                 )?))
             }
+            "modifyStrength" => {
+                let specs: Vec<super::filters::Spec> = serde_json::from_value(a[1].clone())?;
+                let (x, y, strength) = serde_json::from_value(a[2].clone())?;
+                let (filters, _) = super::filters::Chain::prepare(
+                    &specs,
+                    None,
+                    &mut self.worlds,
+                    &mut self.layers,
+                    &self.bitmaps,
+                )?;
+                Ok(json!(filters.strength(None, x, y, strength)))
+            }
             "mapping" => {
                 let request: super::mapping::Mapping = serde_json::from_value(a[1].clone())?;
                 let w = self.worlds.get_mut(request.world).ok_or("unknown world")?;
-                let mut layers = std::collections::HashMap::new();
-                for i in request
+                let layer = request
                     .layer
-                    .into_iter()
-                    .chain(request.filter.iter().filter_map(|f| f.2))
-                {
-                    let l = self
-                        .layers
-                        .get_mut(i)
-                        .ok_or("unknown layer")?
-                        .bind(request.world, w)?;
-                    layers.insert(i, l);
-                }
+                    .map(|i| {
+                        self.layers
+                            .get_mut(i)
+                            .ok_or("unknown layer")?
+                            .bind(request.world, w)
+                    })
+                    .transpose()?;
                 let image = request
                     .image
                     .map(|i| {
@@ -213,16 +225,19 @@ impl Host {
                             .ok_or("unknown height map")
                     })
                     .transpose()?;
-                let mask = request
-                    .mask
-                    .map(|(i, _, _)| {
-                        self.bitmaps
-                            .get(i)
-                            .and_then(Option::as_ref)
-                            .ok_or("unknown filter mask")
-                    })
-                    .transpose()?;
-                request.apply(w, image, mask, &layers)?;
+                let (filters, d) = super::filters::Chain::prepare(
+                    &request.filters,
+                    Some((request.world, request.dimension)),
+                    &mut self.worlds,
+                    &mut self.layers,
+                    &self.bitmaps,
+                )?;
+                request.apply(
+                    d.ok_or("Non existent dimension specified")?,
+                    image,
+                    &filters,
+                    layer,
+                )?;
                 Ok(Value::Null)
             }
             "heightMap" => {

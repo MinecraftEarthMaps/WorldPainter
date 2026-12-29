@@ -168,7 +168,7 @@ impl Terrain {
     pub const PALE_MOSS: Self = Self(161);
     // Terrain.VALUES order is part of the wpscript API. It differs from
     // ordinal order and excludes PALE_MOSS in this version of WorldPainter.
-    const SCRIPT_VALUES: [Self; 161] = [
+    pub const SCRIPT_VALUES: [Self; 161] = [
         Self::GRASS,
         Self::BARE_GRASS,
         Self::DIRT,

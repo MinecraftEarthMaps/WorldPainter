@@ -52,9 +52,15 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
         });
     });
     const Terrain = Object.fromEntries(terrainValues.map(v => [v.name(),v]));
+    Terrain.VALUES = Object.freeze(call("terrainPalette").map(i => terrainValues[i]));
+    function terrainIndex(value) {
+        const i = Number(value);
+        if (!Number.isInteger(i) || i < 0 || i >= Terrain.VALUES.length) throw new Error("Invalid terrain index " + value);
+        return i;
+    }
     Terrain.values = () => terrainValues.slice();
     Terrain.valueOf = key => {
-        if (!Object.hasOwn(Terrain,key) || typeof Terrain[key] === "function") throw new Error("Unknown terrain " + key);
+        if (typeof Terrain[key]?.ordinal !== "function") throw new Error("Unknown terrain " + key);
         return Terrain[key];
     };
     Terrain.CUSTOM_TERRAIN_COUNT = 96;
@@ -67,6 +73,7 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
     }
     const coordinates = (x,y) => typeof x === "object" ? [Number(x.x),Number(x.y)] : [Number(x),Number(y)];
     const populate = wrapLayer(call("getLayer", null, "Populate", null));
+    const dimensionIds = new WeakMap();
     function dimension(world, id) {
         const finish = (dir,x,y,sediment) => invoke("finish", String(dir), [x,y,Number(sediment)]);
         const invoke = (method, ...args) => call("dimension", world, id, method, ...args);
@@ -138,6 +145,7 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
             api["getLowest"+prefix+"Height"] = () => invoke("ranges")[key][0];
             api["getHighest"+prefix+"Height"] = () => invoke("ranges")[key][1];
         }
+        dimensionIds.set(api,[world,id]);
         return api;
     }
     const worlds = new WeakMap();
@@ -165,16 +173,56 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
         layer.setEdgeWidth = n => call("layerProperty", layer.index, "edgeWidth", Number(n));
         return layer;
     }
+    // Filter.and prepends the argument. CombinedFilter.and appends it.
+    // Preserve the original filter objects so later setDimension calls apply.
+    class Filter {
+        and(other) {
+            return new CombinedFilter(other instanceof CombinedFilter ? [...other.children,this] : [other,this]);
+        }
+        modifyStrength(x,y,strength) {
+            return call("modifyStrength",this.specs(),[Number(x),Number(y),Number(strength)]);
+        }
+    }
+    class CombinedFilter extends Filter {
+        constructor(children) { super(); this.children = Array.from(children); }
+        and(other) { return new CombinedFilter([...this.children,other]); }
+        getFilters() {
+            const list = this.children.slice();
+            list.size = () => list.length;
+            list.get = i => list[i];
+            list.iterator = () => {
+                let i = 0;
+                return {hasNext: () => i < list.length, next: () => list[i++]};
+            };
+            return Object.freeze(list);
+        }
+        specs() { return this.children.flatMap(f => f.specs()); }
+    }
+    class MaskFilter extends Filter {
+        constructor(image,x,y) { super(); this.image = image; this.x = x; this.y = y; }
+        specs() { return [{mask:[this.image.handle(),this.x,this.y]}]; }
+    }
+    class DefaultFilter extends Filter {
+        constructor(steps, layers) {
+            super();
+            this.steps = steps;
+            this.layers = layers;
+            this.dimension = null;
+        }
+        getAboveLevel() { return this.steps.findLast(s => s[0] === "aboveLevel")?.[1] ?? -2147483648; }
+        getBelowLevel() { return this.steps.findLast(s => s[0] === "belowLevel")?.[1] ?? -2147483648; }
+        isInSelection() { return this.steps.some(s => s[0] === "inSelection"); }
+        getOnlyOnLayer() { return this.layers.onlyOn ?? null; }
+        getExceptOnLayer() { return this.layers.exceptOn ?? null; }
+        setDimension(d) { this.dimension = d; }
+        getDimension() { return this.dimension; }
+        specs() { return [{steps:this.steps,dimension:dimensionIds.get(this.dimension)}]; }
+    }
     function createFilter() {
         const steps = [];
-        const builder = operation("createFilter", [], () => ({
-            steps: steps.slice(),
-            setDimension(d) { this.dimension = d; },
-            and(other) {
-                if (!other.mask) throw new Error("Unsupported combined filter");
-                return {steps:this.steps, mask:other.mask, dimension:this.dimension};
-            }
-        }));
+        const layers = {};
+        let last, valued = false;
+        const builder = operation("createFilter", [], () => new DefaultFilter(steps.slice(), {...layers}));
         const names = ["aboveLevel", "belowLevel", "feather", "withValue", "orHigher", "orLower",
             "aboveDegrees", "belowDegrees", "inSelection", "outsideSelection"];
         for (const prefix of ["onlyOn", "exceptOn"]) {
@@ -185,6 +233,32 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
         for (const key of names) {
             builder[key] = value => {
                 const isLayer = key.endsWith("Layer");
+                const prefix = ["onlyOn","exceptOn"].find(p => key.startsWith(p));
+                if (prefix) {
+                    if (Object.hasOwn(layers,prefix)) throw new Error("Only one " + prefix + " condition may be specified");
+                    if (key.endsWith("Terrain")) terrainIndex(value);
+                    const biome = key.endsWith("Biome");
+                    if (biome && Math.abs(Number(value)) > 255) throw new Error("Invalid biome " + value);
+                    last = prefix;
+                    valued = biome || key.endsWith("AutoBiomes");
+                    layers[prefix] = isLayer ? value : null;
+                } else if (key === "withValue") {
+                    const layer = layers[last];
+                    if (!layer || valued) throw new Error("No layer selected for withValue, or more than one withValue specified");
+                    const size = layer.getDataSize();
+                    if (!["NIBBLE","BYTE"].includes(size)) throw new Error("A value may only be specified for continuous or discrete layer types");
+                    if (Math.abs(Number(value)) > (size === "NIBBLE" ? 15 : 255)) throw new Error("Invalid layer value " + value);
+                    if (["Biomes","Annotations"].includes(layer.getName())) layers[last] = null;
+                    valued = true;
+                } else if (key === "orHigher" || key === "orLower") {
+                    // LayerValue(layer,value) already has Condition.EQUAL.
+                    throw new Error(valued ? "Only one layer value condition may be specified" : "No layer value specified");
+                } else if (key.endsWith("Degrees")) {
+                    if (value < 0 || value > 90) throw new Error("Degrees must be between 0 and 90 (inclusive)");
+                    if (steps.some(s => s[0].endsWith("Degrees"))) throw new Error("aboveDegrees and belowDegrees may not both be specified");
+                } else if (key.endsWith("Selection") && steps.some(s => s[0].endsWith("Selection") && s[0] !== key)) {
+                    throw new Error("inSelection and outsideSelection may not both be specified");
+                }
                 steps.push([key, value == null || isLayer ? null : Number(value), isLayer ? value.index : null]);
                 return builder;
             };
@@ -192,21 +266,27 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
         return builder;
     }
     function mapping(operationName, source) {
-        const req = {mode: "set", dimension: 0, filter: [], ranges: [], colours: [], shift: [0, 0], scale: 100};
+        const req = {mode: "set", dimension: 0, filters: [], ranges: [], colours: [], shift: [0, 0], scale: 100};
         if (source == null) throw new Error("No data source specified");
-        let mask;
-        if (operationName === "applyLayer") req.layer = source.index;
+        let filter, destination;
+        if (operationName === "applyLayer") {
+            req.layer = source.index;
+            req.value = {BIT:1, BIT_PER_CHUNK:1, NIBBLE:8, BYTE:128}[source.getDataSize()];
+            if (req.value == null) throw new Error("Unsupported layer type");
+        }
         if (operationName === "applyTerrain") {
             req.mode = "terrain";
-            req.value = Number(source);
+            req.terrain = terrainIndex(source);
         }
         const builder = operation(operationName, [], () => {
             if (operationName === "applyHeightMap") req.image = source.handle();
-            req.mask = mask && [mask[0].handle(), mask[1], mask[2]];
+            if (!destination) throw new Error("world not specified");
+            if (filter instanceof DefaultFilter) filter.setDimension(destination.getDimension(req.dimension));
+            req.filters = filter?.specs() ?? [];
             return call("mapping", req);
         });
         const next = fn => (...args) => { fn(...args); return builder; };
-        builder.toWorld = next(world => { req.world = worlds.get(world); });
+        builder.toWorld = next(world => { destination = world; req.world = worlds.get(world); });
         builder.applyToLayer = next(layer => {
             req.layer = layer.index;
             if (req.mode === "terrain") req.mode = "set";
@@ -221,10 +301,7 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
         builder.setWhenLower = next(() => { req.mode = "lower"; });
         builder.shift = next((x,y) => { req.shift = [Number(x), Number(y)]; });
         builder.scale = next(n => { req.scale = Number(n); });
-        builder.withFilter = next(filter => {
-            mask = filter?.mask;
-            req.filter = filter?.steps ?? [];
-        });
+        builder.withFilter = next(value => { filter = value; });
         let lo = 0, hi = 0, colour = null;
         builder.fromLevel = builder.fromLevels = next((a,b = a) => {
             if (req.colours.length) throw new Error("Cannot mix grey scale and colour mapping");
@@ -244,12 +321,14 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
             }
         }
         builder.toLevel = next(n => {
+            if (!Number.isInteger(Number(n)) || n < 0 || n > 255) throw new Error("Illegal value for layer: " + n);
             req.value = Number(n);
             assign(req.value);
         });
-        builder.toTerrain = next(n => assign(Number(n)));
+        builder.toTerrain = next(n => assign(terrainIndex(n)));
         builder.toLevels = next((a,b) => {
             if (colour != null) throw new Error("Cannot map a colour to a range");
+            if (lo === hi && Number(a) !== Number(b)) throw new Error("Cannot map a single value to a range");
             req.ranges.push([lo,hi,Number(a),Number(b)]);
         });
         return builder;
@@ -545,6 +624,8 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
         };
     }
     const types = new Map([
+        ["org.pepsoft.worldpainter.operations.Filter", Filter],
+        ["org.pepsoft.worldpainter.panels.CombinedFilter", CombinedFilter],
         ["org.pepsoft.worldpainter.layers.exporters.ResourcesExporter$ResourcesExporterSettings", ResourceSettings],
         ["java.util.ArrayList", ArrayList],
         ["java.util.HashMap", HashMap],
@@ -573,7 +654,7 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
         // The native exporter constructs its per-seed mesa palette synchronously.
         ["org.mcearthmaps.WorldPainterSupport", {treeSlopeFilter(directory, x, y) {
             const image = loadBitmap(directory + "/tree_slope_allowed.tif", null);
-            return {mask: [image, x, y]};
+            return new MaskFilter(image, Number(x), Number(y));
         }, finish(d, ...args) {
             d.finish(...args);
         }, seed(d) {

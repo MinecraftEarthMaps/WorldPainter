@@ -252,7 +252,21 @@ impl ScriptFilter {
         grey_scale_map: bool,
         layer: Option<Layer>,
     ) -> Option<i32> {
-        let strength = self.modify_strength(d, x, y, 1.0);
+        Self::scale_value(
+            self.modify_strength(d, x, y, 1.0),
+            value_out,
+            grey_scale_map,
+            layer,
+        )
+    }
+
+    /// CombinedFilter passes strength through every child before rounding once.
+    pub fn scale_value(
+        strength: f32,
+        value_out: i32,
+        grey_scale_map: bool,
+        layer: Option<Layer>,
+    ) -> Option<i32> {
         if strength == 0.0 {
             None
         } else if strength != 1.0

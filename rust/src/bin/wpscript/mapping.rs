@@ -5,23 +5,20 @@ use super::bitmap::Bitmap;
 use serde::Deserialize;
 use std::collections::HashMap;
 use wp_slope::{
-    anvil::Result,
-    script_filter::ScriptFilter,
-    terrain::Terrain,
-    tile::*,
-    world_io::{Anchor, World2},
+    anvil::Result, dimension::Dimension, script_filter::ScriptFilter, terrain::Terrain, tile::*,
+    world_io::Anchor,
 };
 
 #[derive(Deserialize)]
 pub struct Mapping {
     pub world: usize,
-    pub mask: Option<(usize, i32, i32)>,
     pub image: Option<usize>,
     pub layer: Option<usize>,
-    pub filter: Vec<(String, Option<i32>, Option<usize>)>,
-    dimension: i32,
+    pub filters: Vec<super::filters::Spec>,
+    pub dimension: i32,
     mode: String,
     value: Option<i32>,
+    terrain: Option<i32>,
     ranges: Vec<[i32; 4]>,
     colours: Vec<(u32, i32)>,
     shift: [i32; 2],
@@ -67,27 +64,15 @@ pub fn anchor(id: i32) -> Result<Anchor> {
 impl Mapping {
     pub fn apply(
         &self,
-        w: &mut World2,
+        d: &mut Dimension,
         image: Option<&Bitmap>,
-        mask: Option<&Bitmap>,
-        layers: &HashMap<usize, Layer>,
+        filter: &super::filters::Chain,
+        layer: Option<Layer>,
     ) -> Result<()> {
         let terrain = self.mode == "terrain";
-        let layer = if terrain {
-            None
-        } else {
-            Some(layers[&self.layer.ok_or("layer not specified")?])
-        };
-        let mut filter = ScriptFilter::default();
-        for (key, n, l) in &self.filter {
-            filter.push(key, *n, l.map(|i| layers[&i]))?;
+        if !terrain && layer.is_none() {
+            return Err("layer not specified".into());
         }
-        filter.bind_world(w);
-        let d = &mut w
-            .dimensions
-            .get_mut(&anchor(self.dimension)?)
-            .ok_or("Non existent dimension specified")?
-            .dimension;
         let mut table = vec![-1; 65536];
         for &[lo, hi, start, end] in &self.ranges {
             if !(0..=65535).contains(&lo) || !(0..=65535).contains(&hi) {
@@ -104,11 +89,10 @@ impl Mapping {
         }
         let colours: HashMap<_, _> = self.colours.iter().copied().collect();
         let grey = table.iter().any(|&v| v != -1);
-        let (default, limit) = match layer.map(|l| l.size) {
-            Some(DataSize::Nibble) => (8, 15),
-            Some(DataSize::Byte) => (128, 255),
-            Some(_) => (1, 1),
-            None => (0, 255),
+        let limit = match layer.map(|l| l.size) {
+            Some(DataSize::Nibble) => 15,
+            Some(DataSize::Bit | DataSize::BitPerChunk) => 1,
+            _ => 255,
         };
         let valid = |n| {
             if terrain {
@@ -117,7 +101,7 @@ impl Mapping {
                 (0..=limit).contains(&n)
             }
         };
-        let constant = self.value.unwrap_or(default);
+        let constant = if terrain { self.terrain } else { self.value }.unwrap_or(0);
         if image.is_some() {
             if grey && !colours.is_empty() {
                 return Err("Cannot mix grey scale and colour mapping".into());
@@ -130,9 +114,9 @@ impl Mapping {
                     return Err(format!("invalid destination value {v}").into());
                 }
             }
-        } else if terrain && grey {
+        } else if terrain && (grey || !colours.is_empty()) {
             return Err("Mapping specified but no height map or layer specified".into());
-        } else if !valid(constant) {
+        } else if terrain && !valid(constant) {
             return Err("invalid constant value".into());
         }
         if self.scale <= 0 {
@@ -165,15 +149,6 @@ impl Mapping {
                     });
                     for y in lo..hi {
                         let y = y as i32;
-                        if let (Some(mask), Some((_, sx, sy))) = (mask, self.mask) {
-                            let (mx, my) = (x.wrapping_sub(sx), y.wrapping_sub(sy));
-                            if mx as usize >= mask.width
-                                || my as usize >= mask.height
-                                || mask.sample(mx, my) as i32 == 0
-                            {
-                                continue;
-                            }
-                        }
                         let v = if let Some(image) = image {
                             let pos = |n: i32, o: i32| {
                                 if self.scale == 100 {
@@ -200,15 +175,26 @@ impl Mapping {
                         } else {
                             constant
                         };
-                        let Some(out) = filter.mapped_value(d, x, y, v, grey, layer) else {
+                        let Some(out) = ScriptFilter::scale_value(
+                            filter.strength(Some(d), x, y, 1.0),
+                            v,
+                            grey,
+                            layer,
+                        ) else {
                             continue;
                         };
                         if let Some(l) = layer {
+                            // MappingOp converts nonzero constants to true after
+                            // feathering. Only image values are limited to 0/1.
+                            let out = if limit == 1 { i32::from(out != 0) } else { out };
                             let old = i32::from(d.value(l, x, y));
                             if (self.mode == "higher" && old >= out)
                                 || (self.mode == "lower" && old <= out)
                             {
                                 continue;
+                            }
+                            if !(0..=limit).contains(&out) {
+                                return Err(format!("invalid destination value {out}").into());
                             }
                             d.set_value(l, x, y, out as u8);
                         } else {
