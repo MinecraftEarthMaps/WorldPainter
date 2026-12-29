@@ -1,6 +1,50 @@
-# WorldPainter Rust feasibility study
+# Rust headless WorldPainter
 
-Start with a headless terrain engine. Keep Java available for compatibility and as a reference during migration. The first experiment ports the dense slope calculation used by terrain filters. It does not establish that slope dominates generation time.
+This branch contains an independent Rust exporter for one Minecraft Java 1.18 terrain profile, a Java reference driver, and a comparison harness. The Rust executable takes a raw heightmap and writes a complete save. It runs without a JVM or a WorldPainter installation.
+
+## Export a world
+
+From this directory with Rust and Python 3 installed, run the following commands.
+
+```sh
+cargo test
+cargo build --release --locked --bin wp-export
+python3 island.py target/island.u8 512
+target/release/wp-export target/island.u8 target/example
+```
+
+Open the resulting `target/example/Island` save. Use a new destination each time. The exporter refuses to replace an existing Island directory.
+
+The input is a square, headerless grid of unsigned byte heights in block units. X increases first, then Z, from (0,0). The width must be a multiple of 128. Water must be enclosed, with edge elevations of at least 62. The test profile uses seed 42, creative mode, a central spawn, plains biome, bedrock at −64, stone subsurface, three layers of sand through height 64, grass over dirt through 87, stone above, and water to 62. The exporter writes section palettes, packed block states, biomes, skylight, zlib-compressed chunks, region headers and gzip-compressed level.dat. It streams chunks into each region. The whole input raster stays in memory.
+
+The Java test turns off caves, resources, leaf processing, population and the starter chest. Lighting stays enabled. The parity claim covers the two generated fixtures. Neither benchmark exercises arbitrary project files, plugins, scripted masks, ore placement, custom biomes, vegetation, structures, or other Minecraft versions. The exporter does not yet replace the MC Earth Maps production pipeline.
+
+## Verified whole-save benchmark
+
+| Side | Chunks | Java time | Rust time | Speedup | Java peak RSS | Rust peak RSS |
+|---|---:|---:|---:|---:|---:|---:|
+| 512 | 1,024 | 4.767 s | 0.232 s | 20.5× | 363.2 MiB | 3.09 MiB |
+| 1024 | 4,096 | 10.820 s | 0.894 s | 12.1× | 646.0 MiB | 3.83 MiB |
+
+Each figure is the median of four fresh processes on a Ryzen 9 9900X running Linux, pinned to logical CPU 3. The order alternates between runs. The timer includes startup, reading the same raster, generation, compression, writing the save and shutdown. It excludes fixture creation, compilation, verification and game loading. GNU time measures peak resident memory for each process including the JVM. These are cold-process tests with normal OS caching. The 512 run predates the skylight fix, and its output was rechecked after the fix.
+
+Java uses the fork's WPCore sources at 8e3329a, compiled with javac 25.0.1 targeting OpenJDK 17, a 4 GiB maximum heap and one export thread. Rust 1.100.1 uses release defaults and one thread. The specialized Rust writer avoids the general-purpose editor model and skips voxel traversal for buried uniform sections. This measures the two implementations on this profile. It cannot isolate a language effect or predict the speedup for a fully featured world.
+
+For each pair, compare.py checks the complete expected chunk set, coordinates, status, and decoded NBT, including palette order, packed arrays, biomes, light, ticks, block entities and level settings. LastPlayed, region timestamps, compression, compound key order and session locks do not contribute to equality. An initial 1024 run exposed 15 flat chunk tops requiring explicit zero skylight. The corrected runs passed without excluding lighting. Separate copies of both 512 saves loaded, passed spawn surface and biome checks, saved and shut down on a local Minecraft 26.4.1 server. That smoke test includes a game upgrade from the 1.18 format.
+
+## Repeat the benchmark
+
+Use Linux with Bash, GNU time, curl, Python 3.12, Rust, Java 17 and a JDK compiler. Point WP_LIB at the MC Earth Maps WorldPainter lib directory if it is outside the default sibling location. The test compiles WPCore from this checkout and excludes the bundled WPCore jar. It downloads three checksum-pinned build dependencies from Maven Central. Set JAVAC if the compiler is outside PATH.
+
+```sh
+python3 -m venv target/venv
+target/venv/bin/pip install nbtlib==2.0.4 numpy
+export PYTHON=target/venv/bin/python
+taskset -c 3 ./worlds.sh 512 --runs 4
+taskset -c 3 ./worlds.sh 1024 --runs 4
+```
+
+Choose an available CPU index on your host. Each invocation prints a new target/worlds-* directory with the raster, individual saves, time files and results.json. Generated saves stay out of Git. See [512 measurements](results/world-512.json) and [1024 measurements](results/world-1024.json).
 
 ## Single-core slope sweep
 
@@ -21,7 +65,7 @@ The benchmark uses [WorldPainter 8e3329a](https://github.com/MinecraftEarthMaps/
 
 Test system was a Ryzen 9 9900X on Linux, pinned to logical CPU 3, OpenJDK 17.0.21.1, javac 25.0.1 targeting 17, Rust 1.100.1 release defaults. Each mode ran in four fresh processes with rotating order, 10 warm-ups and 15 measured passes each. Times are medians of process medians. See [terrain](results/terrain.json) and [synthetic](results/synthetic.json) for raw nanoseconds and input/output hashes.
 
-## Reproduce
+## Repeat the slope benchmark
 
 Use Bash, Python 3, Rust 1.88+, Java 17 and javac supporting --release 17. The script fetches a checksum-pinned annotations jar from Maven Central. Set WP_SRC to the checkout root and WP_LIB to the directory containing the bundled WorldPainter jars if the sibling defaults differ. Set JAVAC if the compiler is outside PATH.
 
