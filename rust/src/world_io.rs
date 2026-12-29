@@ -102,6 +102,8 @@ pub(crate) fn layer(s: &Stream, h: Handle, layers: &mut Layers) -> Result<Layer>
     {
         "Biome" => BIOME,
         "GardenCategory" => GARDEN_CATEGORY,
+        "Caverns" => CAVERNS,
+        "Chasms" => CHASMS,
         "Frost" => FROST,
         "Resources" => RESOURCES,
         "River" => RIVER,
