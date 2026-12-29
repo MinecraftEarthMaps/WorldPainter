@@ -135,12 +135,9 @@ impl Properties {
         p.air = matches!(name, "air" | "cave_air" | "void_air");
         p.empty = p.air || name == "light";
         p.leaf = simple.ends_with("_leaves");
-        p.sustains_leaves = simple.ends_with("_log")
-            || simple.ends_with("_wood")
-            || matches!(
-                simple,
-                "crimson_hyphae" | "crimson_stem" | "warped_hyphae" | "warped_stem"
-            );
+        // Material compares simpleName with namespaced Nether constants,
+        // so only the suffix checks can succeed for a valid block name.
+        p.sustains_leaves = simple.ends_with("_log") || simple.ends_with("_wood");
         p
     }
 }
