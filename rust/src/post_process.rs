@@ -254,22 +254,45 @@ impl PostProcessor {
         } else {
             Handle::default()
         };
-        let mode = |key, default| match s.string_field(h, key) {
-            Some("DROP") => FloatMode::Drop,
-            Some("SUPPORT") => FloatMode::Support,
-            Some("LEAVE_FLOATING") => FloatMode::Leave,
+        Self::from_settings(
+            [
+                "waterMode",
+                "lavaMode",
+                "sandMode",
+                "gravelMode",
+                "cementMode",
+            ]
+            .map(|key| s.string_field(h, key).unwrap_or("")),
+            s.int(h, "flowWater", 1) != 0,
+            s.int(h, "flowLava", 1) != 0,
+            s.int(h, "makeAllLeavesPersistent", 0) != 0,
+            s.int(h, "leavePlants", 0) == 0,
+        )
+    }
+
+    pub fn from_settings(
+        [water, lava, sand, gravel, cement]: [&str; 5],
+        flow_water: bool,
+        flow_lava: bool,
+        persistent: bool,
+        remove_plants: bool,
+    ) -> Self {
+        let mode = |value: &str, default| match value {
+            "DROP" => FloatMode::Drop,
+            "SUPPORT" => FloatMode::Support,
+            "LEAVE_FLOATING" => FloatMode::Leave,
             _ => default,
         };
         Self {
-            sand: mode("sandMode", FloatMode::Leave),
-            gravel: mode("gravelMode", FloatMode::Leave),
-            cement: mode("cementMode", FloatMode::Leave),
-            water: mode("waterMode", FloatMode::Drop),
-            lava: mode("lavaMode", FloatMode::Drop),
-            flow_water: s.int(h, "flowWater", 1) != 0,
-            flow_lava: s.int(h, "flowLava", 1) != 0,
-            persistent: s.int(h, "makeAllLeavesPersistent", 0) != 0,
-            leave_plants: s.int(h, "leavePlants", 0) != 0,
+            sand: mode(sand, FloatMode::Leave),
+            gravel: mode(gravel, FloatMode::Leave),
+            cement: mode(cement, FloatMode::Leave),
+            water: mode(water, FloatMode::Drop),
+            lava: mode(lava, FloatMode::Drop),
+            flow_water,
+            flow_lava,
+            persistent,
+            leave_plants: !remove_plants,
         }
     }
     pub(crate) fn with_settings(
@@ -302,7 +325,7 @@ impl PostProcessor {
             report,
         )
     }
-    pub(crate) fn after_object(
+    pub fn after_object(
         &self,
         r: &mut Region,
         p: &mut NamedPalette,

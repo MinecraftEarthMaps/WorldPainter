@@ -169,6 +169,24 @@ impl NamedPalette {
             custom: HashMap::new(),
         }
     }
+    pub fn for_platform(version: i32) -> Self {
+        let mut p = Self::new(0);
+        p.set_platform(version);
+        p
+    }
+    pub fn script_material(&mut self, state: &str, index: i32) -> Result<MaterialId> {
+        if self.numbered() && (0..4096).contains(&index) {
+            self.exact_number(index as u16)
+        } else {
+            self.intern(state)
+        }
+    }
+    pub fn script_index(&self, id: MaterialId) -> i32 {
+        self.numbers
+            .as_ref()
+            .and_then(|v| v[id as usize])
+            .map_or(-1, i32::from)
+    }
     pub(crate) fn set_platform(&mut self, version: i32) {
         // Terrain.GRASS_PATH changed its surface identity after JAVA_ANVIL_1_15.
         self.variants.clear();

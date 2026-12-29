@@ -31,6 +31,7 @@ mod script_paths;
 mod subsurface;
 mod surface;
 mod bo2;
+mod fixup;
 mod volume;
 
 // Nashorn's Source distinguishes Reader input (ScriptingTool), File
@@ -243,6 +244,7 @@ fn run(args: Vec<String>, dir: String) -> Result<()> {
         subsurface::install(&globals)?;
         surface::install(&globals)?;
         bo2::install(&globals)?;
+        fixup::install(&globals)?;
         heights::install_noise(&globals, host.clone())?;
         let maps = host.clone();
         globals.set(

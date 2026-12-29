@@ -83,7 +83,26 @@ impl BlockPropertiesCalculator {
         self.sky || self.block || self.distance
     }
 
-    pub(crate) fn after_object(
+    pub fn for_fixup(
+        version: i32,
+        sky: bool,
+        block: bool,
+        distance: bool,
+        remove: bool,
+    ) -> Option<Self> {
+        let calc = Self {
+            numbered: false,
+            mc_region: false,
+            sky,
+            block,
+            distance,
+            remove: distance && remove,
+        }
+        .for_version(version);
+        calc.enabled().then_some(calc)
+    }
+
+    pub fn after_object(
         &self,
         r: &mut Region,
         p: &mut NamedPalette,
@@ -268,5 +287,27 @@ impl BlockPropertiesCalculator {
             }
         }
         Ok(())
+    }
+}
+
+impl Chunk {
+    /// Script worlds supply explicit light levels, including under gaps between
+    /// nonempty sections. Store each section even when all samples are dark.
+    pub fn import_light(&mut self, pos: (i32, i32, i32), light: u8) {
+        let (i, shift) = nibble(pos);
+        for (map, value) in [
+            (&mut self.nbt.sky_light, light >> 4),
+            (&mut self.nbt.block_light, light & 15),
+        ] {
+            let bytes = map
+                .entry(pos.2 >> 4)
+                .or_insert_with(|| ByteArray::new(vec![0; 2048]));
+            bytes[i] = ((bytes[i] as u8 & !(15 << shift)) | (value << shift)) as i8;
+        }
+    }
+}
+impl Region {
+    pub fn packed_light(&self, pos: (i32, i32, i32)) -> u8 {
+        (read(self, pos, true) << 4) | read(self, pos, false)
     }
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Layer.getExporterType and the interfaces inspected by scripts when choosing
 // layers for a particular export pass. World export itself runs in Rust.
-globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Material,platformBindings,builtins}) {
+globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Material,platformBindings,builtins,stateMaterial,JavaExportSettings}) {
     const root="org.pepsoft.worldpainter.", layers=root+"layers.", exporting=root+"exporting.";
     const Layer=types.get(layers+"Layer"), Combined=types.get(layers+"CombinedLayer");
     const Tunnel=types.get(layers+"tunnel.TunnelLayer"), Geometry=types.get(root+"util.GeometryUtil");
@@ -358,7 +358,51 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
     const WPObject=types.get(root+"objects.WPObject"), {Placement}=objects;
     const Mirrored=types.get(root+"objects.MirroredObject"), Rotated=types.get(root+"objects.RotatedObject");
     const ArrayList=types.get("java.util.ArrayList");
-    const Fixup=contract(exporting+"Fixup",type=>typeof type?.prototype?.fixup==="function");
+    contract(exporting+"Fixup",type=>typeof type?.prototype?.fixup==="function");
+    const finishFixup=__finishFixup;
+    delete globalThis.__finishFixup;
+    function finishObject(world,platform,options,settings,object,x,y,z) {
+        const o=object.getOffset(), size=object.getDimensions();
+        const lo=[x+o.x|0,y+o.y|0,z+o.z|0], hi=lo.map((v,i)=>v+[size.x,size.y,size.z][i]-1|0);
+        const min=world.getMinHeight(), max=world.getMaxHeight();
+        const skip=new Set(Array.from(options?.getStepsToSkip() ?? [],String));
+        const s=settings instanceof JavaExportSettings ? settings : new JavaExportSettings();
+        const properties=settings instanceof (types.get(exporting+"BlockBasedExportSettings"));
+        const lighting=properties && !skip.has("LIGHTING") && platform.capabilities.contains(Capability.PRECALCULATED_LIGHT);
+        const sky=lighting && settings.isCalculateSkyLight(), block=lighting && settings.isCalculateBlockLight();
+        const distance=properties && !skip.has("LEAVES") && platform.capabilities.contains(Capability.LEAF_DISTANCES)
+            && settings.isCalculateLeafDistance();
+        const version=platform.getAttribute(DefaultPlugin.ATTRIBUTE_EXPORT_DATA_VERSION) ?? 0;
+        const ids=new Map(), palette=[];
+        finishFixup({
+            min,max,lo,hi,version,sky,block,distance,removeLeaves:distance && settings.isRemoveFloatingLeaves(),
+            modes:s.modes.map(String),flowWater:s.isFlowWater(),flowLava:s.isFlowLava(),
+            persistent:s.isMakeAllLeavesPersistent(),removePlants:s.isRemovePlants(),
+            read(a,b) {
+                const column=new Array(max-min);
+                for (let h=min;h<max;h++) {
+                    const m=world.getMaterialAt(a,b,h) ?? Material.AIR;
+                    let id=ids.get(m);
+                    if (id===undefined) {
+                        ids.set(m,id=palette.length);
+                        const props=Object.entries(m.properties).map(([k,v])=>k+"="+v).join(",");
+                        palette.push({state:m.name+(props ? "["+props+"]" : ""),index:m.index ?? -1});
+                    }
+                    const sun=sky ? world.getSkyLightLevel(a,b,h) : 0;
+                    const emitted=block ? world.getBlockLightLevel(a,b,h) : 0;
+                    column[h-min]=(id<<8)|(sun<<4)|emitted;
+                }
+                return column;
+            },
+            lookup:id=>palette[id],
+            write(a,b,h,state,index,old,next) {
+                if (state!=null) world.setMaterialAt(a,b,h,index<0 ? stateMaterial(state) : Material.getByCombinedIndex(index));
+                if ((old^next)&240) world.setSkyLightLevel(a,b,h,next>>4);
+                if ((old^next)&15) world.setBlockLightLevel(a,b,h,next&15);
+            },
+            mark:(a,b,h)=>world.markForUpdateWorld(a,b,h)
+        });
+    }
     class WPObjectFixup {
         constructor(object,x,y,z,placement) { Object.assign(this,{object,x,y,z,placement}); }
         getClass() { return WPObjectFixup; }
@@ -372,8 +416,7 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
                 const o=object.getOffset(), size=object.getDimensions();
                 new Frost(d,platform,settings).addFeatures({x:x+o.x|0,y:y+o.y|0,width:size.x,height:size.y},null,world);
             }
-            // Direct script worlds still need the local post-processing and
-            // block properties passes performed by the native region exporter.
+            finishObject(world,platform,worldExportSettings,exportSettings,object,x,y,z);
         }
     }
     objects.WPObjectFixup=register(layers+"exporters.WPObjectExporter$WPObjectFixup",WPObjectFixup);

@@ -3612,20 +3612,33 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         setChance(m,n) { this.row(m).chance = Number(n)|0; this.changed(); }
         getSeedOffset(m) { return BigInt(this.row(m).offset); }
     }
-    class JavaExportSettings {
+    class ExportSettings {
+        getClass() { return this.constructor; }
+        clone() { return Object.assign(Object.create(Object.getPrototypeOf(this)),this); }
+    }
+    class BlockBasedExportSettings extends ExportSettings {}
+    class JavaExportSettings extends BlockBasedExportSettings {
+        static FloatMode=enumType(["DROP","SUPPORT","LEAVE_FLOATING"]);
         constructor(...args) {
+            super();
             if (args.length === 0) args = ["DROP","DROP","LEAVE_FLOATING","LEAVE_FLOATING","LEAVE_FLOATING",
                 true,true,true,true,true,false,false,true];
             if (args.length !== 13 || (args[10] && !args[9])) throw new Error("Invalid JavaExportSettings");
-            this.modes = args.slice(0,5);
-            this.flags = args.slice(5);
+            // Keep the serialized modes as enum names for the project stream.
+            this.modes = Object.freeze(args.slice(0,5).map(mode=>JavaExportSettings.FloatMode.valueOf(mode).name()));
+            this.flags = Object.freeze(args.slice(5).map(Boolean));
+        }
+        withMakeAllLeavesPersistent(value) {
+            const flags=this.flags.slice();
+            flags[6]=!!value;
+            return new JavaExportSettings(...this.modes,...flags);
         }
         equals(other) {
             return other instanceof JavaExportSettings && beans.equal(this.modes,other.modes) && beans.equal(this.flags,other.flags);
         }
     }
     ["Water","Lava","Sand","Gravel","Cement"].forEach((name,i) => {
-        JavaExportSettings.prototype["get"+name+"Mode"] = function() { return this.modes[i]; };
+        JavaExportSettings.prototype["get"+name+"Mode"] = function() { return JavaExportSettings.FloatMode[this.modes[i]]; };
     });
     ["FlowWater","FlowLava","CalculateSkyLight","CalculateBlockLight","CalculateLeafDistance",
         "RemoveFloatingLeaves","MakeAllLeavesPersistent","RemovePlants"].forEach((name,i) => {
@@ -4783,6 +4796,9 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         ["org.pepsoft.worldpainter.layers.CustomAnnotationLayer",CustomAnnotationLayer],
         ["org.pepsoft.worldpainter.layers.pockets.UndergroundPocketsLayer",UndergroundPocketsLayer],
         ["org.pepsoft.worldpainter.layers.CombinedLayer",CombinedLayer],
+        ["org.pepsoft.worldpainter.exporting.ExportSettings", ExportSettings],
+        ["org.pepsoft.worldpainter.exporting.BlockBasedExportSettings", BlockBasedExportSettings],
+        ["org.pepsoft.worldpainter.platforms.JavaExportSettings$FloatMode", JavaExportSettings.FloatMode],
         ["org.pepsoft.worldpainter.platforms.JavaExportSettings", JavaExportSettings],
         ["org.pepsoft.worldpainter.objects.WPObject", WPObject],
         ["org.pepsoft.worldpainter.objects.GenericObject",GenericObject],
@@ -4968,7 +4984,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     delete globalThis.__materialBindings;
     __objectExporterBindings({types,enumType,Material,WPObject,Capability});
     delete globalThis.__objectExporterBindings;
-    __layerExporterBindings({types,enumType,fixedSet,EnumSet,Material,platformBindings,builtins});
+    __layerExporterBindings({types,enumType,fixedSet,EnumSet,Material,platformBindings,builtins,stateMaterial,JavaExportSettings});
     delete globalThis.__layerExporterBindings;
     const volumes=__volumeBindings({types,Point3i,Rectangle:heightMaps.Rectangle,Material,WPObject,Model,Plant,MinecraftCoords});
     delete globalThis.__volumeBindings;
