@@ -17,7 +17,8 @@ use std::{
 const CLASS: &str = "org.pepsoft.worldpainter.layers.CombinedLayer";
 impl Stream {
     pub fn exports_custom_layer(&self, h: Handle) -> bool {
-        self.int(h, "version", 0) < 3 || self.int(h, "export", 1) != 0
+        self.int(h, "org.pepsoft.worldpainter.layers.CustomLayer#version", 0) < 3
+            || self.int(h, "export", 1) != 0
     }
     fn layer_id(&self, h: Handle) -> Result<&str> {
         self.string_field(h, "id")

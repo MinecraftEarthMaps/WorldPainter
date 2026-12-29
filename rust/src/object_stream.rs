@@ -222,7 +222,14 @@ impl<R: Read> Parser<R> {
             }
             for i in 0..desc.fields.len() {
                 let (kind, name) = self.descriptor(h)?.fields[i].clone();
-                fields.insert(name, self.field(kind)?);
+                let value = self.field(kind)?;
+                // Each class in the hierarchy migrates its own version independently.
+                // Preserve the declaring class even when a subclass hides this field.
+                if name.as_ref() == "version" {
+                    let owner = &self.descriptor(h)?.name;
+                    fields.insert(Arc::from(format!("{owner}#version")), value.clone());
+                }
+                fields.insert(name, value);
             }
             if flags & 1 != 0 || flags & 8 != 0 {
                 annotations.extend(self.annotations()?);
