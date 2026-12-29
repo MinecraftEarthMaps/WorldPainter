@@ -904,7 +904,11 @@ globalThis.print = (...args) => __print(args.join(" "));
         layer.getDataSize = () => LayerDataSize.valueOf(layer.size);
         layer.toString = () => layer.name;
         layer.equals = other => other?.getId?.() === layer.getId();
-        if (layer.plants) {
+        if (layer.objectLayer) {
+            Object.setPrototypeOf(layer,Bo2Layer.prototype);
+            layer.config = layer.objectLayer;
+            delete layer.objectLayer;
+        } else if (layer.plants) {
             Object.setPrototypeOf(layer,PlantLayer.prototype);
             layer.config = layer.plants;
             delete layer.plants;
@@ -1487,7 +1491,7 @@ globalThis.print = (...args) => __print(args.join(" "));
         }
         clone() {
             const id = call("newLayerId",this.name);
-            const plants = {...this.config,id};
+            const plants = {...this.config,id,hide:false};
             const index = call("plantLayer",null,plants);
             return wrapLayer({index,id,name:this.name,description:this.description,plants,priority:35,size:"BIT"});
         }
@@ -1667,53 +1671,170 @@ globalThis.print = (...args) => __print(args.join(" "));
         constructor(x,y,z) { Object.assign(this,{x,y,z}); }
     }
     const Integer = {TYPE:"int", valueOf: n => Number(n) | 0};
+    class AttributeKey {
+        constructor(key,defaultValue=null) { Object.assign(this,{key,defaultValue}); }
+        get(attributes) { return attributes?.get(this.key) ?? this.defaultValue; }
+        toString() { return this.key; }
+    }
     const WPObject = {
-        ATTRIBUTE_OFFSET:"offset", ATTRIBUTE_RANDOM_ROTATION:"randomRotation",
-        ATTRIBUTE_NEEDS_FOUNDATION:"needsFoundation", ATTRIBUTE_EXTEND_FOUNDATION:"extendFoundation",
-        ATTRIBUTE_SPAWN_IN_WATER:"spawnInWater", ATTRIBUTE_SPAWN_ON_WATER:"spawnOnWater",
-        ATTRIBUTE_UNDERGROUND_MODE:"undergroundMode", ATTRIBUTE_VERTICAL_OFFSET:"verticalOffset",
-        ATTRIBUTE_COLLISION_MODE:"collisionMode", ATTRIBUTE_LEAF_DECAY_MODE:"leafDecay",
-        ATTRIBUTE_FREQUENCY:"frequency", ATTRIBUTE_MANAGE_WATERLOGGED:"manageWaterlogged",
-        COLLISION_MODE_SOLID:2, LEAF_DECAY_NO_CHANGE:1
+        COLLISION_MODE_ALL:1, COLLISION_MODE_SOLID:2, COLLISION_MODE_NONE:3,
+        LEAF_DECAY_NO_CHANGE:1, LEAF_DECAY_ON:2, LEAF_DECAY_OFF:3,
+        HEIGHT_MODE_TERRAIN:1, HEIGHT_MODE_FIXED:2
     };
+    const attributeKeys = new Map();
+    for (const [symbol,key,value] of [
+        ["OFFSET","offset",new Point3i(0,0,0)],["FILE","file",null],
+        ["RANDOM_ROTATION","randomRotation",true],["NEEDS_FOUNDATION","needsFoundation",true],
+        ["SPAWN_IN_WATER","spawnInWater",false],["SPAWN_IN_LAVA","spawnInLava",false],
+        ["SPAWN_ON_LAND","spawnOnLand",true],["SPAWN_ON_WATER","spawnOnWater",false],
+        ["SPAWN_ON_LAVA","spawnOnLava",false],["FREQUENCY","frequency",100],
+        ["SPAWN_ON_WATER_NO_COLLIDE","spawnOnWater.noCollide",false],
+        ["COLLISION_MODE","collisionMode",2],["UNDERGROUND_MODE","undergroundMode",1],
+        ["LEAF_DECAY_MODE","leafDecay",1],["EXTEND_FOUNDATION","extendFoundation",false],
+        ["RANDOM_ROTATION_ONLY","randomRotationOnly",false],["RANDOM_MIRRORING_ONLY","randomMirroringOnly",false],
+        ["HEIGHT_MODE","heightMode",1],["VERTICAL_OFFSET","verticalOffset",0],["Y_VARIATION","yVariation",0],
+        ["CONNECT_BLOCKS","connectBlocks",false],["MANAGE_WATERLOGGED","manageWaterlogged",true]
+    ]) {
+        const attr = new AttributeKey("WPObject."+key,value);
+        WPObject["ATTRIBUTE_"+symbol] = attr;
+        attributeKeys.set(attr.key,attr);
+    }
+    class ModelAttributes extends HashMap {
+        constructor(model) { super(); this.model = model; }
+        set(key,value) {
+            const attr = attributeKeys.get(key);
+            if (!attr) throw new Error("Unknown WPObject attribute "+key);
+            this.model.write(attr,value);
+            return this;
+        }
+        delete(key) {
+            if (!this.has(key)) return false;
+            this.set(key,null);
+            return true;
+        }
+        clear() { for (const key of Array.from(this.keys())) this.delete(key); }
+    }
     class Model {
-        constructor(file) { this.path = file.path; this.attributes = {}; }
+        constructor(file) { return Model.from(...call("loadModel",file.path)); }
+        static from(index,info) {
+            const model = Object.assign(Object.create(Model.prototype),{index,name:info.name,size:info.size});
+            const attrs = model.attrs = new ModelAttributes(model);
+            for (const [key,value] of Object.entries(info.attributes)) {
+                const full = "WPObject."+key;
+                Map.prototype.set.call(attrs,full,typeof attributeKeys.get(full)?.defaultValue === "boolean" ? !!value : value);
+            }
+            if (info.offset) Map.prototype.set.call(attrs,"WPObject.offset",new Point3i(...info.offset));
+            if (info.file) Map.prototype.set.call(attrs,"WPObject.file",new File(info.file));
+            return model;
+        }
+        getName() { return this.name; }
+        setName(name) { call("editModel",this.index,{name:String(name)}); this.name = String(name); }
+        getDimensions() { return new Point3i(...this.size); }
+        getOffset() { return this.getAttribute(WPObject.ATTRIBUTE_OFFSET); }
+        getMaterial(x,y,z) {
+            const state = call("modelMaterial",this.index,[x,y,z],false);
+            return state == null ? null : stateMaterial(state);
+        }
+        getMask(x,y,z) { return call("modelMaterial",this.index,[x,y,z],true) != null; }
+        getAttributes() { return this.attrs.isEmpty() ? null : this.attrs; }
+        hasAttribute(key) { return this.attrs.has(key.key); }
+        getAttribute(key) { return key.get(this.attrs); }
+        setAttributes(attrs) {
+            const values = Array.from(attrs ?? []);
+            this.attrs.clear();
+            for (const [key,value] of values) this.attrs.set(key,value);
+        }
         setAttribute(key,value) {
             if (!key) throw new Error("Unknown WPObject attribute");
-            if (key === "offset") this.offset = value && [value.x,value.y,value.z];
-            else if (value == null) delete this.attributes[key];
-            else this.attributes[key] = Number(value);
+            this.write(key,value);
+        }
+        write(key,value) {
+            const name = key.key.slice("WPObject.".length);
+            let edit;
+            if (key === WPObject.ATTRIBUTE_OFFSET) edit = {offset:value && [value.x,value.y,value.z]};
+            else if (key === WPObject.ATTRIBUTE_FILE) edit = {file:value?.path ?? null};
+            else edit = {attribute:[name,value == null ? null : Number(value)|0]};
+            call("editModel",this.index,edit);
+            if (value == null) Map.prototype.delete.call(this.attrs,key.key);
+            else Map.prototype.set.call(this.attrs,key.key,value);
+        }
+        clone() {
+            const copy = Object.assign(Object.create(Model.prototype),this,{index:call("cloneModel",this.index)});
+            copy.attrs = new ModelAttributes(copy);
+            for (const [k,v] of this.attrs) Map.prototype.set.call(copy.attrs,k,v);
+            return copy;
         }
     }
     class Bo2ObjectTube {
-        constructor(name, objects) { this.name = name; this.objects = objects; }
+        constructor(name, objects) {
+            this.name = String(name);
+            this.objects = readOnlyList(objects);
+            this.pick = __objectPicker(this.objects.map(m => m.getAttribute(WPObject.ATTRIBUTE_FREQUENCY)));
+        }
         static load(name,files) {
-            return new Bo2ObjectTube(name, Array.from(files, file => new Model(file)));
+            if (arguments.length === 1) { files = name; name = files.getName(); }
+            if (files instanceof File) files = files.listFiles()?.filter(f => /\.(nbt|schem)$/i.test(f.getName()));
+            if (!files?.length) throw new Error("Cannot create an object tube with no objects");
+            return new Bo2ObjectTube(name,Array.from(files,file => new Model(file)));
         }
         getName() { return this.name; }
         getAllObjects() { return this.objects; }
-    }
-    class Bo2Layer {
-        constructor(provider, description, paint) {
-            this.provider = provider;
-            this.config = {name:provider.name, colour:paint?.getRGB(), density:20, gridX:1, gridY:1, randomDisplacement:0};
-            const models = Array.from(new Set(provider.objects));
-            const indices = new Map(models.map((model,i) => [model,i]));
-            const order = Array.from(provider.objects, model => indices.get(model));
-            this.index = call("objectLayer",null,this.config,models,order);
-            layerHandles.set(this.index,this);
+        setSeed(seed) {
+            if (this.pick(String(seed)) == null) throw new Error("Invalid seed");
         }
-        getName() { return this.config.name; }
-        getDataSize() { return DataSize.NIBBLE; }
-        getObjectProvider() { return this.provider; }
+        getObject() {
+            const i = this.pick();
+            if (i == null) throw new Error("Object weight must be positive");
+            return this.objects[i];
+        }
+        clone() { return new Bo2ObjectTube(this.name,this.objects.map(obj => obj.clone())); }
     }
-    for (const name of ["Density","GridX","GridY","RandomDisplacement","ExportIndex"]) {
+    class Bo2Layer extends CustomLayer {
+        constructor(provider,description,paint) {
+            super();
+            const name = provider.getName(), id = call("newLayerId",name);
+            const objectLayer = {id,name,description:description ?? null,colour:paint?.getRGB() ?? -1,
+                biome:-1,opacity:1,hide:false,export:true,exportIndex:null,palette:"Custom Layers",paletteIndex:null,
+                density:20,gridX:1,gridY:1,randomDisplacement:0};
+            return Bo2Layer.create(objectLayer,provider);
+        }
+        static create(objectLayer,provider) {
+            const {name,id,description} = objectLayer;
+            const index = call("objectLayer",null,objectLayer,provider.getName(),Array.from(provider.getAllObjects(),m => m.index));
+            const layer = wrapLayer({index,id,name,description,objectLayer,priority:50,size:"NIBBLE"});
+            layer.provider = provider;
+            return layer;
+        }
+        getType() { return "Custom Objects"; }
+        getFiles() { return readOnlyList([]); }
+        getObjectProvider() {
+            if (!this.provider) {
+                const [name,models,order] = call("objectProvider",this.index);
+                const objects = models.map(pair => Model.from(...pair));
+                this.provider = new Bo2ObjectTube(name,order.map(i => objects[i]));
+            }
+            return this.provider;
+        }
+        setObjectProvider(provider) {
+            const name = provider.getName(), description = "Custom "+name+" objects";
+            const config = {...this.config,name,description};
+            call("objectLayer",this.index,config,name,Array.from(provider.getAllObjects(),m => m.index));
+            Object.assign(this,{provider,config,name,description});
+        }
+        update(key,value) {
+            this.config[key] = value;
+            call("objectLayer",this.index,this.config);
+        }
+        setName(name) { this.update("name",this.name = String(name)); }
+        setDescription(text) { this.update("description",this.description = text); }
+        clone() {
+            return Bo2Layer.create({...this.config,id:call("newLayerId",this.name),hide:false},this.getObjectProvider().clone());
+        }
+    }
+    for (const name of ["Density","GridX","GridY","RandomDisplacement"]) {
         const key = name[0].toLowerCase()+name.slice(1);
-        Bo2Layer.prototype["get"+name] = function() { return this.config[key] ?? null; };
-        Bo2Layer.prototype["set"+name] = function(value) {
-            this.config[key] = value == null ? null : Number(value);
-            call("objectLayer", this.index, this.config);
-        };
+        Bo2Layer.prototype["get"+name] = function() { return this.config[key]; };
+        Bo2Layer.prototype["set"+name] = function(value) { this.update(key,Number(value)|0); };
     }
     class BufferedImage {
         constructor(width,height,type) {
@@ -1847,6 +1968,7 @@ globalThis.print = (...args) => __print(args.join(" "));
         ["org.pepsoft.worldpainter.layers.CombinedLayer",CombinedLayer],
         ["org.pepsoft.worldpainter.platforms.JavaExportSettings", JavaExportSettings],
         ["org.pepsoft.worldpainter.objects.WPObject", WPObject],
+        ["org.pepsoft.util.AttributeKey", AttributeKey],
         ["org.pepsoft.worldpainter.layers.Bo2Layer", Bo2Layer],
         ["org.pepsoft.worldpainter.layers.bo2.Bo2ObjectTube", Bo2ObjectTube],
         ["org.pepsoft.worldpainter.plugins.CustomObjectManager", {getInstance: () => ({loadObject: file => new Model(file)})}],

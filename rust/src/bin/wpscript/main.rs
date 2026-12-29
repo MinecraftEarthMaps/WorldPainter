@@ -128,6 +128,30 @@ fn run() -> Result<()> {
                 raster.borrow().samples(index, x, y, width).map(Samples)
             }),
         )?;
+        // Bo2ObjectTube uses a TreeMap keyed by cumulative frequencies.
+        // tailMap(n) includes n, and a zero frequency replaces the last entry.
+        globals.set(
+            "__objectPicker",
+            Func::from(|weights: Vec<i32>| {
+                let mut rng = wp_slope::random::Random::unseeded();
+                let mut total = 0i32;
+                let mut map = BTreeMap::new();
+                for (i, n) in weights.into_iter().enumerate() {
+                    total = total.wrapping_add(n);
+                    map.insert(total, i);
+                }
+                Func::from(MutFn::from(move |seed: rquickjs::function::Opt<String>| {
+                    if let Some(seed) = seed.0 {
+                        rng = wp_slope::random::Random::new(seed.parse().ok()?);
+                        return Some(0usize);
+                    }
+                    if total <= 0 {
+                        return None;
+                    }
+                    map.range(rng.bounded(total)..).next().map(|(_, i)| *i)
+                }))
+            }),
+        )?;
         globals.set(
             "__realisePlant",
             Func::from(|index: usize, growth: i32, legacy: bool| {

@@ -116,7 +116,12 @@ impl World2 {
         let h = self.stream.simple_mixed(name, material);
         self.install_material(h, slot)
     }
-    fn script_layer(&mut self, class: &str, name: &str, size: &str) -> Result<(Layer, Handle)> {
+    pub(super) fn script_layer(
+        &mut self,
+        class: &str,
+        name: &str,
+        size: &str,
+    ) -> Result<(Layer, Handle)> {
         let id = format!("script:{}:{name}", self.layers.len());
         self.script_layer_with_id(class, name, size, &id)
     }
@@ -228,19 +233,9 @@ pub struct GenericObject {
     pub blocks: Vec<Option<std::sync::Arc<Material>>>,
     pub attributes: BTreeMap<String, i32>,
 }
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ObjectLayer {
-    pub colour: Option<i32>,
-    pub name: String,
-    pub density: i32,
-    pub grid_x: i32,
-    pub grid_y: i32,
-    pub random_displacement: i32,
-    pub export_index: Option<i32>,
-}
+pub use super::script_objects::ObjectLayer;
 impl Stream {
-    fn generic_object(&mut self, obj: &GenericObject) -> Result<Handle> {
+    pub(super) fn generic_object(&mut self, obj: &GenericObject) -> Result<Handle> {
         let [x, y, z] = obj.size;
         if x <= 0
             || y <= 0
@@ -330,11 +325,7 @@ impl World2 {
         if objects.is_empty() {
             return Err("empty Bo2ObjectTube".into());
         }
-        let (key, h) = self.script_layer(
-            "org.pepsoft.worldpainter.layers.Bo2Layer",
-            &config.name,
-            "NIBBLE",
-        )?;
+        let key = self.new_object_layer(config)?;
         let s = &mut self.stream;
         let mut seen = HashMap::new();
         let mut entries = Vec::new();
@@ -345,40 +336,8 @@ impl World2 {
             }
             entries.push(seen[&key]);
         }
-        let objects = s.append_node(Node::Objects(entries, Handle::default()));
-        let name = s.text_node(&config.name);
-        let provider = s.object(
-            "org.pepsoft.worldpainter.layers.bo2.Bo2ObjectTube",
-            &[("name", Ref(name)), ("objects", Ref(objects))],
-        );
-        s.set_field(h, "objectProvider", Ref(provider))?;
-        self.configure_objects(key, config)?;
+        self.set_object_tube(key, &config.custom.name, entries)?;
         Ok(key)
-    }
-    pub fn configure_objects(&mut self, key: Layer, config: &ObjectLayer) -> Result<()> {
-        let &(_, h) = self
-            .layers
-            .values()
-            .find(|(k, _)| *k == key)
-            .ok_or("unknown object layer")?;
-        let s = &mut self.stream;
-        if let Some(c) = config.colour {
-            s.set_field(h, "colour", Number(c.into()))?;
-        }
-        let index = config
-            .export_index
-            .map(|i| s.boxed_int(i))
-            .unwrap_or_default();
-        s.set_field(h, "index", Ref(index))?;
-        for (k, v) in [
-            ("density", config.density),
-            ("gridX", config.grid_x),
-            ("gridY", config.grid_y),
-            ("randomDisplacement", config.random_displacement),
-        ] {
-            s.set_field(h, k, Number(v.into()))?;
-        }
-        Ok(())
     }
 }
 

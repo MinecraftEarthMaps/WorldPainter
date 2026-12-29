@@ -6,10 +6,11 @@ use std::{collections::HashMap, fs};
 use wp_slope::world_io::script_material::CoverChanges;
 use wp_slope::{anvil::Result, object_stream::Stream, tile::Layer, world_io::World2};
 
+use super::models::Tube;
+use wp_slope::world_io::scripted::ObjectLayer;
 use wp_slope::world_io::scripted::Plants;
-use wp_slope::world_io::scripted::{GenericObject, ObjectLayer};
 enum Source {
-    Objects(ObjectLayer, Vec<GenericObject>, Vec<usize>),
+    Objects,
     Plants(Plants),
     Cover {
         id: String,
@@ -25,37 +26,58 @@ enum Source {
 pub struct LayerAsset {
     source: Source,
     bound: HashMap<usize, Layer>,
+    object_override: Option<Box<ObjectLayer>>,
+    tube: Option<Tube>,
     plant_override: Option<Box<Plants>>,
     edits: std::collections::BTreeMap<String, CoverChanges>,
 }
 impl LayerAsset {
-    pub fn objects(
-        config: ObjectLayer,
-        models: Vec<super::models::Model>,
-        order: Vec<usize>,
-    ) -> Result<Self> {
-        if order.is_empty() || order.iter().any(|&i| i >= models.len()) {
-            return Err("invalid Bo2ObjectTube".into());
-        }
-        let objects = models
-            .into_iter()
-            .map(|m| m.load())
-            .collect::<Result<Vec<_>>>()?;
-        Ok(Self {
-            source: Source::Objects(config, objects, order),
+    pub fn objects(config: ObjectLayer, tube: Tube) -> Self {
+        Self {
+            source: Source::Objects,
             bound: HashMap::new(),
             plant_override: None,
             edits: Default::default(),
-        })
-    }
-    pub fn update_objects(&mut self, worlds: &mut [World2], config: ObjectLayer) -> Result<()> {
-        let Source::Objects(settings, ..) = &mut self.source else {
-            return Err("expected an object layer".into());
-        };
-        for (&i, &key) in &self.bound {
-            worlds[i].configure_objects(key, &config)?;
+            object_override: Some(Box::new(config)),
+            tube: Some(tube),
         }
-        *settings = config;
+    }
+    pub fn provider(&mut self, worlds: &[World2]) -> Result<&Tube> {
+        if self.tube.is_none() {
+            let tube = match &self.source {
+                Source::Project(id, key) => {
+                    let w = &worlds[*id];
+                    Tube::read(&w.stream, w.script_layer_handle(*key))?
+                }
+                Source::File(_) => {
+                    let s = self.file_stream()?;
+                    Tube::read(&s, *s.roots.first().ok_or("empty object layer")?)?
+                }
+                _ => return Err("missing object provider".into()),
+            };
+            for (&id, &key) in &self.bound {
+                tube.attach(id, &worlds[id], key)?;
+            }
+            self.tube = Some(tube);
+        }
+        Ok(self.tube.as_ref().unwrap())
+    }
+    pub fn update_objects(
+        &mut self,
+        worlds: &mut [World2],
+        config: ObjectLayer,
+        tube: Option<Tube>,
+    ) -> Result<()> {
+        for (&id, &key) in &self.bound {
+            worlds[id].configure_objects(key, &config)?;
+            if let Some(t) = &tube {
+                t.install(id, &mut worlds[id], key)?;
+            }
+        }
+        if tube.is_some() {
+            self.tube = tube;
+        }
+        self.object_override = Some(Box::new(config));
         Ok(())
     }
     pub fn plants(config: Plants) -> Self {
@@ -63,6 +85,8 @@ impl LayerAsset {
             source: Source::Plants(config),
             bound: HashMap::new(),
             plant_override: None,
+            object_override: None,
+            tube: None,
             edits: Default::default(),
         }
     }
@@ -88,6 +112,8 @@ impl LayerAsset {
             source: Source::Combined(id, name),
             bound: HashMap::new(),
             plant_override: None,
+            object_override: None,
+            tube: None,
             edits: Default::default(),
         }
     }
@@ -114,6 +140,8 @@ impl LayerAsset {
                 source: Source::File(data),
                 bound: HashMap::new(),
                 plant_override: None,
+                object_override: None,
+                tube: None,
                 edits: Default::default(),
             },
             info,
@@ -142,6 +170,9 @@ impl LayerAsset {
             info["cover"] = super::host::cover_info(&s, h, Value::Null);
         }
 
+        if s.class_name(h) == Some(wp_slope::world_io::script_objects::CLASS) {
+            info["objectLayer"] = json!(s.object_settings(h));
+        }
         if s.class_name(h) == Some(wp_slope::plants::CLASS) {
             info["plants"] = json!(s.plant_settings(h));
         }
@@ -188,6 +219,8 @@ impl LayerAsset {
                 source,
                 bound: HashMap::new(),
                 plant_override: None,
+                object_override: None,
+                tube: None,
                 edits: Default::default(),
             },
             info,
@@ -205,9 +238,11 @@ impl LayerAsset {
         }
         let world = worlds.get_mut(id).ok_or("unknown layer world")?;
         let layer = match &asset.source {
-            Source::Objects(config, objects, order) => world.object_layer(
-                config,
-                &order.iter().map(|&i| &objects[i]).collect::<Vec<_>>(),
+            Source::Objects => world.new_object_layer(
+                asset
+                    .object_override
+                    .as_ref()
+                    .ok_or("missing layer settings")?,
             )?,
             Source::Cover {
                 id,
@@ -228,15 +263,29 @@ impl LayerAsset {
                     destination.import_project_layer(origin, *key)?
                 };
                 let source = *source;
+                if let Some(t) = &asset.tube {
+                    t.attach(id, &worlds[id], local)?;
+                }
                 asset.bound.insert(id, local);
                 for (child, dest) in children {
                     let i = Self::reference(assets, source, child);
+                    if let Some(t) = &assets[i].tube {
+                        t.attach(id, &worlds[id], dest)?;
+                    }
                     assets[i].bound.insert(id, dest);
                 }
                 return Ok(local);
             }
             Source::File(data) => world.import_layer(data)?,
         };
+        if matches!(asset.source, Source::File(_)) {
+            if let Some(c) = &asset.object_override {
+                world.configure_objects(layer, c)?;
+            }
+        }
+        if let Some(t) = &asset.tube {
+            t.install(id, world, layer)?;
+        }
         if let Some(config) = &asset.plant_override {
             world.plant_layer(config, Some(layer))?;
         }
@@ -260,6 +309,8 @@ impl LayerAsset {
             },
             bound: HashMap::new(),
             plant_override: None,
+            object_override: None,
+            tube: None,
             edits: std::collections::BTreeMap::from([("material".into(), edit)]),
         }
     }
@@ -292,6 +343,8 @@ impl LayerAsset {
             source: Source::Builtin(key),
             bound: HashMap::new(),
             plant_override: None,
+            object_override: None,
+            tube: None,
             edits: Default::default(),
         });
         assets.len() - 1
@@ -311,6 +364,8 @@ impl LayerAsset {
             source: Source::Project(wi, key),
             bound: HashMap::from([(wi, key)]),
             plant_override: None,
+            object_override: None,
+            tube: None,
             edits: Default::default(),
         });
         assets.len() - 1

@@ -19,7 +19,7 @@ impl Block {
     /// Bo3BlockSpec.getMaterial draws on every access, including the initial
     /// room check and its deferred recheck. The stream is independent of
     /// the chunk RNG used for object selection.
-    pub(super) fn sample(&self) -> MaterialId {
+    pub(crate) fn sample(&self) -> MaterialId {
         use std::sync::{LazyLock, Mutex};
         static RANDOM: LazyLock<Mutex<crate::random::Random>> =
             LazyLock::new(|| Mutex::new(crate::random::Random::unseeded()));

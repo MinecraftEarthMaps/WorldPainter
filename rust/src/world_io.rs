@@ -7,6 +7,7 @@ mod properties;
 mod save;
 pub mod script_combined;
 pub mod script_material;
+pub mod script_objects;
 pub mod scripted;
 use crate::{
     anvil::Result,

@@ -3,7 +3,7 @@
 // Convert Minecraft XYZ to WP horizontal XY and vertical Z on input.
 use fastnbt::Value as V;
 use flate2::read::GzDecoder;
-use serde::Deserialize;
+
 use std::{
     collections::{BTreeMap, HashMap},
     path::Path,
@@ -16,12 +16,6 @@ use wp_slope::{
 type Tag = HashMap<String, V>;
 type Block = Option<Arc<Material>>;
 
-#[derive(Deserialize)]
-pub struct Model {
-    path: String,
-    offset: Option<[i32; 3]>,
-    attributes: BTreeMap<String, i32>,
-}
 fn compound(v: &V) -> Result<&Tag> {
     match v {
         V::Compound(t) => Ok(t),
@@ -283,30 +277,88 @@ fn guess(obj: &GenericObject) -> [i32; 3] {
     }
     [0; 3]
 }
-impl Model {
-    pub fn load(self) -> Result<GenericObject> {
-        let path = Path::new(&self.path);
-        let root: Tag = fastnbt::from_reader(GzDecoder::new(super::host::reader(&self.path)?))?;
-        let (mut obj, offset) = match path
-            .extension()
-            .and_then(|v| v.to_str())
+pub fn load(file: &str) -> Result<GenericObject> {
+    let path = Path::new(file);
+    let root: Tag = fastnbt::from_reader(GzDecoder::new(super::host::reader(file)?))?;
+    let (mut obj, offset) = match path
+        .extension()
+        .and_then(|v| v.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "nbt" => (structure(&root)?, None),
+        "schem" => schem(&root)?,
+        _ => return Err(format!("unsupported object format {}", file).into()),
+    };
+    if obj.name.is_empty() {
+        obj.name = path
+            .file_stem()
             .unwrap_or_default()
-            .to_ascii_lowercase()
-            .as_str()
-        {
-            "nbt" => (structure(&root)?, None),
-            "schem" => schem(&root)?,
-            _ => return Err(format!("unsupported object format {}", self.path).into()),
-        };
-        if obj.name.is_empty() {
-            obj.name = path
-                .file_stem()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned();
+            .to_string_lossy()
+            .into_owned();
+    }
+    obj.offset = offset.unwrap_or_else(|| guess(&obj));
+
+    Ok(obj)
+}
+
+use std::{cell::RefCell, rc::Rc};
+use wp_slope::{
+    object_stream::{Handle, Stream},
+    tile::Layer,
+    world_io::{script_objects::ScriptModel, World2},
+};
+pub type SharedModel = Rc<RefCell<ScriptModel>>;
+
+pub struct Tube {
+    pub name: String,
+    pub models: Vec<SharedModel>,
+}
+impl Tube {
+    pub fn read(source: &Stream, root: Handle) -> Result<Self> {
+        let (name, items) = source.object_tube(root)?;
+        let mut unique = HashMap::new();
+        let mut models = vec![];
+        for h in items {
+            if let std::collections::hash_map::Entry::Vacant(e) = unique.entry(h) {
+                e.insert(Rc::new(RefCell::new(ScriptModel::copy(source, h)?)));
+            }
+            models.push(unique[&h].clone());
         }
-        obj.offset = self.offset.or(offset).unwrap_or_else(|| guess(&obj));
-        obj.attributes.extend(self.attributes);
-        Ok(obj)
+        Ok(Self { name, models })
+    }
+    pub fn attach(&self, id: usize, w: &World2, key: Layer) -> Result<()> {
+        let (_, items) = w.stream.object_tube(w.script_layer_handle(key))?;
+        if items.len() != self.models.len() {
+            return Err("object count mismatch".into());
+        }
+        for (m, h) in self.models.iter().zip(items) {
+            m.borrow_mut().attach(id, h);
+        }
+        Ok(())
+    }
+    pub fn install(&self, id: usize, w: &mut World2, key: Layer) -> Result<()> {
+        let entries = self
+            .models
+            .iter()
+            .map(|m| m.borrow_mut().bind(id, w))
+            .collect::<Result<Vec<_>>>()?;
+        w.set_object_tube(key, &self.name, entries)
+    }
+    pub fn describe(&self, registry: &mut Vec<SharedModel>) -> Result<serde_json::Value> {
+        let mut order = vec![];
+        let mut models = vec![];
+        let mut indices = HashMap::new();
+        for m in &self.models {
+            let ptr = Rc::as_ptr(m);
+            if let std::collections::hash_map::Entry::Vacant(e) = indices.entry(ptr) {
+                e.insert(models.len());
+                models.push((registry.len(), m.borrow_mut().info()?));
+                registry.push(m.clone());
+            }
+            order.push(indices[&ptr]);
+        }
+        Ok(serde_json::json!([self.name, models, order]))
     }
 }

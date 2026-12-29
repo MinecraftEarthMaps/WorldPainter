@@ -200,6 +200,11 @@ impl Graph {
     // owners, including world/dimension cycles and shared object providers.
     fn bind(&mut self, h: Handle) -> Result<()> {
         let name = self.s.class_name(h).ok_or("missing class")?.to_owned();
+        if name == "java.io.File" {
+            let file = self.file(self.s.reference(h, "path"))?;
+            self.s.nodes.swap(h.0, file.0);
+            return Ok(());
+        }
         if name == "com.google.common.collect.ImmutableMap$SerializedForm" {
             let map = self.hash_map("java.util.LinkedHashMap", self.s.entries(h)?)?;
             self.s.nodes.swap(h.0, map.0);

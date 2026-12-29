@@ -142,7 +142,11 @@ impl World2 {
 impl Stream {
     pub(super) fn write_custom_settings(&mut self, h: Handle, c: &CustomSettings) -> Result<()> {
         let s = self;
-        let previous = s.int(h, "colour", -1);
+        let previous = if s.class_name(h) == Some(super::script_objects::CLASS) {
+            s.object_settings(h).custom.colour
+        } else {
+            s.int(h, "colour", -1)
+        };
         if c.colour != previous {
             s.set_field(h, "storedPattern", Ref(Handle::default()))?;
             s.set_field(h, "storedIcon", Ref(Handle::default()))?;

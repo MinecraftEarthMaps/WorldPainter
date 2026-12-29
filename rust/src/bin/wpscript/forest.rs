@@ -231,13 +231,23 @@ pub fn apply(world: &mut World2, anchor: &Anchor, dir: &str, [sx, sy]: [i32; 2])
     let objects = (0..6).map(detail).collect::<Vec<_>>();
     let details = world.object_layer(
         &ObjectLayer {
-            colour: Some(0xff4c7444u32 as i32),
-            name: "MCEM woodland details".into(),
+            id: None,
+            custom: wp_slope::world_io::script_combined::CustomSettings {
+                colour: 0xff4c7444u32 as i32,
+                name: "MCEM woodland details".into(),
+                description: None,
+                biome: -1,
+                palette: Some("Custom Layers".into()),
+                palette_index: None,
+                export_index: Some(90000),
+                export: true,
+                hide: false,
+                opacity: 1.,
+            },
             density: 900,
             grid_x: 1,
             grid_y: 1,
             random_displacement: 0,
-            export_index: Some(90000),
         },
         &objects.iter().collect::<Vec<_>>(),
     )?;

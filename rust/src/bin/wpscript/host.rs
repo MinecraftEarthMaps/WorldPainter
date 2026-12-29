@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use serde_json::{json, Value};
 use std::{
+    cell::RefCell,
     env,
     fs::{self, File},
     io::BufReader,
@@ -20,6 +21,7 @@ pub struct Host {
     worlds: Vec<World2>,
     script_packs: std::collections::HashMap<usize, Vec<std::path::PathBuf>>,
     layers: Vec<super::assets::LayerAsset>,
+    models: Vec<super::models::SharedModel>,
     combined_snapshots: std::collections::HashMap<(usize, usize), Value>,
     terrains: Vec<Vec<u8>>,
     material_refs: Vec<(usize, Handle)>,
@@ -108,6 +110,9 @@ fn layer_info(
         "default":key.default, "priority":s.number(h,"priority").unwrap_or(key.script_priority().into()),
         "id":text("id").unwrap_or(name), "description":text("description")
     });
+    if s.class_name(h) == Some(wp_slope::world_io::script_objects::CLASS) {
+        info["objectLayer"] = json!(s.object_settings(h));
+    }
     if s.class_name(h) == Some(wp_slope::plants::CLASS) {
         info["plants"] = json!(s.plant_settings(h));
     }
@@ -499,22 +504,76 @@ impl Host {
                     .collect::<std::io::Result<Vec<_>>>()?;
                 Ok(json!(names))
             }
+            "loadModel" => {
+                let path = string(&a[1])?;
+                let (m, info) = wp_slope::world_io::script_objects::ScriptModel::from_file(
+                    super::models::load(path)?,
+                    path.to_owned(),
+                )?;
+                self.models.push(std::rc::Rc::new(RefCell::new(m)));
+                Ok(json!([self.models.len() - 1, info]))
+            }
+            "cloneModel" | "editModel" | "modelMaterial" => {
+                let mut m = self
+                    .models
+                    .get(index(&a[1])?)
+                    .ok_or("unknown model")?
+                    .borrow_mut();
+                match op {
+                    "cloneModel" => {
+                        let duplicate = m.duplicate()?;
+                        drop(m);
+                        self.models.push(std::rc::Rc::new(RefCell::new(duplicate)));
+                        Ok(json!(self.models.len() - 1))
+                    }
+                    "editModel" => {
+                        m.edit(&mut self.worlds, serde_json::from_value(a[2].clone())?)?;
+                        Ok(Value::Null)
+                    }
+                    _ => Ok(json!(m.material(
+                        serde_json::from_value(a[2].clone())?,
+                        a[3].as_bool() == Some(true)
+                    )?)),
+                }
+            }
+            "objectProvider" => self
+                .layers
+                .get_mut(index(&a[1])?)
+                .ok_or("unknown layer")?
+                .provider(&self.worlds)?
+                .describe(&mut self.models),
             "objectLayer" => {
                 let config = serde_json::from_value(a[2].clone())?;
+                let tube = if a[3].is_null() {
+                    None
+                } else {
+                    let indices: Vec<usize> = serde_json::from_value(a[4].clone())?;
+                    let models = indices
+                        .into_iter()
+                        .map(|i| {
+                            self.models
+                                .get(i)
+                                .cloned()
+                                .ok_or_else(|| "unknown tube member".into())
+                        })
+                        .collect::<Result<Vec<_>>>()?;
+                    Some(super::models::Tube {
+                        name: string(&a[3])?.to_owned(),
+                        models,
+                    })
+                };
                 if a[1].is_null() {
-                    let asset = super::assets::LayerAsset::objects(
+                    self.layers.push(super::assets::LayerAsset::objects(
                         config,
-                        serde_json::from_value(a[3].clone())?,
-                        serde_json::from_value(a[4].clone())?,
-                    )?;
-                    self.layers.push(asset);
+                        tube.ok_or("missing object provider")?,
+                    ));
                     Ok(json!(self.layers.len() - 1))
                 } else {
                     let i = index(&a[1])?;
                     self.layers
                         .get_mut(i)
                         .ok_or("unknown object layer")?
-                        .update_objects(&mut self.worlds, config)?;
+                        .update_objects(&mut self.worlds, config, tube)?;
                     Ok(json!(i))
                 }
             }
