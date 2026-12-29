@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! HeightMapTileFactory and SimpleTheme defaults for ScalingHelper.createScaledTile.
+use super::*;
+use crate::{object_stream::Node, random::Random, terrain::Terrain};
+
+pub(super) struct Theme {
+    min: i32,
+    water: i32,
+    beaches: bool,
+    noise: Option<PerlinNoise>,
+    terrain: Vec<Terrain>,
+    levels: Vec<(Layer, Vec<u8>)>,
+}
+
+impl Theme {
+    pub fn load(
+        w: &World2,
+        h: Handle,
+        d: &Dimension,
+        pending: &mut BTreeSet<String>,
+    ) -> Result<Self> {
+        let s = &w.stream;
+        let (min, max) = d.build_limits();
+        let n = (max - min) as usize;
+        let mut terrain = s
+            .elements(s.reference(h, "terrainRangesTable"))
+            .map(|v| {
+                s.text(v)
+                    .and_then(Terrain::from_enum_name)
+                    .unwrap_or(Terrain::BARE_GRASS)
+            })
+            .collect::<Vec<_>>();
+        if terrain.len() != n {
+            let ranges = s
+                .entries(s.reference(h, "terrainRanges"))?
+                .into_iter()
+                .map(|(k, v)| {
+                    (
+                        s.int(k, "value", min - 1),
+                        s.text(v)
+                            .and_then(Terrain::from_enum_name)
+                            .unwrap_or(Terrain::BARE_GRASS),
+                    )
+                })
+                .collect::<BTreeMap<_, _>>();
+            if ranges.is_empty() {
+                pending.insert(
+                    "missing master terrain theme uses bare grass at uncovered edges".into(),
+                );
+            }
+            terrain = (min..max)
+                .map(|z| {
+                    ranges
+                        .range(..z)
+                        .next_back()
+                        .map_or(Terrain::BARE_GRASS, |(_, v)| *v)
+                })
+                .collect();
+        }
+        let mut levels = Vec::new();
+        let discrete = s.entries(s.reference(h, "discreteValues"))?;
+        for (filter, key) in s.entries(s.reference(h, "layerMap"))? {
+            let &(layer, _) = w
+                .layers
+                .get(s.layer_id(key)?)
+                .ok_or("unregistered master theme layer")?;
+            let mut table = None;
+            for (names, values) in [
+                ("layerCache", "layerLevelCache"),
+                ("bitLayerCache", "bitLayerLevelCache"),
+            ] {
+                if let Some(i) = s.elements(s.reference(h, names)).position(|v| v == key) {
+                    if let Some(Node::PrimitiveArray(b'I', bytes)) =
+                        s.elements(s.reference(h, values)).nth(i).map(|v| s.node(v))
+                    {
+                        if bytes.len() == n * 4 {
+                            table = Some(bytes.chunks_exact(4).map(|b| b[3]).collect::<Vec<_>>());
+                        }
+                    }
+                }
+            }
+            let values = if let Some(values) = table {
+                values
+            } else if s
+                .class_name(filter)
+                .is_some_and(|c| c.ends_with(".HeightFilter"))
+            {
+                let start = s.int(filter, "start", min);
+                let full_start = s.int(filter, "fullStart", start);
+                let end = s.int(filter, "end", max - 1);
+                let full_end = s.int(filter, "fullEnd", end);
+                let discrete = discrete
+                    .iter()
+                    .find(|&&(k, _)| k == key)
+                    .map(|&(_, v)| s.int(v, "value", 0) as u8);
+                (min..max)
+                    .map(|z| {
+                        let strength = if z < start || z > end {
+                            0
+                        } else if z < full_start {
+                            15 - (full_start - z) * 15 / (full_start - start + 1)
+                        } else if z <= full_end {
+                            15
+                        } else {
+                            15 - (z - full_end) * 15 / (end - full_end + 1)
+                        };
+                        discrete.map_or(strength as u8, |v| {
+                            if strength > 0 {
+                                v
+                            } else {
+                                layer.default
+                            }
+                        })
+                    })
+                    .collect()
+            } else {
+                pending.insert(format!(
+                    "uncached master theme filter {:?}",
+                    s.class_name(filter)
+                ));
+                continue;
+            };
+            levels.push((layer, values));
+        }
+        Ok(Self {
+            min,
+            terrain,
+            levels,
+            water: s.int(h, "waterHeight", 62),
+            beaches: s.int(h, "beaches", 0) != 0,
+            noise: (s.int(h, "randomise", 0) != 0)
+                .then(|| PerlinNoise::new(s.number(h, "seed").unwrap_or(0))),
+        })
+    }
+    pub fn contains(&self, l: Layer) -> bool {
+        self.levels.iter().any(|(key, _)| *key == l)
+    }
+    pub fn apply(&self, t: &mut Tile, u: usize, v: usize, h: f32, missing: bool, rng: &mut Random) {
+        let max = self.min + self.terrain.len() as i32 - 1;
+        let z = ((h + 0.5).floor() as i32).clamp(self.min, max);
+        if missing {
+            t.set_height(u, v, h);
+            t.set_water_level(u, v, self.water);
+            let terrain = if self.beaches && (self.water - 2..=self.water + 1).contains(&z) {
+                Terrain::BEACHES
+            } else {
+                let mut a = z;
+                if let Some(noise) = &self.noise {
+                    for scale in [16.411, 4.099] {
+                        a = (a as f32 + noise.scaled(u as i32, v as i32, a, scale, scale) * 5.)
+                            as i32;
+                    }
+                }
+                self.terrain[(a.clamp(self.min, max) - self.min) as usize]
+            };
+            t.set_terrain(u, v, terrain.0);
+        }
+        for (l, values) in &self.levels {
+            let level = values[(z - self.min) as usize];
+            let value = match l.size {
+                DataSize::Bit | DataSize::BitPerChunk => {
+                    u8::from(level > 0 && (level == 15 || rng.bounded(15) < level as i32))
+                }
+                DataSize::Nibble => level.min(15),
+                DataSize::Byte => level,
+            };
+            t.set_value(*l, u, v, value);
+        }
+    }
+}

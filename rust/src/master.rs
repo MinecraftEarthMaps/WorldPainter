@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! ScalingHelper and FlatteningDimension for WorldPainter's 1:16 master dimension.
+mod theme;
 use crate::{
     anvil::Result,
     dimension::Dimension,
@@ -87,7 +88,7 @@ pub(crate) struct Master {
     layers: BTreeMap<Layer, bool>,
     height: Option<Heights>,
     lava: bool,
-    water: i32,
+    theme: theme::Theme,
 }
 impl World2 {
     pub(crate) fn master(&self, dim: i32) -> Option<&ProjectDimension> {
@@ -137,12 +138,13 @@ impl World2 {
                 )
             })
             .collect();
+        let theme = theme::Theme::load(self, theme, &source, pending)?;
         d.master = Some(Arc::new(Master {
             source,
             layers,
             height,
             lava: s.int(factory, "floodWithLava", 0) != 0,
-            water: s.int(theme, "waterHeight", 62),
+            theme,
         }));
         Ok(())
     }
@@ -176,7 +178,7 @@ impl Grid {
 
 impl Master {
     pub fn has_layer(&self, l: Layer) -> bool {
-        self.layers.contains_key(&l) || l == FLOOD_WITH_LAVA && self.lava
+        self.layers.contains_key(&l) || self.theme.contains(l) || l == FLOOD_WITH_LAVA && self.lava
     }
     pub fn flatten(&self, tx: i32, ty: i32, detail: Option<&Tile>) -> Tile {
         let d = &self.source;
@@ -204,6 +206,7 @@ impl Master {
                 (l, grid)
             })
             .collect();
+        let mut rng = crate::random::Random::unseeded();
         let old = t.layers().collect::<Vec<_>>();
         for cx in 0..8 {
             for cy in 0..8 {
@@ -235,9 +238,15 @@ impl Master {
                             t.set_value(FLOOD_WITH_LAVA, u, v, 1);
                         }
                         // Java casts scaled coordinates towards zero for discrete samples.
-                        let Some((src, i, j)) = d.at(x as i32, y as i32) else {
+                        let src = d.at(x as i32, y as i32);
+                        let base = self.height.as_ref().map_or(h, |map| {
+                            (map.sample(x as f64, y as f64) as f32)
+                                .clamp(min as f32, (max - 1) as f32)
+                        });
+                        self.theme
+                            .apply(&mut t, u, v, base, src.is_none(), &mut rng);
+                        let Some((src, i, j)) = src else {
                             missing += 1;
-                            t.set_water_level(u, v, self.water);
                             continue;
                         };
                         t.set_water_level(u, v, src.water_level(i, j));

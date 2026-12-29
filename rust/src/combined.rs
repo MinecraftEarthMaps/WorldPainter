@@ -20,7 +20,7 @@ impl Stream {
         self.int(h, "org.pepsoft.worldpainter.layers.CustomLayer#version", 0) < 3
             || self.int(h, "export", 1) != 0
     }
-    fn layer_id(&self, h: Handle) -> Result<&str> {
+    pub(crate) fn layer_id(&self, h: Handle) -> Result<&str> {
         self.string_field(h, "id")
             .or_else(|| self.string_field(h, "name"))
             .or_else(|| self.class_name(h))

@@ -211,6 +211,12 @@ fn read_dimension(
         invert: s.int(a, "invert", 0) != 0,
         id: s.int(a, "id", 0),
     };
+    if anchor.role == "MASTER" {
+        let theme = s.reference(s.reference(h, "tileFactory"), "theme");
+        for (_, key) in s.entries(s.reference(theme, "layerMap"))? {
+            layer(s, key, layers)?;
+        }
+    }
     let realm = match anchor.dim {
         0 => Realm::Normal,
         1 => Realm::Nether,
