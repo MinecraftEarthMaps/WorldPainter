@@ -51,6 +51,34 @@ fn config_dir() -> Option<PathBuf> {
     })
 }
 
+/// Material.PropertyDescriptor.fromString and MaterialImporter's unique key check.
+fn descriptors(fields: Option<&str>) -> Result<BTreeSet<&str>> {
+    let mut keys = BTreeSet::new();
+    if let Some(fields) = fields {
+        for descriptor in fields.trim_end_matches(',').split(',') {
+            let (key, kind) = descriptor
+                .split_once(':')
+                .ok_or("missing material property type")?;
+            if !keys.insert(key) {
+                return Err(format!("duplicate material property {key}").into());
+            }
+            if kind == "b" {
+                continue;
+            }
+            if let Some(range) = kind.strip_prefix("i[").and_then(|v| v.strip_suffix(']')) {
+                let (min, max) = range
+                    .split_once('-')
+                    .ok_or("missing integer property range")?;
+                min.parse::<i32>()?;
+                max.parse::<i32>()?;
+            } else if !(kind.starts_with("e[") && kind.ends_with(']')) {
+                return Err(format!("invalid material property {descriptor}").into());
+            }
+        }
+    }
+    Ok(keys)
+}
+
 impl CustomMaterials {
     pub(crate) fn load(sources: &[PathBuf], pending: &mut BTreeSet<String>) -> Result<Self> {
         let mut result = Self::default();
@@ -150,7 +178,10 @@ impl CustomMaterials {
             if let Some(colour) = get("colour") {
                 u32::from_str_radix(colour, 16)?;
             }
+            let keys = descriptors(get("properties"))?;
             let props = Properties {
+                waterloggable: keys.contains("waterlogged"),
+                snowy: keys.contains("snowy").then_some(false),
                 vertical: get("vertical_orientation_scheme").and_then(|v| {
                     match v.to_ascii_lowercase().as_str() {
                         "none" => Some("none"),

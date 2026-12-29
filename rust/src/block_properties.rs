@@ -27,6 +27,9 @@ pub struct Properties {
     pub contains_water: bool,
     pub any_water: bool,
     pub lava: bool,
+    /// Material.hasProperty uses the definition, even for states omitting a value.
+    pub waterloggable: bool,
+    /// None means the definition has no snowy descriptor.
     pub snowy: Option<bool>,
     pub zero_layers: bool,
 }
@@ -62,7 +65,14 @@ fn database() -> &'static Database {
                 .collect();
             let name = fields[0].strip_prefix("minecraft:").unwrap_or(fields[0]);
             let flag = |i: usize| fields[i] == "true";
+            let declares = |name: &str| {
+                fields[2]
+                    .split(',')
+                    .any(|d| d.split_once(':').is_some_and(|(key, _)| key == name))
+            };
             let p = Properties {
+                waterloggable: declares("waterlogged"),
+                snowy: declares("snowy").then_some(false),
                 opacity: fields[3].parse().unwrap_or(0),
                 receives_light: flag(4),
                 terrain: flag(5),
@@ -150,7 +160,7 @@ impl Properties {
         p.any_water = p.contains_water || name == "water";
         p.lava = name == "lava";
         p.zero_layers = zero_or_absent("layers=");
-        p.snowy = props.contains("snowy=").then(|| has("snowy=true"));
+        p.snowy = p.snowy.map(|_| has("snowy=true"));
         p.air = matches!(name, "air" | "cave_air" | "void_air");
         p.empty = p.air || name == "light";
         p.leaf = simple.ends_with("_leaves");

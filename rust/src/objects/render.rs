@@ -186,11 +186,11 @@ impl Renderer<'_> {
         }
         if !self.p.numbered()
             && o.flag("manageWaterlogged", true)
-            && (self.p.properties(old).opacity < 15 || self.p.state(old).contains("waterlogged="))
+            && (self.p.properties(old).opacity < 15 || self.p.properties(old).waterloggable)
             && (if leaf {
                 self.wet_leaves
             } else {
-                self.p.state(id).contains("waterlogged=")
+                self.p.properties(id).waterloggable
             })
         {
             id = self
