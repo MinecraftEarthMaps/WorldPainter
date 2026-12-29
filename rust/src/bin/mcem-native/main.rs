@@ -461,11 +461,11 @@ impl Map {
         zip.write_all(&fastnbt::to_bytes(&tag)?)?;
         Ok(zip.finish()?)
     }
-    fn save(&self, out: &Path) -> Result<()> {
+    fn save(&self, out: &Path, sky: &[[u8; H]]) -> Result<()> {
         let ms = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as i64;
         let region = out.join("region");
         fs::create_dir_all(&region)?;
-        let sky = self.skylight();
+
         let grid = self.grid;
         let mut random = wp_slope::random::Random::new(ms);
         anvil::regions(
@@ -473,14 +473,14 @@ impl Map {
             [grid.x / 16, grid.z / 16],
             [grid.w / 16, grid.d / 16],
             (ms / 1000) as u32,
-            |x, z| self.chunk(x, z, &sky, &mut random),
+            |x, z| self.chunk(x, z, sky, &mut random),
         )?;
         let mut zip = GzEncoder::new(File::create(out.join("level.dat"))?, Compression::default());
         let y = self.columns[grid.len() / 2 + grid.w / 2]
             .iter()
             .rposition(|&v| v != AIR)
             .unwrap();
-        zip.write_all(&fastnbt::to_bytes(&anvil::level(
+        zip.write_all(&fastnbt::to_bytes(&anvil::mcem_level(
             "dem_modified",
             [
                 grid.x + (grid.w / 2) as i32,
@@ -488,6 +488,7 @@ impl Map {
                 grid.z + (grid.d / 2) as i32,
             ],
             ms,
+            noise::SEED,
         ))?)?;
         zip.finish()?;
         Ok(())
@@ -547,8 +548,8 @@ fn main() -> Result<()> {
     };
     let mut map = Map::load(Path::new(&args[0]), x, z, city)?;
     map.decorate(Path::new(&args[0]))?;
-    map.trees(Path::new(&args[0]), Path::new(&args[2]), &args[3])?;
-    map.save(Path::new(&args[1]))
+    let sky = map.trees(Path::new(&args[0]), Path::new(&args[2]), &args[3])?;
+    map.save(Path::new(&args[1]), &sky)
 }
 #[test]
 fn ties() {

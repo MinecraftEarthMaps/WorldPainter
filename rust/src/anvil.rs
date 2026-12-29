@@ -6,31 +6,56 @@ use std::{
     path::Path,
 };
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-fn dimension(kind: &str, settings: &str) -> Value {
+fn dimension(kind: &str, preset: &str, settings: &str, seed: i64) -> Value {
     let source = if kind == "minecraft:the_end" {
-        nbt!({"type":kind,"seed":42i64})
+        nbt!({"type":kind,"seed":seed})
     } else {
-        nbt!({"type":"minecraft:multi_noise","preset":settings})
+        nbt!({"type":"minecraft:multi_noise","preset":preset})
     };
-    nbt!({"type":kind,"generator":{"type":"minecraft:noise","settings":settings,"seed":42i64,"biome_source":source}})
+    nbt!({"type":kind,"generator":{"type":"minecraft:noise","settings":settings,"seed":seed,"biome_source":source}})
 }
 
-pub fn level(name: &str, [x, y, z]: [i32; 3], ms: i64) -> Value {
-    nbt!({"Data":{
-        "DataVersion":2860,"version":19133,"LevelName":name,"MapHeight":320,"GameType":1,
-        "Version":{"Id":2860,"Name":"WorldPainter","Snapshot":1i8},
-        "LastPlayed":ms,"hardcore":0i8,"Difficulty":2i8,"allowCommands":0i8,
+pub fn level(name: &str, spawn: [i32; 3], ms: i64) -> Value {
+    level_settings(name, spawn, ms, None)
+}
+
+pub fn mcem_level(name: &str, spawn: [i32; 3], ms: i64, seed: i64) -> Value {
+    level_settings(name, spawn, ms, Some(seed))
+}
+
+fn level_settings(name: &str, [x, y, z]: [i32; 3], ms: i64, mcem_seed: Option<i64>) -> Value {
+    let mcem = mcem_seed.is_some();
+    let seed = mcem_seed.unwrap_or(42);
+    // The 1.20.5 WorldPainter platform still emits 1.18 chunk data.
+    let version = if mcem { 3837 } else { 2860 };
+    let (settings, overworld_seed) = if mcem {
+        ("minecraft:large_biomes", 27594263i64)
+    } else {
+        ("minecraft:overworld", seed)
+    };
+    let mut tag = nbt!({"Data":{
+        "DataVersion":version,"version":19133,"LevelName":name,"MapHeight":320,"GameType":1,
+        "Version":{"Id":version,"Name":"WorldPainter","Snapshot":1i8},
+        "LastPlayed":ms,"hardcore":0i8,"Difficulty":2i8,"allowCommands":(mcem as i8),
         "SpawnDimension":"minecraft:overworld","SpawnX":x,"SpawnZ":z,"SpawnY":y,
         "Player":{"SpawnX":x,"SpawnZ":z,"SpawnY":y,"SpawnForced":1i8,"Pos":[x as f64+0.5,y as f64,z as f64+0.5]},
         "BorderCenterX":0f64,"BorderCenterZ":0f64,"BorderSize":60000000f64,"BorderSizeLerpTarget":60000000f64,
         "BorderSizeLerpTime":0i64,"BorderWarningTime":15f64,"BorderSafeZone":5f64,
         "BorderWarningBlocks":5f64,"BorderDamagePerBlock":0.2f32 as f64,
-        "WorldGenSettings":{"seed":42i64,"generate_features":1i8,"dimensions":{
-            "minecraft:overworld":dimension("minecraft:overworld","minecraft:overworld"),
-            "minecraft:the_nether":dimension("minecraft:the_nether","minecraft:nether"),
-            "minecraft:the_end":dimension("minecraft:the_end","minecraft:end")
+        "WorldGenSettings":{"seed":seed,"generate_features":((!mcem) as i8),"dimensions":{
+            "minecraft:overworld":dimension("minecraft:overworld","minecraft:overworld",settings,overworld_seed),
+            "minecraft:the_nether":dimension("minecraft:the_nether","minecraft:nether","minecraft:nether",seed),
+            "minecraft:the_end":dimension("minecraft:the_end","minecraft:end","minecraft:end",seed)
         }}
-    }})
+    }});
+    if mcem {
+        if let Value::Compound(root) = &mut tag {
+            if let Some(Value::Compound(data)) = root.get_mut("Data") {
+                data.remove("SpawnDimension");
+            }
+        }
+    }
+    tag
 }
 
 /// Write a rectangle of chunks, clipping each region to the input window.

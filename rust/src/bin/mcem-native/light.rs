@@ -24,6 +24,61 @@ fn attenuation(name: &str) -> u8 {
 }
 
 impl Map {
+    // WPObjectExporter expands the postprocessing box by one column on
+    // each side. BlockPropertiesCalculator revisits entire touched chunks,
+    // expanding vertically whenever a changed block reaches the limit.
+    pub fn relight(&self, sky: &mut [Sky], [[x0, y0, z0], [x1, y1, z1]]: [[i32; 3]; 2]) {
+        let grid = self.grid;
+        let low = (y0 - 5).max(0) as usize;
+        let high = (y1 + 1).clamp(0, H as i32 - 1) as usize;
+        let mut columns = Vec::new();
+        for x in ((x0 - 1) & !15).max(0)..((x1 | 15) + 1).min(grid.w as i32) {
+            for z in ((z0 - 1) & !15).max(0)..((z1 | 15) + 1).min(grid.d as i32) {
+                let i = z as usize * grid.w + x as usize;
+                let col = &self.columns[i];
+                columns.push(i);
+                let mut beam = sky[i].get(high + 1).copied().unwrap_or(15);
+                for h in (low..=high).rev() {
+                    let loss = attenuation(trees::name(&self.palette[col[h] as usize]));
+                    beam = beam.saturating_sub(if beam == 15 { loss } else { loss.max(1) });
+                    sky[i][h] = beam;
+                }
+            }
+        }
+        let (mut bottom, mut top) = (low, high + 1);
+        loop {
+            let (mut next_low, mut next_high) = (H, 0);
+            for &i in &columns {
+                for h in (bottom..top).rev() {
+                    let id = self.columns[i][h];
+                    if sky[i][h] == 15 || attenuation(trees::name(&self.palette[id as usize])) == 15
+                    {
+                        continue;
+                    }
+                    let mut value = 0;
+                    if id == WATER
+                        && h + 1 < H
+                        && self.columns[i][h + 1] == AIR
+                        && sky[i][h + 1] == 15
+                    {
+                        value = 15
+                    } else {
+                        grid.neighbors(i, h, |p, y| value = value.max(sky[p][y].saturating_sub(1)));
+                    }
+                    if sky[i][h] != value {
+                        sky[i][h] = value;
+                        next_low = next_low.min(h.saturating_sub(1));
+                        next_high = next_high.max((h + 2).min(H));
+                    }
+                }
+            }
+            if next_low >= next_high {
+                break;
+            }
+            bottom = next_low;
+            top = next_high;
+        }
+    }
     pub fn skylight(&self) -> Vec<Sky> {
         let opacity: Vec<_> = self
             .palette

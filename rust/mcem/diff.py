@@ -24,7 +24,8 @@ def unpack(tag, size, minimum, ids):
     bits = max(minimum, (len(lut) - 1).bit_length())
     per = 64 // bits
     words = np.asarray(tag["data"], dtype=np.uint64)
-    assert len(words) == (size + per - 1) // per
+    if len(words) != (size + per - 1) // per:
+        raise ValueError("Bad palette data length")
     indices = (words[:, None] >> (np.arange(per, dtype=np.uint64) * bits)).ravel()[
         :size
     ]
@@ -38,10 +39,12 @@ def world(root, bounds=(0, 0, 512, 512)):
         root = root / "dem_modified"
     seen = set()
     for pos, c in chunks(root):
-        assert pos not in seen
+        if pos in seen:
+            raise ValueError(f"Duplicate chunk {pos}")
         seen.add(pos)
         sections = sorted(c["sections"], key=lambda s: s["Y"])
-        assert [s["Y"] for s in sections] == list(range(-4, 20))
+        if [s["Y"] for s in sections] != list(range(-4, 20)):
+            raise ValueError(f"Unexpected sections at {pos}")
         for s in sections:
             yield pos, s
     left, top, right, bottom = bounds
@@ -64,7 +67,8 @@ def compare_worlds(left, right, bounds=(0, 0, 512, 512)):
     for (p, a), (q, b) in zip(
         *(world(Path(r), bounds) for r in (left, right)), strict=True
     ):
-        assert p == q
+        if p != q:
+            raise ValueError(f"Unaligned chunks {p}, {q}")
         x, y = [unpack(s["block_states"], 4096, 4, blocks) for s in (a, b)]
         u, v = [unpack(s["biomes"], 64, 1, biomes) for s in (a, b)]
         if len(tree) != len(blocks):
@@ -88,6 +92,60 @@ def compare_worlds(left, right, bounds=(0, 0, 512, 512)):
     return dict(counts)
 
 
+def metadata(root):
+    """Compare intermediate saves, before MCEM upgrades the region data."""
+    import nbtlib
+    from compare import normalized
+
+    base = Path(root) / "dem_modified"
+    level = nbtlib.load(base / "level.dat")
+    del level["Data"]["LastPlayed"]
+    yield "level", normalized(level)
+    for pos, chunk in chunks(base):
+        sections = chunk.pop("sections")
+        ticks = chunk.pop("fluid_ticks")
+        # MC118AnvilChunk uses an unseeded java.util.Random per process.
+        # Preserve order, priority, identifier and coordinates. Validate each delay.
+        for tick in ticks:
+            if not 1 <= tick.pop("t") <= 30:
+                raise ValueError(f"Invalid fluid tick delay at {pos}")
+        yield "chunk", (pos, normalized(chunk), normalized(ticks), len(ticks))
+        highest = max((s["Y"] for s in sections if "SkyLight" in s), default=-5)
+        for section in sorted(sections, key=lambda s: s["Y"]):
+            del section["block_states"], section["biomes"]
+            for key in ("SkyLight", "BlockLight"):
+                values = section.pop(key, None)
+                if values is None:
+                    fill = 255 if key == "SkyLight" and section["Y"] > highest else 0
+                    values = np.full(2048, fill, dtype=np.uint8)
+                if values.shape != (2048,) or values.itemsize != 1:
+                    raise ValueError(f"Invalid {key} array at {pos}")
+                yield key, np.asarray(values).view(np.uint8)
+            yield "section", normalized(section)
+
+
+def compare_metadata(left, right):
+    counts = Counter()
+    for (kind, a), (other, b) in zip(metadata(left), metadata(right), strict=True):
+        if kind != other:
+            raise ValueError("Unaligned metadata")
+        if kind in ("SkyLight", "BlockLight"):
+            delta = a ^ b
+            counts[kind + "_different"] += int(
+                np.count_nonzero(delta & 15) + np.count_nonzero(delta >> 4)
+            )
+        elif kind == "chunk":
+            if a[0] != b[0]:
+                raise ValueError("Unaligned chunks")
+            counts["chunks"] += 1
+            counts["fluid_ticks"] += a[3]
+            counts["tick_lists_different"] += a[2] != b[2]
+            counts["chunk_metadata_different"] += a[1] != b[1]
+        else:
+            counts[kind + "_metadata_different"] += a != b
+    return dict(counts)
+
+
 if __name__ == "__main__":
     import argparse
 
@@ -96,10 +154,13 @@ if __name__ == "__main__":
     parser.add_argument("right")
     parser.add_argument("--bounds", nargs=4, type=int, default=(0, 0, 512, 512))
     parser.add_argument("--require-match", action="store_true")
+    parser.add_argument("--metadata", action="store_true", help="Also check intermediate save metadata, lights and fluid ticks")
     args = parser.parse_args()
     differences = compare_worlds(args.left, args.right, args.bounds)
+    if args.metadata:
+        differences.update(compare_metadata(args.left, args.right))
     print(differences)
-    if args.require_match and (
-        differences["states_different"] or differences["biomes_different"]
+    if args.require_match and any(
+        count for key, count in differences.items() if key.endswith("_different")
     ):
         raise SystemExit(1)

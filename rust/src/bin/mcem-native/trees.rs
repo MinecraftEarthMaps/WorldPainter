@@ -10,11 +10,13 @@ struct Block {
     ids: [u16; 8],
 }
 struct Tree {
+    vertical: [i32; 2],
     blocks: Vec<Block>,
     bounds: [[i32; 2]; 2],
     bundled: bool,
 }
 pub(super) struct Stamp {
+    bounds: [[i32; 3]; 2],
     cells: Vec<(usize, usize, u16)>,
     bundled: bool,
 }
@@ -178,13 +180,14 @@ impl Map {
             }
         }
         Ok(Tree {
+            vertical: [-ay, size[1] - ay],
             blocks: tree,
             bounds: [[-ax, -az], [size[0] - 1 - ax, size[2] - 1 - az]],
             bundled: anchor.is_none(),
         })
     }
     // WP post-processes before the region fixups, then again inside each changed box.
-    fn clean_ground(&mut self) {
+    fn clean_ground(&mut self, [[x0, y0, z0], [x1, y1, z1]]: [[i32; 3]; 2]) {
         let opaque: Vec<_> = self.palette.iter().map(|v| !soft(v)).collect();
         let mushroom = self
             .palette
@@ -220,27 +223,38 @@ impl Map {
                 (plant, half, n)
             })
             .collect();
-        for col in &mut self.columns {
-            for h in 1..H {
-                if col[h - 1] == GRASS && (col[h] == WATER || opaque[col[h] as usize]) {
-                    col[h - 1] = DIRT
-                }
-                if Some(col[h]) == mushroom && !matches!(col[h - 1], GRASS | DIRT | STONE | 13) {
-                    col[h] = AIR;
-                }
-                let (plant, half, n) = rules[col[h] as usize];
-                if plant {
-                    let has_soil = matches!(col[h - 1], GRASS | DIRT | 13);
-                    if (half >= 0 && !has_soil)
-                        || (half == 1
-                            && (h + 1 == H || rules[col[h + 1] as usize] != (true, -1, n)))
-                        || (half == -1 && rules[col[h - 1] as usize] != (true, 1, n))
+        for z in z0.max(0)..z1.min(self.grid.d as i32) {
+            for x in x0.max(0)..x1.min(self.grid.w as i32) {
+                let col = &mut self.columns[z as usize * self.grid.w + x as usize];
+                for h in (y0 - 1).max(1) as usize..(y1 + 1).clamp(0, H as i32) as usize {
+                    if col[h - 1] == GRASS && (col[h] == WATER || opaque[col[h] as usize]) {
+                        col[h - 1] = DIRT
+                    }
+                    if Some(col[h]) == mushroom && !matches!(col[h - 1], GRASS | DIRT | STONE | 13)
                     {
                         col[h] = AIR;
+                    }
+                    let (plant, half, n) = rules[col[h] as usize];
+                    if plant {
+                        let has_soil = matches!(col[h - 1], GRASS | DIRT | 13);
+                        if (half >= 0 && !has_soil)
+                            || (half == 1
+                                && (h + 1 == H || rules[col[h + 1] as usize] != (true, -1, n)))
+                            || (half == -1 && rules[col[h - 1] as usize] != (true, 1, n))
+                        {
+                            col[h] = AIR;
+                        }
                     }
                 }
             }
         }
+    }
+    fn fixup(&mut self, sky: &mut [[u8; H]], stamp: &Stamp) -> Result<()> {
+        self.place(stamp)?;
+        // Unsupported plants can obscure water until the object is postprocessed.
+        self.clean_ground(stamp.bounds);
+        self.relight(sky, stamp.bounds);
+        Ok(())
     }
     fn fits(&self, stamp: &Stamp) -> bool {
         stamp.cells.iter().all(|&(p, h, id)| {
@@ -366,7 +380,12 @@ impl Map {
                                 }
                                 Some((grid.location(px, pz)?, h as usize))
                             };
+                            let [(x1, z1), (x2, z2)] = tree.bounds.map(rotate);
                             let stamp = Stamp {
+                                bounds: [
+                                    [x1.min(x2), y as i32 + tree.vertical[0], z1.min(z2)],
+                                    [x1.max(x2) + 1, y as i32 + tree.vertical[1], z1.max(z2) + 1],
+                                ],
                                 bundled: tree.bundled,
                                 cells: tree
                                     .blocks
@@ -401,7 +420,7 @@ impl Map {
         }
         Ok(count)
     }
-    pub fn trees(&mut self, dir: &Path, root: &Path, specs: &str) -> Result<()> {
+    pub fn trees(&mut self, dir: &Path, root: &Path, specs: &str) -> Result<Vec<[u8; H]>> {
         let slope = dir.join("tree_slope_allowed.tif");
         let allowed = if slope.exists() {
             raster(self.grid, &slope)?
@@ -468,16 +487,16 @@ impl Map {
             }
             total += self.scatter(&models, &biomes, density, !slope.exists(), &cover, &allowed)?;
         }
-        self.clean_ground();
+        self.clean_ground([[0; 3], [self.grid.w as i32, H as i32, self.grid.d as i32]]);
+        let mut sky = self.skylight();
         for stamp in std::mem::take(&mut self.deferred).into_values().flatten() {
             if self.fits(&stamp) {
-                self.place(&stamp)?
+                self.fixup(&mut sky, &stamp)?;
             }
         }
-        self.clean_ground();
         self.leaf_distances()?;
         eprintln!("Placed {total} objects");
-        Ok(())
+        Ok(sky)
     }
 }
 impl Map {
@@ -609,8 +628,10 @@ fn canopy_crosses_signed_region_boundary() {
             "bedrock",
             "dirt",
             "grass_block",
-            "oak_log",
+            "water",
             "oak_leaves",
+            "oak_log",
+            "grass",
         ]
         .map(state)
         .to_vec(),
@@ -618,7 +639,7 @@ fn canopy_crosses_signed_region_boundary() {
     };
     let mut blocks = vec![Block {
         pos: [0, 1, 0],
-        ids: [4; 8],
+        ids: [6; 8],
     }];
     for i in -1..=1 {
         blocks.push(Block {
@@ -631,6 +652,7 @@ fn canopy_crosses_signed_region_boundary() {
         });
     }
     let tree = Tree {
+        vertical: [0, 3],
         blocks,
         bounds: [[-1, -1], [1, 1]],
         bundled: true,
@@ -640,14 +662,26 @@ fn canopy_crosses_signed_region_boundary() {
     map.scatter(&[tree], &[5], 1, false, &cover, &vec![1; grid.len()])
         .unwrap();
     assert_eq!(map.deferred.len(), 2);
+    let mut sky = map.skylight();
     let mut placed = 0;
     for stamp in std::mem::take(&mut map.deferred).into_values().flatten() {
         if map.fits(&stamp) {
-            map.place(&stamp).unwrap();
+            map.fixup(&mut sky, &stamp).unwrap();
             placed += 1;
         }
     }
     assert_eq!(placed, 1);
-    assert_eq!(map.columns[center][101], 4);
+    assert_eq!(map.columns[center][101], 6);
     assert_eq!(map.columns[center + 1][102], 5);
+    assert_eq!(sky[center + 1][102], 14);
+    let shore = center + 4;
+    map.columns[shore][101] = WATER;
+    let plant = Stamp {
+        cells: vec![(shore, 102, 7)],
+        bundled: true,
+        bounds: [[19, 102, 8], [20, 103, 9]],
+    };
+    map.fixup(&mut sky, &plant).unwrap();
+    assert_eq!(map.columns[shore][102], AIR);
+    assert_eq!(sky[shore][101], 15);
 }
