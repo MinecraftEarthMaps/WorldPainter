@@ -28,6 +28,16 @@ fn write_nbt(file: &File, tag: &Value) -> Result<()> {
     Ok(())
 }
 
+/// The main exporter combines layers in a set. TunnelLayerExporter
+/// appends minimum layers to a list, while FloatingLayerExporter uses
+/// a per-tile TreeSet for its first pass only.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LayerScope {
+    Main,
+    CaveFloor,
+    FloatingFloor,
+}
+
 pub struct ExportReport {
     pub dimensions: BTreeMap<i32, ExportStats>,
     pub pending: BTreeSet<String>,
@@ -336,6 +346,7 @@ impl World2 {
         h: crate::object_stream::Handle,
         palette: &mut NamedPalette,
         skip_resources: bool,
+        scope: LayerScope,
     ) -> Result<Vec<Box<dyn crate::chunk_factory::FirstPassLayerExporter>>> {
         let s = &self.stream;
         let mut out: Vec<Box<dyn crate::chunk_factory::FirstPassLayerExporter>> = Vec::new();
@@ -347,6 +358,12 @@ impl World2 {
                 palette,
                 self.export_version()?,
             )? {
+                if scope == LayerScope::CaveFloor
+                    && resources.minimum_layer
+                    && d.has_layer(crate::tile::RESOURCES)
+                {
+                    out.push(Box::new(resources.clone()));
+                }
                 out.push(Box::new(resources));
             }
             for pockets in crate::pockets::Pockets::load(self, d, palette)? {
@@ -419,7 +436,13 @@ impl World2 {
             palette.use_numbers();
         }
         palette.load_custom(self)?;
-        for layer in self.first_layers(d, h, &mut palette, options.skips(Step::Resources))? {
+        for layer in self.first_layers(
+            d,
+            h,
+            &mut palette,
+            options.skips(Step::Resources),
+            LayerScope::Main,
+        )? {
             factory.add_exporter(layer);
         }
         factory.roof = match s.roof_type(h) {

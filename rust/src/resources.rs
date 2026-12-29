@@ -18,6 +18,7 @@ struct Settings {
     chance: i32,
     offset: i64,
 }
+#[derive(Clone)]
 struct Deposit {
     normal: MaterialId,
     deep: MaterialId,
@@ -27,7 +28,9 @@ struct Deposit {
     noise: PerlinNoise,
     threshold: [f32; 16],
 }
+#[derive(Clone)]
 pub struct ResourcesExporter {
+    pub(crate) minimum_layer: bool,
     minimum: u8,
     deposits: Vec<Deposit>,
     deepslate: [MaterialId; 4],
@@ -289,6 +292,7 @@ impl ResourcesExporter {
             palette.intern("deepslate[axis=z]")?,
         ];
         Ok(Some(Self {
+            minimum_layer: minimum > 0 && settings != Handle::default(),
             minimum,
             deposits,
             deepslate,

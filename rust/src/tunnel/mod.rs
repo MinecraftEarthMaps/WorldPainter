@@ -16,6 +16,7 @@ use crate::{
     object_stream::{Handle, Stream},
     random::Random,
     tile::{Layer, Tile, BIOME, FLOOD_WITH_LAVA, VOID},
+    world_export::LayerScope,
     world_io::{Anchor, World2},
 };
 use shape::{Column, Shape};
@@ -189,8 +190,13 @@ impl Loader<'_> {
             )?);
             let (mut floor_first, features) = if let Some((floor_anchor, project)) = custom {
                 let floor = shape.custom.as_deref().expect("prepared floor");
+                let scope = if floating {
+                    LayerScope::FloatingFloor
+                } else {
+                    LayerScope::CaveFloor
+                };
                 let mut first =
-                    w.first_layers(floor, project.source, self.p, self.skip_resources)?;
+                    w.first_layers(floor, project.source, self.p, self.skip_resources, scope)?;
                 let mut second = w.feature_layers(floor, project.source, self.p, false)?;
                 let (nested_first, nested_second) = self.layers(floor_anchor, floor)?;
                 first.extend(nested_first);
