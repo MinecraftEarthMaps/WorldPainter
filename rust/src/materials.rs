@@ -9,11 +9,50 @@ use crate::{
     terrain::Terrain,
 };
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    atomic::{AtomicI64, Ordering},
+    Arc, Mutex,
+};
+
+const STONE_OFFSETS: [i64; 3] = [145827825, 59606124, 87772192];
+
+/// Terrain.STONE_MIX is a Java enum instance. The RNG and its seed must
+/// stay together when a region worker switches between dimension seeds.
+/// Scope the shared state to one export so unrelated exports stay isolated.
+pub(crate) struct TerrainState {
+    pub(crate) definitions: CustomMaterials,
+    stone_seed: AtomicI64,
+    stone_rng: Mutex<Random>,
+}
+
+impl TerrainState {
+    pub(crate) fn new(definitions: CustomMaterials) -> Self {
+        Self {
+            definitions,
+            // Java initialises graniteNoise with seed zero.
+            stone_seed: AtomicI64::new(-STONE_OFFSETS[0]),
+            stone_rng: Mutex::new(Random::unseeded()),
+        }
+    }
+
+    fn upper_stone(&self, seed: i64, z: i32) -> bool {
+        // A seed change resets RANDOM even outside the transition band.
+        // Skip locking for ordinary stone/deepslate at the current seed.
+        if !(-4..0).contains(&z) && self.stone_seed.load(Ordering::Acquire) == seed {
+            return z >= 0;
+        }
+        let mut random = self.stone_rng.lock().unwrap_or_else(|e| e.into_inner());
+        if self.stone_seed.load(Ordering::Relaxed) != seed {
+            *random = Random::new(seed);
+            self.stone_seed.store(seed, Ordering::Release);
+        }
+        z >= 0 || (z >= -4 && z >= -random.bounded(5))
+    }
+}
 
 #[derive(Clone)]
 pub struct NamedPalette {
-    pub(crate) definitions: Arc<CustomMaterials>,
+    pub(crate) terrain_state: Arc<TerrainState>,
     numbers: Option<Vec<Option<u16>>>,
     exact_ids: HashMap<u16, MaterialId>,
     numbered_storage: Option<Vec<MaterialId>>,
@@ -26,8 +65,6 @@ pub struct NamedPalette {
     ids: HashMap<String, MaterialId>,
     basic: Materials,
     noise: HashMap<i64, PerlinNoise>,
-    stone_seed: i64,
-    stone_rng: Arc<Mutex<Random>>,
     mesa: HashMap<i64, [&'static str; 64]>,
     custom: HashMap<Terrain, crate::mixed_material::MixedMaterial>,
 }
@@ -72,9 +109,12 @@ impl NamedPalette {
         mesa
     }
     pub fn new(seed: i64) -> Self {
-        Self::with_definitions(seed, Arc::default())
+        Self::with_terrain(
+            seed,
+            Arc::new(TerrainState::new(CustomMaterials::default())),
+        )
     }
-    pub(crate) fn with_definitions(seed: i64, definitions: Arc<CustomMaterials>) -> Self {
+    pub(crate) fn with_terrain(seed: i64, terrain_state: Arc<TerrainState>) -> Self {
         let states: Vec<_> = [
             "air",
             "bedrock",
@@ -97,8 +137,11 @@ impl NamedPalette {
             mc_region: false,
             raised: HashMap::new(),
             seed,
-            properties: states.iter().map(|s| definitions.resolve(s)).collect(),
-            definitions,
+            properties: states
+                .iter()
+                .map(|s| terrain_state.definitions.resolve(s))
+                .collect(),
+            terrain_state,
             states,
             ids,
             basic: Materials {
@@ -109,8 +152,6 @@ impl NamedPalette {
                 sugar_cane: 4,
             },
             noise: HashMap::new(),
-            stone_seed: seed,
-            stone_rng: Arc::new(Mutex::new(Random::new(seed))),
             mesa: HashMap::new(),
             custom: HashMap::new(),
         }
@@ -210,7 +251,8 @@ impl NamedPalette {
         if let Some(numbers) = &mut self.numbers {
             numbers.push(crate::numbered::numeric(state));
         }
-        self.properties.push(self.definitions.resolve(state));
+        self.properties
+            .push(self.terrain_state.definitions.resolve(state));
         self.states.push(state.to_owned());
         self.ids.insert(state.to_owned(), id);
         self.register_storage(id)?;
@@ -293,20 +335,8 @@ impl NamedPalette {
             .or_insert_with_key(|&key| PerlinNoise::new(key))
     }
     fn stone(&mut self, seed: i64, x: i32, y: i32, z: i32) -> &'static str {
-        // Terrain.STONE_MIX resets its transition RNG when this particular
-        // terrain is sampled with a different seed, even within a chunk.
-        if self.stone_seed != seed {
-            self.stone_seed = seed;
-            self.stone_rng = Arc::new(Mutex::new(Random::new(seed)));
-        }
-        let upper = z >= 0
-            || (z >= -4
-                && z >= -self
-                    .stone_rng
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .bounded(5));
-        let variety = [145827825, 59606124, 87772192]
+        let upper = self.terrain_state.upper_stone(seed, z);
+        let variety = STONE_OFFSETS
             .iter()
             .position(|&offset| self.field(seed, offset).sample(x, y, z) > 0.22964191)
             .unwrap_or(3);
@@ -427,10 +457,11 @@ impl TerrainPalette for NamedPalette {
                 mix.sample_at_seed(seed, x, y, p.z)
             });
         }
-        if z > p.surface {
-            return Ok(self.basic.air);
-        }
+        // Java dispatches to overrides before applying the base terrain's
+        // height check. ROCK repeats that check, SNOW deliberately omits it.
+        let dz = z.wrapping_sub(p.surface);
         let state = match p.terrain {
+            Terrain::ROCK if dz > 0 => return Ok(self.basic.air),
             Terrain::ROCK | Terrain::SNOW => {
                 if self.field(seed, 188434540).scaled(x, y, z, 4.099, 4.099) > 0. {
                     "stone"
@@ -449,19 +480,20 @@ impl TerrainPalette for NamedPalette {
                 state => state,
             },
             Terrain::NETHERLIKE => {
-                if self.field(seed, 57861047).sample(x, y, z) > 0.4 {
+                if f64::from(self.field(seed, 57861047).sample(x, y, z)) > 0.4 {
                     "glowstone"
-                } else if self.field(seed, 81867522).sample(x, y, z) > 0.4 {
+                } else if f64::from(self.field(seed, 81867522).sample(x, y, z)) > 0.4 {
                     "soul_sand"
-                } else if self.field(seed, 189831882).sample(x, y, z) > 0.4 {
+                } else if f64::from(self.field(seed, 189831882).sample(x, y, z)) > 0.4 {
                     return self.legacy_material(10, 0);
                 } else {
                     "netherrack"
                 }
             }
-            Terrain::GRASS_PATH if z < p.surface => "grass_block[snowy=false]",
-            Terrain::MYCELIUM | Terrain::PODZOL if z < p.surface => "dirt",
-            Terrain::WARPED_NYLIUM | Terrain::CRIMSON_NYLIUM if z < p.surface => "netherrack",
+            Terrain::GRASS_PATH if dz != 0 => "grass_block[snowy=false]",
+            _ if dz > 0 => return Ok(self.basic.air),
+            Terrain::MYCELIUM | Terrain::PODZOL if dz < 0 => "dirt",
+            Terrain::WARPED_NYLIUM | Terrain::CRIMSON_NYLIUM if dz < 0 => "netherrack",
             Terrain::GRASS => "grass_block[snowy=false]",
             Terrain::DIRT => "dirt",
             Terrain::SAND => "sand",

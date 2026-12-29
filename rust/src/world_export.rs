@@ -6,7 +6,7 @@ use crate::{
     export::{export_pipeline, ExportStats},
     export_settings::{Step, WorldExportSettings},
     jnbt::TypedTag,
-    materials::NamedPalette,
+    materials::{NamedPalette, TerrainState},
     mc118::AnvilWriter,
     object_stream::{Field, Handle},
     world_io::{ProjectDimension, World2},
@@ -501,7 +501,7 @@ impl World2 {
         &self,
         options: &WorldExportSettings,
         selection: Option<&crate::export::TileSelection>,
-        definitions: &std::sync::Arc<crate::block_properties::CustomMaterials>,
+        terrain_state: &std::sync::Arc<TerrainState>,
         project: &ProjectDimension,
         anchor: &crate::world_io::Anchor,
         pending: &mut BTreeSet<String>,
@@ -521,7 +521,7 @@ impl World2 {
         factory.numbered_biomes = version == 1343;
         factory.named_biomes = version >= 2860;
         factory.column_biomes = version == 2230;
-        let mut palette = NamedPalette::with_definitions(d.seed(), definitions.clone());
+        let mut palette = NamedPalette::with_terrain(d.seed(), terrain_state.clone());
         palette.set_platform(version);
         palette.load_custom(self)?;
         for layer in self.first_layers(
@@ -587,10 +587,9 @@ impl World2 {
         let version = self.export_version()?;
         let time = SystemTime::now().duration_since(UNIX_EPOCH)?;
         let mut pending = BTreeSet::new();
-        let definitions = std::sync::Arc::new(crate::block_properties::CustomMaterials::load(
-            &options.materials,
-            &mut pending,
-        )?);
+        let terrain_state = std::sync::Arc::new(TerrainState::new(
+            crate::block_properties::CustomMaterials::load(&options.materials, &mut pending)?,
+        ));
         let mut dimensions = BTreeMap::new();
         let limits = self.level_limits(version)?;
         let (level, generation) =
@@ -687,7 +686,7 @@ impl World2 {
             let (mut factory, mut palette, mut second_pass) = self.passes(
                 options,
                 selection,
-                &definitions,
+                &terrain_state,
                 project,
                 a,
                 &mut pending,
@@ -709,7 +708,7 @@ impl World2 {
                     let (factory, palette, layers) = self.passes(
                         options,
                         selection,
-                        &definitions,
+                        &terrain_state,
                         upper,
                         &crate::world_io::Anchor {
                             invert: true,

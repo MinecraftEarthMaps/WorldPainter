@@ -382,7 +382,7 @@ impl MixedMaterial {
                     z = (z as f64 + slopes[0] * x as f64) as f32;
                     z = (z as f64 + slopes[1] * y as f64) as f32;
                 }
-                let i = (z as f64 + 0.5).floor() as i32;
+                let i = crate::tile::round_height(z);
                 pattern.at(if *repeat {
                     i.rem_euclid(pattern.height)
                 } else {

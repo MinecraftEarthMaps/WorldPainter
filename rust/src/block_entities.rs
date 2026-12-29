@@ -64,7 +64,7 @@ pub(crate) fn normalise(c: &mut Chunk, p: &NamedPalette) {
                 })
             } else {
                 let builtin = entity_blocks(id);
-                let custom = p.definitions.entity_blocks(id);
+                let custom = p.terrain_state.definitions.entity_blocks(id);
                 let name = p.name(material);
                 (builtin.is_none() && custom.is_none())
                     || builtin.is_some_and(|blocks| blocks.contains(&name))

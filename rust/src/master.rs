@@ -7,7 +7,9 @@ use crate::{
     dimension::Dimension,
     object_stream::Handle,
     perlin::PerlinNoise,
-    tile::{Layer, Tile, ANNOTATIONS, BIOME, FLOOD_WITH_LAVA, GARDEN_CATEGORY, NOT_PRESENT},
+    tile::{
+        DataSize, Layer, Tile, ANNOTATIONS, BIOME, FLOOD_WITH_LAVA, GARDEN_CATEGORY, NOT_PRESENT,
+    },
     world_io::{ProjectDimension, World2},
 };
 use std::{
@@ -42,7 +44,6 @@ pub(crate) struct Master {
     fringe: BTreeSet<(i32, i32)>,
     layers: BTreeMap<Layer, bool>,
     factory: HeightMapTileFactory,
-    theme_seed: i64,
     tiles: Mutex<VecDeque<CachedTile>>,
 }
 
@@ -143,7 +144,6 @@ impl World2 {
             fringe,
             layers,
             factory,
-            theme_seed: crate::random::Random::unseeded().next_long(),
             tiles: Mutex::default(),
         }));
         Ok(())
@@ -287,12 +287,6 @@ impl Master {
                 (l, grid)
             })
             .collect();
-        // SimpleTheme uses an unseeded Random for fractional bit strengths.
-        // Replay this tile's draws after eviction, independent of worker order.
-        let seed = self.theme_seed
-            ^ (tx as i64).wrapping_mul(341873128712)
-            ^ (ty as i64).wrapping_mul(132897987541);
-        let mut rng = crate::random::Random::new(seed);
         // ScalingHelper.createScaledTile runs the entire theme in factory
         // order before overlaying any saved layer, including chunk-wide bits.
         for (u, a) in xs.iter().enumerate() {
@@ -308,7 +302,7 @@ impl Master {
                         |map| map.sample_scaled(x, y) as f32,
                     )
                     .clamp(min as f32, (max - 1) as f32);
-                self.factory.apply(&mut t, u, v, base, &mut rng);
+                self.factory.apply(&mut t, u, v, base);
             }
         }
         let mut missing = [[0u16; 8]; 8];
@@ -332,8 +326,18 @@ impl Master {
                     } else {
                         src.value(*l, i, j)
                     };
-                    if value != l.default {
-                        t.set_value(*l, u, v, value);
+                    // ScalingHelper only sets bits on top of the generated
+                    // theme. Discrete bits are copied when true, interpolated
+                    // bits when the rounded sample differs from the default.
+                    match l.size {
+                        DataSize::Bit | DataSize::BitPerChunk => {
+                            let skip = if grid.is_some() { l.default } else { 0 };
+                            if value != skip {
+                                t.set_value(*l, u, v, 1);
+                            }
+                        }
+                        _ if value != l.default => t.set_value(*l, u, v, value),
+                        _ => {}
                     }
                 }
             }
@@ -393,7 +397,6 @@ impl HeightMapTileFactory {
             )
         })?;
         let (min, max) = floor.build_limits();
-        let mut rng = crate::random::Random::unseeded();
         // Collect the coordinates before mutating the floor. No complete
         // dimension clone is needed to preserve the original project.
         for (tx, ty) in missing.collect::<Vec<_>>() {
@@ -403,7 +406,7 @@ impl HeightMapTileFactory {
                     let x = tx.wrapping_mul(128).wrapping_add(u as i32);
                     let y = ty.wrapping_mul(128).wrapping_add(v as i32);
                     let height = (map.sample(x, y) as f32).clamp(min as f32, (max - 1) as f32);
-                    factory.apply(tile, u, v, height, &mut rng);
+                    factory.apply(tile, u, v, height);
                 }
             }
         }
@@ -433,18 +436,11 @@ impl HeightMapTileFactory {
         })
     }
 
-    fn apply(
-        &self,
-        t: &mut Tile,
-        u: usize,
-        v: usize,
-        height: f32,
-        rng: &mut crate::random::Random,
-    ) {
+    fn apply(&self, t: &mut Tile, u: usize, v: usize, height: f32) {
         t.set_height(u, v, height);
         if self.lava {
             t.set_value(FLOOD_WITH_LAVA, u, v, 1);
         }
-        self.theme.apply(t, u, v, rng);
+        self.theme.apply(t, u, v);
     }
 }

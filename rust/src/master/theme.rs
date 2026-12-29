@@ -198,15 +198,20 @@ impl Theme {
             Self::Fancy(theme) => theme.contains(l),
         }
     }
-    pub fn apply(&self, t: &mut Tile, u: usize, v: usize, rng: &mut Random) {
+    pub fn apply(&self, t: &mut Tile, u: usize, v: usize) {
         match self {
-            Self::Simple(theme) => theme.apply(t, u, v, rng),
+            Self::Simple(theme) => theme.apply(t, u, v),
             Self::Fancy(theme) => theme.apply(t, u, v),
         }
     }
 }
+// SimpleTheme.random is static. Only fractional bit strengths draw from it,
+// including when the scaled dimension regenerates an evicted tile.
+static BIT_RANDOM: std::sync::LazyLock<Mutex<Random>> =
+    std::sync::LazyLock::new(|| Mutex::new(Random::unseeded()));
+
 impl Simple {
-    fn apply(&self, t: &mut Tile, u: usize, v: usize, rng: &mut Random) {
+    fn apply(&self, t: &mut Tile, u: usize, v: usize) {
         let max = self.min + self.terrain.len() as i32 - 1;
         let z = t.int_height(u, v).clamp(self.min, max);
         t.set_water_level(u, v, self.water);
@@ -225,9 +230,14 @@ impl Simple {
         for (l, values) in &self.levels {
             let level = values[(z - self.min) as usize];
             let value = match l.size {
-                DataSize::Bit | DataSize::BitPerChunk => {
-                    u8::from(level > 0 && (level == 15 || rng.bounded(15) < level as i32))
-                }
+                DataSize::Bit | DataSize::BitPerChunk => match level {
+                    0 => 0,
+                    15 => 1,
+                    _ => {
+                        let mut random = BIT_RANDOM.lock().unwrap_or_else(|e| e.into_inner());
+                        u8::from(random.bounded(15) < i32::from(level))
+                    }
+                },
                 DataSize::Nibble => level.min(15),
                 DataSize::Byte => level,
             };
