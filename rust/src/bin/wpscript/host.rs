@@ -13,16 +13,8 @@ use wp_slope::{
     object_stream::{Handle, Stream},
     tile::{LayerId, POPULATE},
     world_export::backup::Backup,
-    world_io::{script_custom::LayerEdit, Anchor, World2},
+    world_io::{platform::mcem as mcem_engine, script_custom::LayerEdit, Anchor, World2},
 };
-
-// The backend also sets MCEM_EXPORT_DIRECTORY to an empty string for
-// editable projects. Its presence identifies the patched importer.
-fn mcem_engine() -> bool {
-    super::launcher::backend()
-        || env::var_os("MCEM_EXPORT_DIRECTORY").is_some()
-        || env::var("WP_MCEM_ENGINE").as_deref() == Ok("1")
-}
 
 #[derive(Default)]
 pub struct Host {

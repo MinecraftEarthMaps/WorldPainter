@@ -33,8 +33,12 @@ impl ImportDefaults {
     pub fn read(s: &Stream) -> Self {
         let h = s.roots.first().copied().unwrap_or_default();
         let d = s.reference(h, "defaultTerrainAndLayerSettings");
-        let version = s.int(h, "version", 27);
-        let latest = "org.pepsoft.anvil.26.1";
+        let (current, latest) = if platform::mcem() {
+            (25, platform::MCEM_PLATFORM)
+        } else {
+            (27, "org.pepsoft.anvil.26.1")
+        };
+        let version = s.int(h, "version", current);
         let platform = match version {
             ..15 => Some("org.pepsoft.anvil"),
             15..17 => s.string_field(s.reference(h, "defaultPlatform"), "id"),
@@ -42,7 +46,7 @@ impl ImportDefaults {
         };
         let platform = match platform {
             Some("org.pepsoft.anvil") if version < 19 => "org.pepsoft.anvil.1.13",
-            Some("org.pepsoft.anvil.1.21.11") if version < 27 => latest,
+            Some("org.pepsoft.anvil.1.21.11") if current >= 27 && version < 27 => latest,
             _ => platform.unwrap_or(latest),
         };
         let game = if version < 14 {

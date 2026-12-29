@@ -208,6 +208,10 @@ impl World2 {
         let Some(Value::Compound(data)) = tags.get_mut("Data") else {
             unreachable!()
         };
+        // JavaLevel.setSpawn(x,y,z) in 2.26.1 predates dimension-aware spawn.
+        if crate::world_io::platform::mcem() {
+            data.remove("SpawnDimension");
+        }
         if !options.includes(0) || version == MC_26_1 {
             for key in ["SpawnX", "SpawnY", "SpawnZ", "SpawnDimension", "Player"] {
                 data.remove(key);

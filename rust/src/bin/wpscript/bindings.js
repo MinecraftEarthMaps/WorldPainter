@@ -5177,7 +5177,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     const generators=__generatorBindings(call,enumType,ArrayList,HashMap,platformBindings);
     delete globalThis.__generatorBindings;
     Configuration.ADVANCED_SETTING_PREFIX="org.pepsoft.worldpainter";
-    Configuration.DEFAULT_PLATFORM=DefaultPlugin.JAVA_ANVIL_26_1;
+    Configuration.DEFAULT_PLATFORM=platforms[platforms.length-1];
     activeConfiguration=Configuration.load() ?? new Configuration();
     const entities=__entityBindings(call,HashMap,ArrayList,readOnlyList);
     uuidClass=entities.classes.get("java.util.UUID");

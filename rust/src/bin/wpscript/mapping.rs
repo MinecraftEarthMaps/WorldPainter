@@ -488,29 +488,34 @@ impl Plan {
                 let width = (cols.end - cols.start) as usize;
                 let height = (rows.end - rows.start) as usize;
 
-                // Multi-level tree cover is reused for many biome-specific
-                // layers. Scan the required selector before reading the cover.
-                // Terrain and painted biomes have one value per cell, so no
-                // earlier write in this pass can change a later candidate.
-                let selected = grid
-                    .and_then(|g| g.window(cols.start, rows.start, width, height))
-                    .and_then(|source| {
-                        if let Some((level, value)) = single {
-                            return Some((
-                                source.columns(level, width, height),
-                                source,
-                                Some(value),
-                            ));
-                        }
-                        let (data, level) = filter.required_grid(&tile)?;
+                // MappingOp takes the destination value from a height map or
+                // from layerValue/terrainIndex. Both forms use the same
+                // onlyOnBiome/onlyOnTerrain selector. A write cannot change
+                // a later cell in either of these per-block selectors.
+                enum Values<'a> {
+                    Constant(i32),
+                    Mapped(ByteGrid<'a>),
+                }
+                let source = grid.and_then(|g| g.window(cols.start, rows.start, width, height));
+                let selected = if let (Some(source), Some((level, value))) = (source, single) {
+                    Some((
+                        source.columns(level, width, height),
+                        Values::Constant(value),
+                    ))
+                } else if source.is_some() || self.image.is_none() {
+                    filter.required_grid(&tile).and_then(|(data, level)| {
                         let selector = ByteGrid {
                             data,
                             stride: SIZE,
                             origin: [left, top],
                         }
                         .window(cols.start, rows.start, width, height)?;
-                        Some((selector.columns(level, width, height), source, None))
-                    });
+                        let values = source.map_or(Values::Constant(self.constant), Values::Mapped);
+                        Some((selector.columns(level, width, height), values))
+                    })
+                } else {
+                    None
+                };
                 let mut apply = |x: i32, y: i32, value: i32| -> std::result::Result<(), String> {
                     let Some(out) = ScriptFilter::scale_value(
                         filter.strength(Some(FilterSource::Tile(&tile, local)), x, y, 1.0),
@@ -528,22 +533,26 @@ impl Plan {
                     }
                     Ok(())
                 };
-                if let Some((bits, source, constant)) = selected {
+                if let Some((bits, values)) = selected {
                     for (u, mut column) in bits.into_iter().take(width).enumerate() {
                         while column != 0 {
                             let v = column.trailing_zeros() as usize;
                             column &= column - 1;
-                            let value = constant.unwrap_or_else(|| {
-                                let sample = source.data[v * source.stride + u];
-                                self.table.get(sample as usize).copied().unwrap_or(-1)
-                            });
-                            if value != -1 {
-                                apply(
-                                    (cols.start + u as i64) as i32,
-                                    (rows.start + v as i64) as i32,
-                                    value,
-                                )?;
-                            }
+                            let value = match values {
+                                Values::Constant(value) => value,
+                                Values::Mapped(source) => {
+                                    let sample = source.data[v * source.stride + u];
+                                    match self.table.get(sample as usize) {
+                                        Some(&value) if value != -1 => value,
+                                        _ => continue,
+                                    }
+                                }
+                            };
+                            apply(
+                                (cols.start + u as i64) as i32,
+                                (rows.start + v as i64) as i32,
+                                value,
+                            )?;
                         }
                     }
                 } else {

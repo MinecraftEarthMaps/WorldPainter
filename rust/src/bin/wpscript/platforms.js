@@ -3,6 +3,17 @@
 globalThis.__platformBindings = function(call,enumType,GameType,Role,AttributeKey,readOnlyList,fixedSet,fixedMap,File) {
     // Parse in declaration order so Generator.ordinal() matches Java.
     const catalog=JSON.parse(call("platformCatalog"));
+    if (__mcemBuild != null) {
+        catalog.build=__mcemBuild;
+        const last=catalog.platforms.findIndex(p=>p.symbol==="JAVA_ANVIL_1_20_5");
+        catalog.platforms.length=last+1;
+        const latest=catalog.platforms[last];
+        latest.displayName="Minecraft 1.20.5 or later";
+        delete latest.attributes["org.pepsoft.latestDataVersion"];
+        delete catalog.constants.V_26_1;
+        delete catalog.minecraft.DATA_VERSION_MC_1_21_11;
+        delete catalog.minecraft.DATA_VERSION_MC_26_1;
+    }
     function hash(text) {
         let result=0;
         for (let i=0;i<text.length;i++) result=(31*result+text.charCodeAt(i))|0;

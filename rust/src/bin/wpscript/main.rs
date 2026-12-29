@@ -7,7 +7,7 @@ use rquickjs::{
     CatchResultExt, Context, Ctx, Runtime, Value,
 };
 use std::{cell::RefCell, fs, path::Path, rc::Rc};
-use wp_slope::anvil::Result;
+use wp_slope::{anvil::Result, world_io::platform};
 mod assets;
 mod bitmap;
 mod canvas;
@@ -96,6 +96,9 @@ impl Drop for Lease {
 }
 
 fn version() -> &'static str {
+    if platform::mcem() {
+        return platform::MCEM_VERSION;
+    }
     include_str!("../../../../WorldPainter/WPCore/pom.xml")
         .split_once("<version>")
         .unwrap()
@@ -191,6 +194,7 @@ fn run(args: Vec<String>, dir: String) -> Result<()> {
         globals.set("__fileSeparator", std::path::MAIN_SEPARATOR_STR)?;
         globals.set("params", ctx.json_parse(serde_json::to_string(&params)?)?)?;
         globals.set("__version", version())?;
+        globals.set("__mcemBuild", platform::mcem().then_some(platform::MCEM_BUILD))?;
         globals.set("__print", Func::from(|line: String| println!("{line}")))?;
         // Nashorn's exit is System.exit, even inside a try/catch or load().
         globals.set(
@@ -422,6 +426,14 @@ fn run(args: Vec<String>, dir: String) -> Result<()> {
     })
 }
 fn main() {
+    let args = launcher::arguments();
+    // Editable project runs also set MCEM_EXPORT_DIRECTORY, to an empty string.
+    if launcher::backend()
+        || std::env::var_os("MCEM_EXPORT_DIRECTORY").is_some()
+        || std::env::var("WP_MCEM_ENGINE").as_deref() == Ok("1")
+    {
+        platform::select_mcem();
+    }
     eprintln!(
         "WorldPainter scripting host version {}.
 Copyright 2011-2026 pepsoft.org, The Netherlands.
@@ -429,7 +441,7 @@ This is free software distributed under the terms of the GPL, version 3, a copy
 of which you can find in the installation directory.\n",
         version()
     );
-    let args = launcher::arguments().unwrap_or_else(|e| {
+    let args = args.unwrap_or_else(|e| {
         eprintln!("{e}");
         std::process::exit(1)
     });

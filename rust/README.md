@@ -58,10 +58,12 @@ limits each decoded TIFF raster. Total native process memory can exceed that
 value when multiple rasters and world tiles are in memory.
 The script receives the original arguments, working directory and environment.
 
-The backend command selects the bundled WPCore behaviour. Imports use terrain
-seed 326. Deferred object placements wait for all regions in the dimension,
-then run in ascending region Z and X order. These settings apply only to the
-current process and are never written to the project.
+The backend command selects the WPCore 2.26.1-SNAPSHOT defaults bundled with
+MC Earth Maps. The script API and project history use that version and build.
+The platform list ends at Minecraft 1.20.5 or later. Exports use the matching
+spawn tags and custom build height data pack. Imports use terrain seed 326.
+Deferred object placements wait for all regions in the dimension, then run
+in ascending region Z and X order. The launch mode itself is process-local.
 
 Launchers that support a direct executable override can point straight at
 `target/release/wpscript` without the adapter. The backend's

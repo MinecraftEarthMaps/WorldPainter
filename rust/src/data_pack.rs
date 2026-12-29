@@ -49,6 +49,13 @@ fn height_pack(path: &Path, version: i32, min: i32, max: i32) -> Result<()> {
                 "respawn_anchor_works":false,"has_raids":true,"natural":true,"piglin_safe":false,
                 "bed_works":true,"ultrawarm":false,"effects":"#minecraft:overworld"
         });
+        if crate::world_io::platform::mcem() {
+            // Dimension.createDefault in the bundled WPCore predates these fields.
+            let fields = descriptor.as_object_mut().unwrap();
+            for field in ["default_clock", "has_ender_dragon_fight", "timelines"] {
+                fields.remove(field);
+            }
+        }
         let format = if version == 2724 {
             descriptor["infiniburn"] = json!("minecraft:infiniburn_overworld");
             descriptor["effects"] = json!("minecraft:overworld");

@@ -39,7 +39,28 @@ impl Graph {
                 pair[1],
             );
         }
-        Ok(Self { s, constants })
+        let mut graph = Self { s, constants };
+        if crate::world_io::platform::mcem() {
+            graph.mcem_defaults()?;
+        }
+        Ok(graph)
+    }
+
+    fn mcem_defaults(&mut self) -> Result<()> {
+        use crate::world_io::platform::{MCEM_BUILD, MCEM_NAME, MCEM_PLATFORM, MCEM_VERSION};
+        for (key, value) in [("version", MCEM_VERSION), ("build", MCEM_BUILD)] {
+            let h = self.text(value);
+            self.constants.insert(key.into(), h);
+        }
+        // DefaultPlugin has no upper data version on the last platform.
+        let h = self.get(MCEM_PLATFORM)?;
+        let name = self.text(MCEM_NAME);
+        self.s.set_field(h, "displayName", Ref(name))?;
+        let attrs = self.s.reference(h, "attributes");
+        let mut entries = self.s.entries(attrs)?;
+        entries.retain(|&(k, _)| self.s.text(k) != Some("org.pepsoft.latestDataVersion"));
+        let attrs = self.map(entries)?;
+        self.s.set_field(h, "attributes", Ref(attrs))
     }
     pub fn get(&self, key: &str) -> Result<Handle> {
         self.constants
