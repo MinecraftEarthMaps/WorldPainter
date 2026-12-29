@@ -79,6 +79,7 @@ pub const SWAMP: Layer = Layer::new("Swamp", DataSize::Nibble, 0);
 pub const JUNGLE: Layer = Layer::new("Jungle", DataSize::Nibble, 0);
 pub const READ_ONLY: Layer = Layer::new("ReadOnly", DataSize::BitPerChunk, 0);
 pub const NOT_PRESENT: Layer = Layer::new("NotPresent", DataSize::BitPerChunk, 0);
+pub const NOT_PRESENT_BLOCK: Layer = Layer::new("NotPresentBlock", DataSize::Bit, 0);
 pub const POPULATE: Layer = Layer::new("Populate", DataSize::BitPerChunk, 0);
 pub const VOID: Layer = Layer::new("Void", DataSize::Bit, 0);
 
@@ -452,5 +453,26 @@ impl Tile {
             stream.set_field(pos, "y", Number(b.into()))?;
         }
         Ok(out)
+    }
+}
+
+impl Tile {
+    /// Floor dimensions use the inverse of the tunnel's per-block mask.
+    pub fn floor_mask(&self, layer: Layer) -> Vec<u8> {
+        self.layers.get(&layer).map_or_else(
+            || vec![255; AREA / 8],
+            |data| data.iter().map(|b| !b).collect(),
+        )
+    }
+    pub fn update_floor_mask(&mut self, mask: Vec<u8>) -> (bool, bool) {
+        let any = mask.iter().any(|&b| b != 255);
+        let changed = self
+            .layers
+            .get(&NOT_PRESENT_BLOCK)
+            .map_or_else(|| mask.iter().any(|&b| b != 0), |old| old != &mask);
+        if changed {
+            self.layers.insert(NOT_PRESENT_BLOCK, mask);
+        }
+        (any, changed)
     }
 }

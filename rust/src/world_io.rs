@@ -17,6 +17,7 @@ pub mod script_heights;
 pub mod script_material;
 pub mod script_objects;
 pub mod script_theme;
+pub mod script_tunnel;
 pub mod scripted;
 use crate::{
     anvil::Result,
@@ -106,6 +107,7 @@ impl Stream {
                 "Jungle" => JUNGLE,
                 "ReadOnly" => READ_ONLY,
                 "NotPresent" => NOT_PRESENT,
+                "NotPresentBlock" => NOT_PRESENT_BLOCK,
                 "Populate" => POPULATE,
                 "Void" => VOID,
                 _ => return None,

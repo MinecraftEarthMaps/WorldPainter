@@ -126,7 +126,6 @@ pub struct Renderer {
     annotations: [u32; 16],
     trees: Vec<(u64, u32)>,
     paints: BTreeMap<Layer, Paint>,
-    absent: Option<Layer>,
 }
 impl Renderer {
     pub fn new(world: usize, anchor: Anchor, w: &World2) -> Result<Self> {
@@ -144,7 +143,6 @@ impl Renderer {
             trees: Vec::new(),
             paints: BTreeMap::new(),
             layer_count: 0,
-            absent: None,
         };
         let hex = |v: &str| u32::from_str_radix(v, 16);
         for line in include_str!("preview.tsv").lines() {
@@ -174,14 +172,9 @@ impl Renderer {
     }
     pub fn refresh_layers(&mut self, w: &World2) -> Result<()> {
         self.paints.clear();
-        self.absent = None;
         let s = &w.stream;
         for &(layer, h) in w.layers.values() {
-            if s.class_name(h)
-                .is_some_and(|n| n.ends_with(".NotPresentBlock"))
-            {
-                self.absent = Some(layer);
-            } else if matches!(layer.id, LayerId::Project(_)) {
+            if matches!(layer.id, LayerId::Project(_)) {
                 self.paints.insert(layer, Paint::load(s, h)?);
             }
         }
@@ -338,9 +331,7 @@ impl Renderer {
         });
         let mut layers = t
             .layers()
-            .filter(|l| {
-                !matches!(*l, VOID | NOT_PRESENT | FLOOD_WITH_LAVA) && Some(*l) != self.absent
-            })
+            .filter(|l| !matches!(*l, VOID | NOT_PRESENT | NOT_PRESENT_BLOCK | FLOOD_WITH_LAVA))
             .collect::<Vec<_>>();
         layers.sort_by_cached_key(|l| {
             self.paints
@@ -380,9 +371,7 @@ impl Renderer {
                 let (x, y) = (tx * 128 + u as i32, ty * 128 + v as i32);
                 let z = t.int_height(u, v);
                 let water = t.water_level(u, v);
-                let rgba = if t.bit(NOT_PRESENT, u, v)
-                    || self.absent.is_some_and(|l| t.value(l, u, v) != 0)
-                {
+                let rgba = if t.bit(NOT_PRESENT, u, v) || t.bit(NOT_PRESENT_BLOCK, u, v) {
                     [0; 4]
                 } else if opposite.is_some_and(|(tile, mirror)| {
                     mirror - tile.int_height(u, v) <= z

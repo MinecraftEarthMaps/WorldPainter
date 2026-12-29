@@ -67,6 +67,13 @@ translations. Dimension scaling currently requires a height map tile factory
 with a supported theme. Progress callbacks report completion per dimension.
 They cannot interrupt a native transformation partway through a dimension.
 
+Scripts can create and edit `TunnelLayer` objects, including their ordered
+floor and roof decoration lists. The floor update methods operate on an
+existing cave or floating floor dimension. They use WorldPainter's separate
+per-block `NotPresentBlock` mask and preserve the chunk-level `NotPresent`
+flags. The helper follows WPCore's unsupported-operation behavior for the
+`SMOOTH` floating bottom shape.
+
 The preview bindings support detail tiles, ARGB image buffers, bilinear scaling
 and PNG output. They implement a subset of Java2D. Pixel equivalence with
 WorldPainter has not been verified.

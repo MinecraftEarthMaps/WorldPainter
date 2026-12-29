@@ -17,7 +17,7 @@ pub struct Noise {
 }
 
 impl Noise {
-    fn build(&self, s: &mut Stream) -> Result<Handle> {
+    pub(super) fn build(&self, s: &mut Stream) -> Result<Handle> {
         Ok(s.object(
             "org.pepsoft.worldpainter.NoiseSettings",
             &[

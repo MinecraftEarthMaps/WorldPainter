@@ -30,6 +30,7 @@ pub fn builtin(name: &str) -> Option<Layer> {
         "Biomes" | "Biome" => BIOME,
         "Read Only" => READ_ONLY,
         "Not Present" => NOT_PRESENT,
+        "NotPresentBlock" => NOT_PRESENT_BLOCK,
         "River" => RIVER,
         "Lava" => FLOOD_WITH_LAVA,
         "Category" => GARDEN_CATEGORY,

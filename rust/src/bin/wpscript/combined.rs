@@ -2,6 +2,7 @@
 // Resolve direct members only. Nested containers are inspected lazily so a
 // project with shared or cyclic references cannot recurse through the host.
 use super::{super::assets::LayerAsset, *};
+use wp_slope::world_io::script_tunnel;
 impl Host {
     pub(super) fn combined_members(&mut self, i: usize) -> Result<Value> {
         let asset = self.layers.get(i).ok_or("unknown combined layer")?;
@@ -43,6 +44,26 @@ impl Host {
             members.insert(child, value.clone());
             Ok(value)
         };
+        if s.class_name(h) == Some(script_tunnel::CLASS) {
+            let mut data = s.tunnel_settings(h, &mut info)?;
+            for key in script_tunnel::MATERIALS {
+                let m = s.reference(h, key);
+                if m == Handle::default() {
+                    data[key] = Value::Null;
+                    continue;
+                }
+                let mut material = material_info(s, m);
+                if let Some(wi) = owner {
+                    material["reference"] = json!(self.material_refs.len());
+                    self.material_refs.push((wi, m));
+                } else {
+                    material["index"] = json!(self.terrains.len());
+                    self.terrains.push(s.encode_mixed(m)?);
+                }
+                data[key] = material;
+            }
+            return Ok(data);
+        }
         let layers = s
             .list(s.reference(h, "layers"))?
             .into_iter()
@@ -111,6 +132,22 @@ impl Host {
             }
             let mut bind = |n| LayerAsset::bind(&mut self.layers, n, wi, &mut self.worlds);
             let children = ids.into_iter().map(&mut bind).collect::<Result<Vec<_>>>()?;
+            if def[4] == "tunnel" {
+                let materials = script_tunnel::MATERIALS
+                    .into_iter()
+                    .map(|field| {
+                        let value = &def[1][field];
+                        if value.is_null() {
+                            Ok(None)
+                        } else {
+                            self.material_bytes(value).map(Some)
+                        }
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                self.worlds[wi].configure_tunnel(key, &def[1], children, materials)?;
+                self.combined_snapshots.insert((wi, i), def.clone());
+                continue;
+            }
             let factors = weights
                 .into_iter()
                 .map(|(k, v)| Ok((bind(k)?, v)))

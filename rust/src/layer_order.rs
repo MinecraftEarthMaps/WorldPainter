@@ -151,7 +151,7 @@ impl Layer {
             BIOME => 70,
             GARDEN_CATEGORY => 80,
             READ_ONLY => 90,
-            NOT_PRESENT => 91,
+            NOT_PRESENT | NOT_PRESENT_BLOCK => 91,
             _ => 0,
         }
     }

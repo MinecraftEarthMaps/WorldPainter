@@ -408,7 +408,10 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             },
             getMostPrevalentBiome: (x,y,missing)=>invoke("getMostPrevalentBiome",Number(x),Number(y),Number(missing)),
             getDistancesToEdge: (layer,r)=>heightMaps.tileCache(invoke("getDistancesToEdge",layer.index,Math.fround(r))),
-            getEdgeHeights: (layer,r)=>heightMaps.tileCache(invoke("getEdgeHeights",layer.index,Math.fround(r))),
+            getEdgeHeights(layer,r) {
+                syncCombined(world,layer.index);
+                return heightMaps.tileCache(invoke("getEdgeHeights",layer.index,Math.fround(r)));
+            },
             getTopLayerDepth: (x,y,z)=>invoke("getTopLayerDepth",Number(x),Number(y),Number(z)),
             getAllTerrains: ()=>terrainSet(invoke("getAllTerrains")),
             getTileFactory: () => themes.factory(api,invoke),
@@ -1167,7 +1170,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         const {index,id}=call("newCustom",name,kind);
         call("customSettings",index,config);
         if (config.pockets) call("pocketMaterial",index,material);
-        const priority={CliffCarver:24,CustomAnnotationLayer:65,UndergroundPocketsLayer:15}[kind];
+        const priority={TunnelLayer:22,CliffCarver:24,CustomAnnotationLayer:65,UndergroundPocketsLayer:15}[kind];
         return wrapLayer({index,id,name,description,priority,size:config.pockets?"NIBBLE":"BIT",
             custom:config,material});
     }
@@ -1232,7 +1235,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     // Java retains the actual List and Map passed to its setters. Capture
     // their current contents when a native operation consumes the definition.
     function syncCombined(wi,explicit=null) {
-        if (!combinedLayers.size) return;
+        if (!combinedLayers.size && !tunnels.pending.size) return;
         const defs = [];
         for (const layer of combinedLayers) {
             if (!layer.members) continue;
@@ -1240,6 +1243,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             defs.push([layer.index,layer.combined,Array.from(layers,l => l.index),
                 Array.from(factors,([child,factor]) => [child.index,Math.fround(factor)])]);
         }
+        for (const layer of tunnels.pending) defs.push(layer.definition());
         if (defs.length) call("syncCombined",wi,defs,explicit);
     }
     class CombinedLayer extends CustomLayer {
@@ -3512,13 +3516,17 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         const base=["PineForest","DeciduousForest","SwampLand","Jungle"].includes(name)?TreeLayer:Layer;
         const type=class extends base {};
         Object.defineProperty(type,"name",{value:name});
-        const layer=wrapLayer({...call("getLayer",null,metadata.name,null),...metadata});
+        const layer=wrapLayer({...call("getLayer",null,name==="NotPresentBlock" ? name : metadata.name,null),...metadata});
         Object.setPrototypeOf(layer,type.prototype);
         Object.assign(type,constants);
         type.INSTANCE=layer;
         builtins.set(name,layer);
         types.set("org.pepsoft.worldpainter.layers."+name,type);
     }
+    const tunnels=__tunnelBindings({call,enumType,ScalarLayer,CustomLayer,CombinedLayer,UndergroundPocketsLayer,
+        wrapLayer,mixedMaterial,NoiseSettings,ArrayList,Anchor,Role,Capability,heightMaps,dimensionIds,builtins,types});
+    scalarTypes.TunnelLayer=tunnels.TunnelLayer;
+    delete globalThis.__tunnelBindings;
     const annotations=types.get("org.pepsoft.worldpainter.layers.Annotations");
     function annotationIndex(value) {
         const n=value|0;

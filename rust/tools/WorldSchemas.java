@@ -30,6 +30,7 @@ class WorldSchemas {
                 emit(c.getName(), c);
             }
             for (String name : ("themes.SimpleTheme themes.impl.fancy.FancyTheme themes.impl.fancy.FancyPostGenerationTheme themes.HeightFilter biomeschemes.CustomBiome World2 Dimension Tile NoiseSettings history.HistoryEntry MixedMaterial MixedMaterial$Row MixedMaterial$Mode "
+                    + "layers.tunnel.TunnelLayer layers.tunnel.TunnelLayer$LayerSettings layers.tunnel.TunnelLayer$Mode layers.tunnel.TunnelLayer$LayerMode layers.tunnel.TunnelLayer$FillMode layers.tunnel.TunnelLayer$EdgeShape "
                     + "layers.Layer$DataSize layers.CliffCarver layers.CustomAnnotationLayer layers.pockets.UndergroundPocketsLayer layers.CombinedLayer layers.plants.PlantLayer layers.plants.PlantLayer$PlantSettings "
                     + "layers.groundcover.GroundCoverLayer layers.groundcover.GroundCoverLayer$LayerAnchor "
                     + "layers.groundcover.GroundCoverLayer$EdgeShape layers.Bo2Layer layers.bo2.Bo2ObjectTube layers.bo2.Schematic layers.bo2.Structure layers.bo2.Schem "
@@ -56,7 +57,7 @@ class WorldSchemas {
                 }
             }
             for (String name : ("Biome GardenCategory Annotations Caves Caverns Chasms Frost Resources River FloodWithLava "
-                    + "PineForest DeciduousForest SwampLand Jungle ReadOnly NotPresent Populate Void").split(" ")) {
+                    + "PineForest DeciduousForest SwampLand Jungle ReadOnly NotPresent NotPresentBlock Populate Void").split(" ")) {
                 var c = Class.forName(WP+"layers."+name);
                 emit("layer."+name, c.getField("INSTANCE").get(null));
             }

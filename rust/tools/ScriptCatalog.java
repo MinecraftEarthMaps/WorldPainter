@@ -29,7 +29,7 @@ class ScriptCatalog {
         catalog.put("capabilities", Platform.Capability.values());
         var layers = new LinkedHashMap<String,Object>();
         for (String name : ("Biome GardenCategory Annotations Caves Caverns Chasms Frost Resources River FloodWithLava "
-                + "PineForest DeciduousForest SwampLand Jungle ReadOnly NotPresent Populate Void").split(" ")) {
+                + "PineForest DeciduousForest SwampLand Jungle ReadOnly NotPresent NotPresentBlock Populate Void").split(" ")) {
             var type = Class.forName("org.pepsoft.worldpainter.layers." + name);
             var layer = (org.pepsoft.worldpainter.layers.Layer) type.getField("INSTANCE").get(null);
             var row = new LinkedHashMap<String,Object>();

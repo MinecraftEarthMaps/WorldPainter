@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq)]
 pub enum Kind {
+    TunnelLayer,
     UndergroundPocketsLayer,
     CliffCarver,
     CustomAnnotationLayer,
@@ -14,6 +15,7 @@ pub enum Kind {
 impl Kind {
     pub fn class(self) -> &'static str {
         match self {
+            Self::TunnelLayer => super::script_tunnel::CLASS,
             Self::UndergroundPocketsLayer => {
                 "org.pepsoft.worldpainter.layers.pockets.UndergroundPocketsLayer"
             }
@@ -24,6 +26,7 @@ impl Kind {
     pub fn from_class(name: &str) -> Option<Self> {
         [
             Self::UndergroundPocketsLayer,
+            Self::TunnelLayer,
             Self::CliffCarver,
             Self::CustomAnnotationLayer,
         ]
@@ -32,6 +35,7 @@ impl Kind {
     }
     pub fn priority(self) -> i64 {
         match self {
+            Self::TunnelLayer => 22,
             Self::UndergroundPocketsLayer => 15,
             Self::CliffCarver => 24,
             Self::CustomAnnotationLayer => 65,

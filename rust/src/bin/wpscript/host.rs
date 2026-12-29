@@ -136,7 +136,7 @@ fn layer_info(
     let name = match key.id {
         LayerId::Builtin("FloodWithLava") => "Lava",
         LayerId::Builtin("ReadOnly") => "Read Only",
-        LayerId::Builtin("NotPresent") => "Not Present",
+        LayerId::Builtin("NotPresent" | "NotPresentBlock") => "Not Present",
         LayerId::Builtin(id) => id,
         _ => text("name").unwrap_or(""),
     };
@@ -892,6 +892,27 @@ impl Host {
                     super::assets::LayerAsset::new_combined(id.clone(), name.into())
                 });
                 Ok(json!({"index":self.layers.len()-1,"id":id}))
+            }
+            "tunnelFloorMask" => {
+                let wi = index(&a[1])?;
+                let layer = self.bind_layer(wi, index(&a[4])?)?;
+                let world = self.worlds.get_mut(wi).ok_or("unknown world")?;
+                let source: Anchor = serde_json::from_value(a[2].clone())?;
+                let floor: Anchor = serde_json::from_value(a[3].clone())?;
+                let (x, y) = serde_json::from_value(a[5].clone())?;
+                let mask = world
+                    .dimensions
+                    .get(&source)
+                    .and_then(|p| p.dimension.tile(x, y))
+                    .ok_or("missing source tile")?
+                    .floor_mask(layer);
+                let tile = world
+                    .dimensions
+                    .get_mut(&floor)
+                    .ok_or("missing floor dimension")?
+                    .dimension
+                    .ensure_tile(x, y);
+                Ok(json!(tile.update_floor_mask(mask)))
             }
             "combinedMembers" => self.combined_members(index(&a[1])?),
             "syncCombined" => self.sync_combined(index(&a[1])?, &a[2], &a[3]),
