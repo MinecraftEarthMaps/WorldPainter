@@ -96,19 +96,14 @@ impl World2 {
             _ if version >= 9 => "LARGE_BIOMES",
             _ => s.string_field(self.source, "generator").unwrap_or_else(|| {
                 let factory = s.reference(project.source, "tileFactory");
-                let theme = if s.int(factory, "version", 0) < 1 {
-                    factory
-                } else {
-                    s.reference(factory, "theme")
-                };
+                let theme = crate::master::factory_theme(s, factory);
                 let low = version < 1
-                    && s.class_name(factory)
-                        == Some("org.pepsoft.worldpainter.HeightMapTileFactory")
+                    && s.instance_of(factory, crate::master::HEIGHT_MAP_FACTORY)
                     && s.int(theme, "waterHeight", 62) < 32
                     // WorldIO.migrate also checks base height. The later
                     // World2.readObject migration only checks water level.
                     && (!s.legacy_world(self.source)
-                        || crate::master::base_height(s,factory).is_some_and(|z|z<32.));
+                        || crate::master::base_height(s, factory).is_some_and(|z| z < 32.));
                 if low || s.string_field(self.source, "generatorName") == Some("FLAT") {
                     "FLAT"
                 } else {
