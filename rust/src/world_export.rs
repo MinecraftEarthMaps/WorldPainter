@@ -563,7 +563,7 @@ impl World2 {
             let post = crate::post_process::PostProcessor::load(s, h)
                 .with_skipped_leaves(options.skips(Step::Leaves));
             let properties = crate::lighting::BlockPropertiesCalculator::load(s, h)
-                .numbered(version <= 1343)
+                .for_version(version)
                 .with_settings(options);
             let stats = export_pipeline(
                 &mut factory,

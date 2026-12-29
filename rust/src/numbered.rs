@@ -75,11 +75,13 @@ pub(crate) fn numeric(state: &str) -> Option<u16> {
 fn put(bytes: &mut [i8], i: usize, n: u16) {
     bytes[i / 2] |= ((n & 15) << ((i % 2) * 4)) as i8;
 }
-fn light(c: &Chunk, y: i32) -> (ByteArray, ByteArray) {
-    let sky = c.nbt.sky_light.get(&y).cloned().unwrap_or_else(|| {
-        let below = c.nbt.sky_light.keys().any(|&k| k > y);
-        ByteArray::new(vec![if below { 0 } else { -1 }; 2048])
-    });
+fn light(c: &Chunk, y: i32, default_sky: i8) -> (ByteArray, ByteArray) {
+    let sky = c
+        .nbt
+        .sky_light
+        .get(&y)
+        .cloned()
+        .unwrap_or_else(|| ByteArray::new(vec![default_sky; 2048]));
     let block = c
         .nbt
         .block_light
@@ -103,7 +105,7 @@ fn section(c: &Chunk, y: i32, ids: &[Option<u16>], p: &NamedPalette) -> Result<O
             put(&mut add, offset, n >> 12);
         }
     }
-    let (sky, block) = light(c, y);
+    let (sky, block) = light(c, y, -1);
     let high = add.iter().any(|&v| v != 0);
     if !high
         && blocks
@@ -194,7 +196,7 @@ fn region_chunk(c: &Chunk, ids: &[Option<u16>], p: &NamedPalette) -> Result<Valu
     let mut sky = vec![0i8; 128 * height];
     let mut block = vec![0i8; 128 * height];
     for y in 0..c.max / 16 {
-        let (sun, emission) = light(c, y);
+        let (sun, emission) = light(c, y, 0);
         for (i, col) in c.columns.iter().enumerate() {
             let base = ((i % 16) * 16 + i / 16) * height + y as usize * 16;
             for j in 0..16 {
@@ -208,9 +210,7 @@ fn region_chunk(c: &Chunk, ids: &[Option<u16>], p: &NamedPalette) -> Result<Valu
                 put(&mut data, base + j, n);
                 let idx = j * 128 + i / 2;
                 let shift = (i % 2) * 4;
-                if c.nbt.light_on || !c.nbt.sky_light.is_empty() {
-                    put(&mut sky, base + j, (sun[idx] as u8 >> shift) as u16);
-                }
+                put(&mut sky, base + j, (sun[idx] as u8 >> shift) as u16);
                 put(&mut block, base + j, (emission[idx] as u8 >> shift) as u16);
             }
         }

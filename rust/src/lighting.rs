@@ -14,6 +14,7 @@ use std::collections::{HashMap, VecDeque};
 
 pub struct BlockPropertiesCalculator {
     numbered: bool,
+    mc_region: bool,
     sky: bool,
     block: bool,
     distance: bool,
@@ -25,15 +26,17 @@ impl BlockPropertiesCalculator {
         let calculate = |key| s.int(h, "version", 0) < 1 || s.int(h, key, 1) != 0;
         Self {
             numbered: false,
+            mc_region: false,
             sky: calculate("calculateSkyLight"),
             block: calculate("calculateBlockLight"),
             distance: calculate("calculateLeafDistance"),
             remove: s.int(h, "removeFloatingLeaves", 0) != 0,
         }
     }
-    pub(crate) fn numbered(mut self, enabled: bool) -> Self {
-        self.numbered = enabled;
-        if enabled {
+    pub(crate) fn for_version(mut self, version: i32) -> Self {
+        self.mc_region = version == 0;
+        self.numbered = version <= 1343;
+        if self.numbered {
             self.distance = false;
             self.remove = false;
         }
@@ -168,6 +171,9 @@ impl BlockPropertiesCalculator {
         let mut daylight = vec![height + 1; count];
         let mut light = vec![0u8; count * stride];
         let mut sources = VecDeque::new();
+        let region_sky = self.mc_region && self.sky;
+        let mut tops = HashMap::new();
+        let (mut low, mut high) = (height - 1, 0usize);
         for (&(cx, cy), c) in &mut r.chunks {
             let start = positions[&(cx, cy)];
             // firstPass starts at the top of the highest occupied section.
@@ -175,6 +181,9 @@ impl BlockPropertiesCalculator {
             let top = if self.numbered && self.sky {
                 let highest = self.highest(c, p);
                 c.heights.fill(highest.max(c.min));
+                if region_sky && highest >= c.min {
+                    tops.insert((cx, cy), (highest - c.min) as usize);
+                }
                 ((highest - c.min + 1) as usize).next_multiple_of(16)
             } else {
                 height
@@ -200,6 +209,19 @@ impl BlockPropertiesCalculator {
                     let water = p.name(id) == "water";
                     let loss = self.opacity(props);
                     opacity[at] = loss.max(1);
+                    // MCRegionChunk allocates zeroed arrays, including air
+                    // above the last section visited by firstPass.
+                    if region_sky {
+                        if j >= top {
+                            continue;
+                        }
+                        if loss < 15 || self.block && props.block_light > 0 {
+                            low = low.min(j);
+                        }
+                        if loss > 0 || self.block && props.block_light > 0 {
+                            high = high.max(j);
+                        }
+                    }
                     if direct && (loss == 0 || (!self.numbered && water && empty_above)) {
                         light[at] = 15;
                         daylight[index] = j + 1;
@@ -211,12 +233,32 @@ impl BlockPropertiesCalculator {
                     empty_above = props.empty;
                     if self.block && props.block_light > 0 {
                         light[at] |= props.block_light << 4;
-                        sources.push_back(at);
+                        if !region_sky {
+                            sources.push_back(at);
+                        }
                     }
                 }
             }
         }
-        if self.sky {
+        if region_sky {
+            // Use the same scan order as secondPass. An all-zero upper
+            // section can gain light from below as the dirty box expands.
+            let mut limits = Vec::new();
+            for &(x, y) in r.chunks.keys() {
+                let mut cap = None;
+                for dx in -1..=1 {
+                    for dy in -1..=1 {
+                        if let Some(&h) = tops.get(&(x + dx, y + dy)) {
+                            cap = cap.max(Some((h + 15).min(height - 1)));
+                        }
+                    }
+                }
+                if let Some(cap) = cap {
+                    limits.push((positions[&(x, y)], cap));
+                }
+            }
+            propagate_region(&mut light, &opacity, &adjacent, &limits, stride, low, high);
+        } else if self.sky {
             for i in 1..count {
                 // Only the edges of directly sunlit columns can illuminate a shadow.
                 let edge = adjacent[i]
@@ -278,7 +320,9 @@ impl BlockPropertiesCalculator {
                     }
                 }
                 let level = c.min / 16 + section as i32;
-                if self.sky && sky.iter().any(|&v| v != if above { -1 } else { 0 }) {
+                if self.sky
+                    && (self.numbered || sky.iter().any(|&v| v != if above { -1 } else { 0 }))
+                {
                     c.nbt.sky_light.insert(level, ByteArray::new(sky));
                     above = false;
                 }
@@ -299,4 +343,58 @@ fn neighbours(x: i32, y: i32, z: i32) -> [(i32, i32, i32); 6] {
         (x, y, z - 1),
         (x, y, z + 1),
     ]
+}
+
+// MCRegion has no implicit full daylight in missing sections. Packed
+// nibbles hold independent sky and block levels in the dense work buffer.
+fn propagate_region(
+    light: &mut [u8],
+    opacity: &[u8],
+    adjacent: &[[usize; 4]],
+    limits: &[(usize, usize)],
+    stride: usize,
+    mut low: usize,
+    mut high: usize,
+) {
+    while low <= high {
+        let (mut first, mut last) = (stride, 0usize);
+        for &(start, cap) in limits {
+            for x in 0..16 {
+                for y in 0..16 {
+                    let i = start + x + 16 * y;
+                    let [a, b, c, d] = adjacent[i].map(|n| n * stride);
+                    for h in (low + 1..=high.min(cap) + 1).rev() {
+                        let at = i * stride + h;
+                        let loss = opacity[at];
+                        if loss == 15 {
+                            continue;
+                        }
+                        let old = light[at];
+                        let mut sky = 0;
+                        let mut block = old >> 4;
+                        for j in [at - 1, at + 1, a + h, b + h, c + h, d + h] {
+                            sky = sky.max(light[j] & 15);
+                            block = block.max((light[j] >> 4).saturating_sub(loss));
+                        }
+                        let next = (block << 4)
+                            | if old & 15 == 15 {
+                                15
+                            } else {
+                                sky.saturating_sub(loss)
+                            };
+                        if next != old {
+                            light[at] = next;
+                            first = first.min(h - 1);
+                            last = last.max(h - 1);
+                        }
+                    }
+                }
+            }
+        }
+        if first > last {
+            break;
+        }
+        low = first.saturating_sub(1);
+        high = (last + 1).min(stride - 3);
+    }
 }
