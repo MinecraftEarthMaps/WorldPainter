@@ -96,6 +96,12 @@ impl Node {
     }
 }
 
+#[derive(Clone)]
+pub(crate) struct TubeSelection {
+    pub objects: Handle,
+    pub weights: Arc<[i32]>,
+}
+
 pub struct Stream {
     nodes: Vec<Node>,
     pub roots: Vec<Handle>,
@@ -103,9 +109,9 @@ pub struct Stream {
     material_ids: HashMap<(i64, i64), usize>,
     pub(crate) migrated_ids: Mutex<HashMap<Handle, uuid::Uuid>>,
     pub(crate) raster_factories: HashMap<Handle, Arc<crate::Heights>>,
-    // Bo2ObjectTube.initWeightedObjects snapshots the frequencies once. The
-    // table is transient, so a saved project rebuilds it on deserialization.
-    pub(crate) tube_frequencies: HashMap<Handle, Arc<[i32]>>,
+    // Bo2ObjectTube.initWeightedObjects captures references and weights.
+    // Only the live list in the provider's objects field is serialized.
+    pub(crate) tube_selections: HashMap<Handle, TubeSelection>,
     pub(crate) material_noise: Mutex<HashMap<Handle, Arc<Mutex<crate::random::Random>>>>,
 }
 impl Stream {
@@ -122,7 +128,7 @@ impl Stream {
                     .clone(),
             ),
             raster_factories: self.raster_factories.clone(),
-            tube_frequencies: self.tube_frequencies.clone(),
+            tube_selections: self.tube_selections.clone(),
             material_noise: Mutex::new(
                 self.material_noise
                     .lock()
@@ -140,7 +146,7 @@ impl Stream {
             material_ids: HashMap::new(),
             migrated_ids: Mutex::default(),
             raster_factories: HashMap::new(),
-            tube_frequencies: HashMap::new(),
+            tube_selections: HashMap::new(),
             material_noise: Mutex::default(),
         }
     }
@@ -343,7 +349,7 @@ impl Stream {
         let mut pending = vec![root];
         while let Some(old) = pending.pop() {
             let mut node = source.node(old).clone();
-            node.visit_handles(|h| {
+            let mut import = |h: &mut Handle| {
                 if *h == Handle::default() {
                     return;
                 }
@@ -351,9 +357,12 @@ impl Stream {
                     pending.push(*h);
                     self.append_node(Node::Null)
                 });
-            });
-            if let Some(weights) = source.tube_frequencies.get(&old) {
-                self.tube_frequencies.insert(copied[&old], weights.clone());
+            };
+            node.visit_handles(&mut import);
+            if let Some(mut selection) = source.tube_selections.get(&old).cloned() {
+                // A removed member can still be picked by the running script.
+                import(&mut selection.objects);
+                self.tube_selections.insert(copied[&old], selection);
             }
             self.nodes[copied[&old].0] = node;
         }
@@ -476,6 +485,15 @@ impl Stream {
         match self.field(h, name) {
             Some(Field::Number(v)) => Some(*v),
             _ => None,
+        }
+    }
+    pub(crate) fn set_list_items(&mut self, h: Handle, items: Vec<Handle>) -> Result<()> {
+        match &mut self.nodes[h.0] {
+            Node::Objects(data, class) if *class == Handle::default() => {
+                *data = items;
+                Ok(())
+            }
+            _ => Err("expected a synthetic list".into()),
         }
     }
     pub(crate) fn replace_elements(&mut self, h: Handle, values: Vec<Handle>) -> Result<()> {

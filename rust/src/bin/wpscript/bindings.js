@@ -1586,6 +1586,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         worldBiomeSync.get(world)?.();
         worldGeneratorSync.get(world)?.(exporting);
         syncCombined(worlds.get(world));
+        if (!exporting) syncObjectMembers(worlds.get(world));
         flushPaints();
         syncIcons();
         const packs = packState.get(world);
@@ -4034,6 +4035,33 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         size() { return this.length; }
         clear() { this.length = 0; }
     }
+    // Arrays.asList permits replacement, while Collections.unmodifiableList
+    // rejects it. Both must continue reading from the caller's storage.
+    const resizeMethods=new Set(["add","addAll","clear","remove","push","pop","shift","unshift","splice"]);
+    function listView(list,replace=false) {
+        if (!Array.isArray(list)) throw new TypeError("Expected a list");
+        const deny=()=>{ throw new Error("UnsupportedOperationException"); };
+        return new Proxy(list,{
+            get(target,key,receiver) {
+                if (resizeMethods.has(key) || (!replace && key==="set")) return deny;
+                if (key==="get") return index=>{
+                    if (!Number.isInteger(index) || index<0 || index>=target.length)
+                        throw new RangeError("Invalid index");
+                    return target[index];
+                };
+                return key in target ? Reflect.get(target,key,receiver) : ArrayList.prototype[key];
+            },
+            set(target,key,value) {
+                if (replace && typeof key==="string" && /^(0|[1-9][0-9]*)$/.test(key) && Number(key)<target.length)
+                    return Reflect.set(target,key,value);
+                return deny();
+            },
+            deleteProperty:deny, defineProperty:deny, setPrototypeOf:deny, preventExtensions:deny
+        });
+    }
+    function asList(...items) {
+        return listView(items.length===1 && Array.isArray(items[0]) ? items[0] : items,true);
+    }
     class HashMap extends Map {
         constructor(source) { super(typeof source === "number" ? undefined : source); }
         // Retain the original key in the map so iteration and entrySet()
@@ -4636,18 +4664,32 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
                 Bo2ObjectProvider.prototype.isPrototypeOf(value);
         }
     }
-    // Keep the selector's original weights even when a script edits frequency
-    // on an object before installing this provider on a layer.
-    const tubeFrequencies=new WeakMap();
+    // Bo2ObjectTube exposes Collections.unmodifiableList, a live view of
+    // the caller's list. The picker retains the original object references.
+    const tubeSelections=new WeakMap();
+    function syncObjectMembers(wi) {
+        for (const [index,layer] of layerHandles) {
+            if (!(layer instanceof Bo2Layer)) continue;
+            const provider=layer.provider, selection=tubeSelections.get(provider);
+            if (!selection) continue;
+            const members=provider.getAllObjects(), original=selection.objects;
+            // Once changed, also propagate a later return to the initial list.
+            if (!selection.changed && members.length===original.length &&
+                original.every((object,i)=>members[i]===object)) continue;
+            selection.changed=true;
+            call("objectMembers",wi,index,Array.from(members,m=>m==null ? null : volumes.resolve(m).index));
+        }
+    }
     class Bo2ObjectTube {
         static getName() { return "org.pepsoft.worldpainter.layers.bo2.Bo2ObjectTube"; }
         static getSimpleName() { return "Bo2ObjectTube"; }
         static isInstance(value) { return value instanceof this; }
         constructor(name, objects, frequencies=null) {
             this.name = String(name);
-            this.objects = readOnlyList(objects);
-            const weights=frequencies ?? this.objects.map(m=>m.getAttribute(WPObject.ATTRIBUTE_FREQUENCY));
-            tubeFrequencies.set(this,weights);
+            const original=Array.from(objects);
+            this.objects=listView(Array.isArray(objects) ? objects : original);
+            const weights=frequencies ?? original.map(m=>m.getAttribute(WPObject.ATTRIBUTE_FREQUENCY));
+            tubeSelections.set(this,{objects:original,weights,changed:false});
             this.pick = __objectPicker(weights);
         }
         getClass() { return Bo2ObjectTube; }
@@ -4666,13 +4708,14 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         getObject() {
             const i = this.pick();
             if (i == null) throw new Error("Object weight must be positive");
-            return this.objects[i];
+            return tubeSelections.get(this).objects[i];
         }
         clone() { return new Bo2ObjectTube(this.name,this.objects.map(obj => obj.clone())); }
     }
     function installProvider(index,config,provider) {
-        const objects=Array.from(provider.getAllObjects(),m=>volumes.resolve(m).index);
-        return call("objectLayer",index,config,provider.getName(),objects,tubeFrequencies.get(provider) ?? null);
+        const selection=tubeSelections.get(provider);
+        const objects=Array.from(selection?.objects ?? provider.getAllObjects(),m=>volumes.resolve(m).index);
+        return call("objectLayer",index,config,provider.getName(),objects,selection?.weights ?? null);
     }
     class Bo2Layer extends CustomLayer {
         constructor(provider,description,paint) {
@@ -5207,13 +5250,13 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             objects() { return new ArrayList(call("forestObjects").map(item=>Model.from(...item))); }
         }],
         ["java.awt.Color", Color],
-        ["java.util.Arrays", {asList: (...items) => ArrayList.from(items.length === 1 && Array.isArray(items[0]) ? items[0] : items)}],
+        ["java.util.Arrays",{asList}],
         ["java.util.HashSet",HashSet],
         ["java.util.LinkedHashSet",LinkedHashSet],
         ["java.util.Set",{of:fixedSet,copyOf:values => fixedSet(...new LinkedHashSet(values))}],
         ["java.util.List",{of:(...items) => readOnlyList(items),copyOf:readOnlyList}],
         ["java.util.Map",{of:fixedMap,copyOf:source => fixedMap(...Array.from(source).flat())}],
-        ["java.util.Collections",{emptySet:() => fixedSet(),singleton:v => fixedSet(v),
+        ["java.util.Collections",{unmodifiableList:items=>listView(items),emptySet:() => fixedSet(),singleton:v => fixedSet(v),
             emptyList:() => readOnlyList([]),singletonList:v => readOnlyList([v]),
             emptyMap:() => fixedMap(),singletonMap:(k,v) => fixedMap(k,v)}],
         ["java.util.EnumSet",EnumSet],

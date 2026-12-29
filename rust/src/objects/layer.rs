@@ -234,7 +234,7 @@ impl Bo2LayerExporter {
         let tube =
             s.class_name(provider) == Some("org.pepsoft.worldpainter.layers.bo2.Bo2ObjectTube");
         let handles = if tube {
-            s.list(s.reference(provider, "objects"))?
+            s.list(s.selection_members(provider))?
         } else {
             vec![provider]
         };
@@ -259,7 +259,8 @@ impl Bo2LayerExporter {
         }
         let picker = if !tube {
             None
-        } else if let Some(weights) = s.tube_frequencies.get(&provider) {
+        } else if let Some(selection) = s.tube_selections.get(&provider) {
+            let weights = &selection.weights;
             if weights.len() != objects.len() {
                 return Err("object frequency count mismatch".into());
             }

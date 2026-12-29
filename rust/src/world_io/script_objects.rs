@@ -79,8 +79,8 @@ impl Stream {
         if self.class_name(provider) != Some(TUBE) {
             return Ok(None);
         }
-        if let Some(saved) = self.tube_frequencies.get(&provider) {
-            return Ok(Some(saved.to_vec()));
+        if let Some(saved) = self.tube_selections.get(&provider) {
+            return Ok(Some(saved.weights.to_vec()));
         }
         let mut weights = Vec::with_capacity(items.len());
         for &h in items {
@@ -97,10 +97,17 @@ impl Stream {
         }
         Ok(Some(weights))
     }
+    pub(crate) fn selection_members(&self, provider: Handle) -> Handle {
+        self.tube_selections.get(&provider).map_or_else(
+            || self.reference(provider, "objects"),
+            |selection| selection.objects,
+        )
+    }
+
     pub fn object_tube(&self, h: Handle) -> Result<(String, Vec<Handle>)> {
         let p = self.reference(h, "objectProvider");
         let items = if self.class_name(p) == Some(TUBE) {
-            self.list(self.reference(p, "objects"))?
+            self.list(self.selection_members(p))?
         } else if p != Handle::default() {
             vec![p]
         } else {
@@ -145,9 +152,35 @@ impl World2 {
         let provider = self
             .stream
             .reference(self.script_layer_handle(key), "objectProvider");
-        self.stream
-            .tube_frequencies
-            .insert(provider, weights.into());
+        let objects = self.stream.selection_members(provider);
+        self.stream.tube_selections.insert(
+            provider,
+            crate::object_stream::TubeSelection {
+                objects,
+                weights: weights.into(),
+            },
+        );
+    }
+
+    /// The list passed to Collections.unmodifiableList is still mutable
+    /// through its original owner. Keep the selector's old backing list.
+    pub fn update_object_members(&mut self, key: Layer, members: Vec<Handle>) -> Result<()> {
+        let layer = self.script_layer_handle(key);
+        let s = &mut self.stream;
+        let provider = s.reference(layer, "objectProvider");
+        let original = s
+            .tube_selections
+            .get(&provider)
+            .ok_or("missing object selector")?
+            .objects;
+        let current = s.reference(provider, "objects");
+        if current == original {
+            let list = s.append_node(Node::Objects(members, Handle::default()));
+            s.set_field(provider, "objects", Ref(list))?;
+        } else {
+            s.set_list_items(current, members)?;
+        }
+        Ok(())
     }
     pub fn set_object_provider(&mut self, key: Layer, provider: Handle) -> Result<()> {
         let h = self.script_layer_handle(key);

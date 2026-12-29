@@ -140,6 +140,9 @@ impl LayerAsset {
             edits: Default::default(),
         }
     }
+    pub fn bound_layer(&self, wi: usize) -> Option<Layer> {
+        self.bound.get(&wi).copied()
+    }
     pub fn is_bound(&self, wi: usize) -> bool {
         self.bound.contains_key(&wi)
     }

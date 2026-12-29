@@ -1058,6 +1058,26 @@ impl Host {
                     )?)),
                 }
             }
+            "objectMembers" => {
+                let wi = index(&a[1])?;
+                let layer = self.layers.get(index(&a[2])?).ok_or("unknown layer")?;
+                // A provider can be shared by several worlds. Saving one
+                // must not install an unrelated object layer in it.
+                if let Some(key) = layer.bound_layer(wi) {
+                    let world = self.worlds.get_mut(wi).ok_or("unknown world")?;
+                    let indices: Vec<Option<usize>> = serde_json::from_value(a[3].clone())?;
+                    let mut members = Vec::with_capacity(indices.len());
+                    for i in indices {
+                        members.push(match i {
+                            Some(i) => self.models.get(i).ok_or("unknown tube member")?
+                                .borrow_mut().bind(wi, world)?,
+                            None => Handle::default(),
+                        });
+                    }
+                    world.update_object_members(key, members)?;
+                }
+                Ok(Value::Null)
+            }
             "objectProvider" => self
                 .layers
                 .get_mut(index(&a[1])?)

@@ -142,10 +142,14 @@ The `Schematic` and `Schem` constructors also accept JNBT compounds.
 
 `Bo2Layer` preserves a direct `Bo2Object`, `Bo3Object`, `Schematic` or
 `Structure` provider. A `Bo2ObjectTube` stays a tube even with one member.
-Its selector snapshots object frequencies at construction and rebuilds them
-when a saved project is loaded. Script calls and exports share the same
-cumulative weight lookup. Repeated references to one model keep their
-individual selection entries and share decoded blocks during export.
+Its selector captures the object references and frequencies at construction.
+Editing the original list changes the read-only view from `getAllObjects()`,
+clones and saved projects. The running picker keeps its original choices
+until a new tube is built or the saved project is reloaded. Script calls
+and exports share the same cumulative weight lookup. Repeated references
+to one model keep their individual selection entries and share decoded
+blocks during export. A list created with `Arrays.asList(array)` also
+reflects replacements made through the original array.
 Legacy density and grid defaults are restored when a layer is read.
 Later script edits use Java integer arithmetic and the same random draws
 for scripted and native object placement.
