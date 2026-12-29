@@ -107,8 +107,9 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
             return enabled ? fixedSet(CARVE,ADD_FEATURES) : carve();
         });
     }
-    const trees=bind(types.get(layers+"TreeLayer"),"exporters.TreesExporter",AbstractLayerExporter,incidental,features);
-    bind("SwampLand","trees.SwampLandExporter",trees,incidental,features);
+    const trees=bind(types.get(layers+"TreeLayer"),"exporters.TreesExporter",AbstractLayerExporter,incidental,features,false,
+        exporter=>{exporter.settings ??= new trees.TreeLayerSettings(exporter.layer);});
+    const SwampExporter=bind("SwampLand","trees.SwampLandExporter",trees,incidental,features);
     const Bo2=bind(types.get(layers+"Bo2Layer"),"bo2.Bo2LayerExporter",objects,incidental,features,true);
     const PlantExporter=bind(types.get(layers+"plants.PlantLayer"),"plants.PlantLayerExporter",objects,incidental,features,true,
         exporter=>{
@@ -358,6 +359,140 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
     const previewArgs=layers+"pockets.UndergroundPocketsLayer,int,int";
     for (const suffix of ["",","+root+"ColourScheme,"+root+"Terrain,"+root+"Platform"])
         Pockets["createPreview("+previewArgs+suffix+")"]=Pockets.createPreview;
+
+    const exportTrees=__exportTrees, randomSource=__treeRandom;
+    delete globalThis.__exportTrees;
+    delete globalThis.__treeRandom;
+    const sources=new WeakMap();
+    class Random {
+        constructor(seed) {
+            if (seed===undefined) sources.set(this,randomSource(null));
+            else this.setSeed(seed);
+        }
+        getClass() { return Random; }
+        setSeed(seed) {
+            sources.set(this,randomSource(String(BigInt.asIntN(64,BigInt(seed)))));
+            this.gaussian=null;
+        }
+        nextInt(bound) {
+            const next=sources.get(this);
+            if (bound===undefined) return next(32);
+            bound|=0;
+            if (bound<=0) throw new RangeError("bound must be positive");
+            if ((bound&(bound-1))===0) return Math.floor(bound*next(31)/2147483648);
+            for (;;) {
+                const n=next(31), v=n%bound;
+                if (n-v+bound-1<=2147483647) return v;
+            }
+        }
+        nextLong() {
+            const next=sources.get(this);
+            return BigInt.asIntN(64,(BigInt(next(32))<<32n)+BigInt(next(32)));
+        }
+        nextBoolean() { return !!sources.get(this)(1); }
+        nextFloat() { return sources.get(this)(24)/16777216; }
+        nextDouble() {
+            const next=sources.get(this);
+            return (next(26)*134217728+next(27))/9007199254740992;
+        }
+        nextBytes(bytes) {
+            for (let i=0;i<bytes.length;) {
+                let n=this.nextInt();
+                for (let j=0;j<4 && i<bytes.length;j++,n>>=8) bytes[i++]=n<<24>>24;
+            }
+        }
+        nextGaussian() {
+            if (this.gaussian!=null) {
+                const value=this.gaussian;
+                this.gaussian=null;
+                return value;
+            }
+            for (;;) {
+                const a=2*this.nextDouble()-1,b=2*this.nextDouble()-1,s=a*a+b*b;
+                if (s>=1 || s===0) continue;
+                const scale=Math.sqrt(-2*Math.log(s)/s);
+                this.gaussian=b*scale;
+                return a*scale;
+            }
+        }
+    }
+    register("java.util.Random",Random);
+
+    function treeState(m) {
+        const props=Object.entries(m.properties).map(([k,v])=>k+"="+v).join(",");
+        return m.name+(props ? "["+props+"]" : "");
+    }
+    function treeWorld(world,d) {
+        const ids=new Map(), states=[], materials=new Map();
+        return {
+            min:world.getMinHeight(),max:world.getMaxHeight(),
+            floor:d.getMinHeight()+(d.isBottomless()?0:1),dimensionMax:d.getMaxHeight(),
+            read(x,y,z) {
+                const m=world.getMaterialAt(x,y,z);
+                if (!ids.has(m)) {
+                    ids.set(m,states.length);
+                    states.push(treeState(m));
+                }
+                return ids.get(m);
+            },
+            lookup:i=>states[i],
+            write(x,y,z,state) {
+                if (!materials.has(state)) materials.set(state,stateMaterial(state));
+                world.setMaterialAt(x,y,z,materials.get(state));
+            }
+        };
+    }
+    class TreeType {
+        getClass() { return this.constructor; }
+        renderTree(x,y,z,strength,world,d,random) {
+            const next=sources.get(random);
+            if (!next) throw new TypeError("Expected java.util.Random");
+            next(0,{...treeWorld(world,d),x,y,z,strength,kind:this.constructor.name,
+                leaves:this.leaves==null ? null : treeState(this.leaves)});
+        }
+    }
+    class DeciduousTree extends TreeType {}
+    class OakTree extends DeciduousTree {
+        constructor(leaves=Material.LEAVES_OAK) { super(); this.leaves=leaves; }
+    }
+    class BirchTree extends DeciduousTree {
+        constructor(leaves=Material.LEAVES_BIRCH) { super(); this.leaves=leaves; }
+    }
+    class PineTree extends TreeType {}
+    class SwampTree extends DeciduousTree {}
+    class JungleTree extends TreeType {}
+    class Bush extends TreeType {}
+    for (const type of [TreeType,DeciduousTree,OakTree,BirchTree,PineTree,SwampTree,JungleTree,Bush])
+        register(layers+"trees."+type.name,type);
+    const pine=new PineTree(), swamp=new SwampTree(), oak=new OakTree(), birch=new BirchTree();
+    const jungleOak=new OakTree(), jungle=new JungleTree(), bush=new Bush();
+    singleton("PineForest").prototype.pickTree=()=>pine;
+    singleton("SwampLand").prototype.pickTree=()=>swamp;
+    singleton("DeciduousForest").prototype.pickTree=rng=>rng.nextInt(10)===0 ? birch : oak;
+    singleton("Jungle").prototype.pickTree=rng=>{
+        const n=rng.nextInt(20);
+        return n===0 ? jungleOak : n<10 ? jungle : bush;
+    };
+    function treePass(exporter,world,area,point=null,intensity=0) {
+        const {layer,dimension:d,settings:s}=exporter, limits=coverLimits(exporter);
+        const garden=builtins.get("GardenCategory");
+        exportTrees({
+            ...treeWorld(world,d),area,point,intensity,seed:BigInt(d.getSeed()),hash:layer.hashCode(),
+            base:limits.min,limit:limits.max,layer:layer.constructor.name,swamp:exporter instanceof SwampExporter,
+            minimum:s.getMinimumLevel(),chance:s.getTreeChance(),depth:s.getMaxWaterDepth(),
+            cap:s.getLayerStrengthCap(),incidence:s.getMushroomIncidence(),threshold:s.getMushroomChance(),
+            height:(x,y)=>d.getIntHeightAt(x,y),water:(x,y)=>d.getWaterLevelAt(x,y),
+            value:(x,y)=>d.getLayerValueAt(layer,x,y),
+            occupied:(x,y)=>d.getLayerValueAt(garden,x,y)!==0
+        });
+        return null;
+    }
+    trees.prototype.addFeatures=function(area,exportedArea,world) {
+        return treePass(this,world,area);
+    };
+    trees.prototype.apply=function(location,intensity,exportedArea,world) {
+        return treePass(this,world,null,location,intensity);
+    };
 
     const exportPlants=__exportPlants;
     delete globalThis.__exportPlants;
@@ -664,6 +799,6 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
     };
     // SecondPassLayerExporter supplies no-op methods for unused stages.
     for (const type of [Void,Cliff]) type.prototype.addFeatures=()=>null;
-    for (const type of [Frost,River,Annotations,Bo2,PlantExporter]) type.prototype.carve=()=>null;
-    for (const type of [Void,Cliff,Frost,River,Annotations,Bo2,PlantExporter]) type.prototype.render=()=>null;
+    for (const type of [Frost,River,Annotations,Bo2,PlantExporter,trees]) type.prototype.carve=()=>null;
+    for (const type of [Void,Cliff,Frost,River,Annotations,Bo2,PlantExporter,trees]) type.prototype.render=()=>null;
 };

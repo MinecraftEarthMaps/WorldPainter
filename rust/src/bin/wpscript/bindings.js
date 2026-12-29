@@ -3535,6 +3535,11 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             if (!treeDefaults.has(layer)) throw new Error("Expected a TreeLayer");
             super(layer.getName(),{...treeDefaults.get(layer)});
         }
+        clone() {
+            const copy=new TreeLayerSettings(this.getLayer());
+            copy.data.minimumLevel=this.data.minimumLevel;
+            return copy;
+        }
     }
     fields(TreeLayerSettings,["minimumLevel","maxWaterDepth","treeChance","mushroomChance","mushroomIncidence","layerStrengthCap"]);
 

@@ -32,6 +32,7 @@ mod subsurface;
 mod surface;
 mod bo2;
 mod plants;
+mod trees;
 mod fixup;
 mod volume;
 
@@ -246,6 +247,7 @@ fn run(args: Vec<String>, dir: String) -> Result<()> {
         surface::install(&globals)?;
         bo2::install(&globals)?;
         plants::install(&globals)?;
+        trees::install(&globals)?;
         fixup::install(&globals)?;
         heights::install_noise(&globals, host.clone())?;
         let maps = host.clone();
