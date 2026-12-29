@@ -15,6 +15,27 @@ pub struct Block {
     pub material: MaterialId,
     pub choices: Vec<(MaterialId, i32)>,
 }
+impl Block {
+    /// Bo3BlockSpec.getMaterial draws on every access, including the initial
+    /// room check and its deferred recheck. The stream is independent of
+    /// the chunk RNG used for object selection.
+    pub(super) fn sample(&self) -> MaterialId {
+        use std::sync::{LazyLock, Mutex};
+        static RANDOM: LazyLock<Mutex<crate::random::Random>> =
+            LazyLock::new(|| Mutex::new(crate::random::Random::unseeded()));
+        if self.choices.is_empty() {
+            return self.material;
+        }
+        let mut random = RANDOM.lock().unwrap_or_else(|err| err.into_inner());
+        for &(material, chance) in &self.choices {
+            if chance >= 100 || random.bounded(100) < chance {
+                return material;
+            }
+        }
+        // The loader stores the last alternative as the fallback.
+        self.material
+    }
+}
 pub struct Object {
     pub size: Point,
     pub offset: Point,

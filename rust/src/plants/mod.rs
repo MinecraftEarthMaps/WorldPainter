@@ -249,7 +249,6 @@ impl PlantLayer {
                     turns: 0,
                 },
             },
-            rng,
         )
     }
 }

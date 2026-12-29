@@ -7,7 +7,6 @@ use crate::{
     dimension::Dimension,
     export::Region,
     materials::NamedPalette,
-    random::Random,
 };
 use fastnbt::Value;
 use std::collections::HashMap;
@@ -56,6 +55,14 @@ impl Renderer<'_> {
         };
         matches!((region([0;3]),region(o.size.map(|v|v-1))),(Some(a),Some(b)) if a == self.region.coords && b == self.region.coords)
     }
+    fn ordered_blocks(o: &Object, place: Placement) -> Option<Vec<(Point, &super::Block)>> {
+        let mut blocks = Vec::with_capacity(o.blocks.len());
+        for b in &o.blocks {
+            blocks.push((place.transform.block(b.pos, o.offset, place.anchor)?, b));
+        }
+        blocks.sort_unstable_by_key(|(pos, _)| *pos);
+        Some(blocks)
+    }
     pub fn room(&self, o: &Object, place: Placement) -> bool {
         let (min, max) = self.d.build_limits();
         let floor = min + i32::from(!self.d.bottomless);
@@ -68,11 +75,27 @@ impl Renderer<'_> {
             return true;
         }
         let collide_floor = !o.flag("spawnOnWater.noCollide", false);
-        for b in &o.blocks {
-            if self.p.properties(b.material).very_insubstantial {
+        // Only random blocks make collision traversal order observable.
+        let ordered = if o.blocks.iter().any(|b| !b.choices.is_empty()) {
+            let Some(v) = Self::ordered_blocks(o, place) else {
+                return false;
+            };
+            Some(v)
+        } else {
+            None
+        };
+        for (i, original) in o.blocks.iter().enumerate() {
+            let (position, b) = match &ordered {
+                Some(blocks) => (Some(blocks[i].0), blocks[i].1),
+                None => (None, original),
+            };
+            let material = b.sample();
+            if self.p.properties(material).very_insubstantial {
                 continue;
             }
-            let Some([x, y, z]) = place.transform.block(b.pos, o.offset, place.anchor) else {
+            let Some([x, y, z]) =
+                position.or_else(|| place.transform.block(b.pos, o.offset, place.anchor))
+            else {
                 return false;
             };
             if z < floor || z >= max {
@@ -100,7 +123,7 @@ impl Renderer<'_> {
             if SIDES.iter().any(|&(dx, dy, _, _)| {
                 connects(
                     self.p,
-                    b.material,
+                    material,
                     self.id([x.wrapping_add(dx), y.wrapping_add(dy), z]),
                 )
             }) {
@@ -163,14 +186,13 @@ impl Renderer<'_> {
         self.region.set_block(x, y, z, id);
         Ok(())
     }
-    pub fn render(&mut self, o: &Object, place: Placement, random: &mut Random) -> Result<()> {
-        self.render_object(o, place, random, false)
+    pub fn render(&mut self, o: &Object, place: Placement) -> Result<()> {
+        self.render_object(o, place, false)
     }
     pub(super) fn render_object(
         &mut self,
         o: &Object,
         place: Placement,
-        random: &mut Random,
         fixup: bool,
     ) -> Result<()> {
         let (min, max) = self.d.build_limits();
@@ -178,23 +200,12 @@ impl Renderer<'_> {
         let underground = o.attr("undergroundMode", 1);
         let extend = o.flag("extendFoundation", false);
         let t = place.transform;
-        let mut blocks = Vec::with_capacity(o.blocks.len());
-        for b in &o.blocks {
-            let Some(pos) = t.block(b.pos, o.offset, place.anchor) else {
-                return Err("object coordinate overflow".into());
-            };
-            blocks.push((pos, b));
-        }
-        blocks.sort_unstable_by_key(|(pos, _)| *pos);
+        let blocks = Self::ordered_blocks(o, place).ok_or("object coordinate overflow")?;
         for ([x, y, z], b) in blocks {
+            let raw = b.sample();
             if z < floor || z >= max {
                 continue;
             }
-            let raw = b
-                .choices
-                .iter()
-                .find(|(_, chance)| *chance >= 100 || random.bounded(100) < *chance)
-                .map_or(b.material, |v| v.0);
             let mut id = if let Some(&id) = self.cache.get(&(raw, t)) {
                 id
             } else {

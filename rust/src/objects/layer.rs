@@ -29,7 +29,7 @@ pub struct Bo2LayerExporter {
     total: i32,
     wet_leaves: bool,
     cache: HashMap<(MaterialId, Transform), MaterialId>,
-    fixups: Vec<(usize, Placement, i64)>,
+    fixups: Vec<(usize, Placement)>,
 }
 
 impl Bo2LayerExporter {
@@ -186,9 +186,9 @@ impl Bo2LayerExporter {
         };
         if w.room(o, place) {
             if w.fits_exported_area(o, place) {
-                w.render(o, place, &mut rng)?;
+                w.render(o, place)?;
             } else {
-                self.fixups.push((index, place, seed));
+                self.fixups.push((index, place));
             }
         }
         Ok(())
@@ -313,11 +313,10 @@ impl SecondPassLayerExporter for Bo2LayerExporter {
                     if !w.room(o, place) {
                         continue;
                     }
-                    let block_seed = seed.wrapping_add(xx as i64 * 65537 + yy as i64);
                     if w.fits_exported_area(o, place) {
-                        w.render(o, place, &mut Random::new(block_seed))?;
+                        w.render(o, place)?;
                     } else {
-                        self.fixups.push((index, place, block_seed));
+                        self.fixups.push((index, place));
                     }
                 }
             }
@@ -328,10 +327,9 @@ impl SecondPassLayerExporter for Bo2LayerExporter {
         true
     }
     fn take_objects(&mut self, out: &mut Vec<ObjectFixup>) {
-        out.extend(self.fixups.drain(..).map(|(i, place, seed)| ObjectFixup {
+        out.extend(self.fixups.drain(..).map(|(i, place)| ObjectFixup {
             object: self.objects[i].clone(),
             place,
-            seed,
             wet_leaves: self.wet_leaves,
         }));
     }
@@ -344,7 +342,6 @@ impl SecondPassLayerExporter for Bo2LayerExporter {
 pub struct ObjectFixup {
     object: Arc<Object>,
     place: Placement,
-    seed: i64,
     wet_leaves: bool,
 }
 impl ObjectFixup {
@@ -383,7 +380,7 @@ impl ObjectFixup {
             return Ok(false);
         }
         let (lo, hi) = self.bounds()?;
-        w.render_object(&self.object, self.place, &mut Random::new(self.seed), true)?;
+        w.render_object(&self.object, self.place, true)?;
         w.region.object_fixups.push((
             [self.place.anchor[0], self.place.anchor[1]],
             [lo[0], lo[1], hi[0], hi[1]],
