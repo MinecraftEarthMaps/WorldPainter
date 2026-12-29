@@ -8,7 +8,28 @@ globalThis.__tileEvents = function(fixedSet,createSet) {
     class DimensionListener {
         constructor(methods) { Object.assign(this,methods); }
     }
-    const listeners=new WeakMap(), pending=new WeakMap();
+    const listeners=new WeakMap(), pending=new WeakMap(), dirtyLayers=new WeakMap();
+    // Layer.hashCode uses the Java string hash of the ID. HashSet iteration
+    // follows HashMap bucket order, retaining the capacity after clear().
+    function orderedLayers(items,capacity=16) {
+        const layers=Array.from(items);
+        while (layers.length>capacity*0.75) capacity*=2;
+        const bucket=layer=>{
+            const hash=layer.hashCode();
+            return (hash^(hash>>>16))&(capacity-1);
+        };
+        return layers.sort((a,b)=>bucket(a)-bucket(b));
+    }
+    function layerChanges(tile) {
+        let state=dirtyLayers.get(tile);
+        if (!state) {
+            const layers=createSet();
+            const view=Object.assign(createSet(),{members:layers.members,locked:true});
+            state={layers,view,capacity:16};
+            dirtyLayers.set(tile,state);
+        }
+        return state;
+    }
     function add(source,listener) {
         let list=listeners.get(source);
         if (!list) {
@@ -33,11 +54,14 @@ globalThis.__tileEvents = function(fixedSet,createSet) {
         if (tile.isEventsInhibited()) {
             let queue=pending.get(tile);
             if (!queue) {
-                queue={layers:new Set()};
+                queue={};
                 pending.set(tile,queue);
             }
-            if (layer) queue.layers.add(layer);
-            else queue[method]=true;
+            if (layer) {
+                const state=layerChanges(tile);
+                state.layers.add(layer);
+                if (state.layers.size()>state.capacity*0.75) state.capacity*=2;
+            } else queue[method]=true;
         } else if (layer) {
             fire(tile,"layerDataChanged",fixedSet(layer));
         } else fire(tile,method);
@@ -49,7 +73,25 @@ globalThis.__tileEvents = function(fixedSet,createSet) {
         for (const method of ["heightMapChanged","terrainChanged","waterLevelChanged"]) {
             if (queue[method]) notify(tile,method);
         }
-        if (queue.layers.size) fire(tile,"layerDataChanged",fixedSet(...queue.layers));
+        const state=dirtyLayers.get(tile);
+        const layers=state?.layers;
+        for (const method of ["allBitLayerDataChanged","allNonBitlayerDataChanged"]) {
+            if (!queue[method]) continue;
+            notify(tile,method);
+            if (layers) for (const layer of layers) {
+                const bit=layer.size==="BIT" || layer.size==="BIT_PER_CHUNK";
+                if (bit===(method==="allBitLayerDataChanged")) layers.remove(layer);
+            }
+        }
+        if (layers && !layers.isEmpty()) {
+            // Tile.releaseEvents exposes an unmodifiable view of its reusable
+            // dirtyLayers set. A retained view becomes empty after dispatch.
+            const ordered=orderedLayers(layers,state.capacity);
+            layers.clear();
+            layers.addAll(ordered);
+            fire(tile,"layerDataChanged",state.view);
+            layers.clear();
+        }
         if (queue.seedsChanged) notify(tile,"seedsChanged");
     }
     function bindDimension(d) {
@@ -86,7 +128,7 @@ globalThis.__tileEvents = function(fixedSet,createSet) {
             many(method,tiles) { fire(d,method,tiles); }
         };
     }
-    return {TileListener,DimensionListener,add,remove,notify,release,bindDimension,
+    return {TileListener,DimensionListener,orderedLayers,add,remove,notify,release,bindDimension,
         observed(tile) {
             const list=listeners.get(tile);
             return tile.isEventsInhibited() || (list && (list.length!==1 || list[0]!==tile.d));

@@ -77,7 +77,19 @@ pub(crate) fn register_from(s: &Stream, layers: &mut Layers, mut stack: Vec<Hand
     Ok(())
 }
 
+/// CombinedLayer.apply inhibits events separately for each painted tile.
+/// A listener sees at most one terrain and one layer event on release.
+#[derive(Default)]
+pub struct CombinedChanges {
+    pub added: Vec<Layer>,
+    pub terrain_tiles: usize,
+    pub biome_tiles: usize,
+    pub layer_tiles: usize,
+    pub failure: Option<String>,
+}
+
 struct Combined {
+    missing_factor: Option<String>,
     terrain: Option<Terrain>,
     biome: Option<u8>,
     children: Vec<(Layer, f32)>,
@@ -90,11 +102,15 @@ impl Combined {
             factors.insert(s.layer_id(k)?, s.real(v, "value", f64::NAN) as f32);
         }
         let mut children = Vec::new();
+        let mut missing_factor = None;
         for child in s.list(s.reference(h, "layers"))? {
             let id = s.layer_id(child)?;
-            let factor = *factors
-                .get(id)
-                .ok_or_else(|| format!("missing factor for {id}"))?;
+            let Some(&factor) = factors.get(id) else {
+                // Java unboxes this Float after painting the terrain, biome
+                // and all preceding children. Keep those writes on failure.
+                missing_factor = Some(format!("NullPointerException: missing factor for {id}"));
+                break;
+            };
             if !factor.is_finite() {
                 return Err(format!("invalid factor for {id}").into());
             }
@@ -117,6 +133,7 @@ impl Combined {
             None
         };
         Ok(Self {
+            missing_factor,
             terrain,
             biome,
             children,
@@ -131,7 +148,8 @@ impl Combined {
         positions: &[(i32, i32)],
         rng: &mut Random,
         hash: impl Fn(&Layer) -> usize,
-    ) -> Vec<Layer> {
+    ) -> CombinedChanges {
+        let mut changes = CombinedChanges::default();
         let mut added = Vec::new();
         for &(x, y) in positions {
             if !dimension
@@ -141,7 +159,8 @@ impl Combined {
             {
                 continue;
             }
-            let mut painted = self.apply(key, dimension.edit().ensure_tile(x, y), rng);
+            let mut painted =
+                self.apply(key, dimension.edit().ensure_tile(x, y), rng, &mut changes);
             let mask = capacity(painted.len()) - 1;
             painted.sort_by_key(|l| hash(l) & mask);
             for child in painted {
@@ -149,13 +168,26 @@ impl Combined {
                     added.push(child);
                 }
             }
+            if changes.failure.is_some() {
+                break;
+            }
         }
         let mask = capacity(added.len()) - 1;
         added.sort_by_key(|l| hash(l) & mask);
-        added
+        changes.added = added;
+        changes
     }
-    fn apply(&self, source: Layer, tile: &mut Tile, rng: &mut Random) -> Vec<Layer> {
+    fn apply(
+        &self,
+        source: Layer,
+        tile: &mut Tile,
+        rng: &mut Random,
+        changes: &mut CombinedChanges,
+    ) -> Vec<Layer> {
         let mut added = Vec::new();
+        let mut terrain = false;
+        let mut biome = false;
+        let mut layer = false;
         if self.terrain.is_some() || self.biome.is_some() {
             for x in 0..SIZE {
                 for y in 0..SIZE {
@@ -166,11 +198,12 @@ impl Combined {
                     if let Some(t) = self.terrain {
                         if strength >= 0.5 || rng.fraction() / 2. < strength as f64 {
                             tile.set_terrain(x, y, t.0);
+                            terrain = true;
                         }
                     }
                     if let Some(b) = self.biome {
                         if strength >= 0.5 || rng.fraction() / 2. < strength as f64 {
-                            tile.set_value(BIOME, x, y, b);
+                            biome |= tile.write_layer_value(BIOME, x, y, b);
                         }
                     }
                 }
@@ -196,7 +229,7 @@ impl Combined {
                         }
                     };
                     if value > 0 {
-                        tile.set_value(child, x, y, value);
+                        layer |= tile.write_layer_value(child, x, y, value);
                         painted = true;
                     }
                 }
@@ -205,7 +238,15 @@ impl Combined {
                 added.push(child);
             }
         }
-        tile.clear_layer(source);
+        if let Some(error) = &self.missing_factor {
+            changes.failure = Some(error.clone());
+        } else {
+            tile.clear_layer(source);
+            layer = true;
+        }
+        changes.terrain_tiles += usize::from(terrain);
+        changes.biome_tiles += usize::from(biome);
+        changes.layer_tiles += usize::from(layer || biome);
         added
     }
 }
@@ -371,7 +412,11 @@ impl World2 {
                         e.insert(Combined::load(self, definitions[&key])?)
                     }
                 };
-                let added = rule.apply_dimension(key, &mut result, &positions, &mut rng, &hash);
+                let changes = rule.apply_dimension(key, &mut result, &positions, &mut rng, &hash);
+                if let Some(error) = changes.failure {
+                    return Err(error.into());
+                }
+                let added = changes.added;
                 active.retain(|l| *l != key);
                 seen.remove(&key);
                 for child in added {
@@ -405,6 +450,20 @@ impl World2 {
         selection: Option<Vec<(i32, i32)>>,
         detached: Option<&mut Dimension>,
     ) -> Result<Vec<Layer>> {
+        let changes = self.script_apply_combined(anchor, key, selection, detached)?;
+        if let Some(error) = changes.failure {
+            return Err(error.into());
+        }
+        Ok(changes.added)
+    }
+
+    pub fn script_apply_combined(
+        &mut self,
+        anchor: &crate::world_io::Anchor,
+        key: Layer,
+        selection: Option<Vec<(i32, i32)>>,
+        detached: Option<&mut Dimension>,
+    ) -> Result<CombinedChanges> {
         let h = self.script_layer_handle(key);
         if self.stream.class_name(h) != Some(CLASS) {
             return Err("expected CombinedLayer".into());
@@ -424,7 +483,7 @@ impl World2 {
             .iter()
             .any(|&(x, y)| d.tile(x, y).is_some_and(|t| t.layers().any(|l| l == key)))
         {
-            return Ok(vec![]);
+            return Ok(CombinedChanges::default());
         }
         let rule = Combined::load(self, h)?;
         let hashes = self
@@ -442,7 +501,12 @@ impl World2 {
                     .dimension
             }
         };
-        Ok(rule.apply_dimension(key, d, &positions, &mut Random::unseeded(), |k| hashes[k]))
+        // Splitting at listener boundaries must not restart the random stream.
+        thread_local! {
+            static RANDOM: std::cell::RefCell<Random> = std::cell::RefCell::new(Random::unseeded());
+        }
+        Ok(RANDOM
+            .with_borrow_mut(|rng| rule.apply_dimension(key, d, &positions, rng, |k| hashes[k])))
     }
 }
 

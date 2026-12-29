@@ -86,8 +86,14 @@ can add and remove overlays, edit their file placement, and observe changes to
 the live overlay list. The image buffer is transient, as in WorldPainter.
 Theme application reports terrain and layer writes in setter order. Simple
 themes skip unchanged cells and apply bit layers last. A tile listener can
-inspect or edit a cell before the next setter runs. Undo events and some
-bulk operations still have gaps in change tracking.
+inspect or edit a cell before the next setter runs.
+
+`CombinedLayer.apply` batches terrain and layer notifications per tile. With
+live listeners, a callback can edit the next tile or the combined layer before
+processing continues. The changed-layer set is a read-only view that clears
+after dispatch. If a child has no factor, preceding writes remain in place
+and the source layer is retained. Undo events and some bulk operations still
+have gaps in change tracking.
 
 Scripts can use `AttributeKey` on worlds and dimensions. World reads return
 a Java-style `Optional`, while dimension reads return the value or default.

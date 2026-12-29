@@ -177,7 +177,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             } else {
                 const changed=this.invoke("tileClearCell",this.x*128+local(l),this.y*128+local(y),
                     excluded==null?[]:Array.from(excluded,layer=>layer.index));
-                for (const entry of changed) events.notify(this,"layerDataChanged",wrapLayer(entry));
+                for (const layer of events.orderedLayers(changed.map(wrapLayer))) events.notify(this,"layerDataChanged",layer);
             }
         }
         setBitLayerValue(l,x,y,v) {
@@ -400,6 +400,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     }
     const dimensionIds = new WeakMap();
     const dimensionMappings = new WeakMap();
+    const combinedTargets = new WeakMap();
     function themeWrites(tile,x,y,result) {
         if (!result) return;
         if (typeof result==="number") {
@@ -670,6 +671,13 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         const callbacks=events.bindDimension(api);
         attributes.bind(api,(key,edit)=>invoke("attribute",key,edit),api.changed);
         let revision=0;
+        combinedTargets.set(api,{
+            observed() {
+                for (const tile of tiles.values()) if (events.observed(tile)) return true;
+                return false;
+            },
+            count:callbacks.count
+        });
         dimensionMappings.set(api,(req,layer)=>{
             let mode=dirtyTiles ? "deferred" : "count";
             if (!dirtyTiles) for (const t of tiles.values()) {
@@ -1701,11 +1709,49 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             return copy;
         }
         apply(target,selected=null) {
-            const tile = target instanceof Tile;
-            const [wi,anchor] = dimensionIds.get(tile ? target.d : target);
-            const coords = tile ? [[target.x,target.y]] : selected == null ? null : Array.from(selected,p => coordinates(p));
-            syncCombined(wi,this.index);
-            return new HashSet(call("applyCombined",wi,anchor,this.index,coords).map(wrapLayer));
+            const single=target instanceof Tile;
+            const d=single ? target.d : target;
+            const state=combinedTargets.get(d);
+            const run=(dimension,coords)=>{
+                const [wi,anchor]=dimensionIds.get(dimension);
+                syncCombined(wi,this.index);
+                const result=call("applyCombined",wi,anchor,this.index,coords);
+                result.added=result.added.map(wrapLayer);
+                return result;
+            };
+            // CombinedLayer uses getTile, not getTileForEditing. It inhibits
+            // each tile itself even inside an existing dimension edit batch.
+            if (!single && !state.observed()) {
+                const result=run(d,selected==null ? null : Array.from(selected,p=>coordinates(p)));
+                state.count(result.terrain+result.layers);
+                if (result.failure) throw new Error(result.failure);
+                return new HashSet(result.added);
+            }
+            const added=new HashSet();
+            const applyTile=tile=>{
+                if (!tile) return;
+                const result=run(tile.d,[[tile.x,tile.y]]);
+                if (result.terrain || result.layers) {
+                    tile.inhibitEvents();
+                    try {
+                        if (result.terrain) events.notify(tile,"terrainChanged");
+                        if (result.biome) events.notify(tile,"layerDataChanged",builtins.get("Biome"));
+                        for (const layer of result.added) {
+                            // A child counts as added even when a setter
+                            // skipped a default value on an absent buffer.
+                            if (tile.hasLayer(layer)) events.notify(tile,"layerDataChanged",layer);
+                        }
+                        if (!result.failure) events.notify(tile,"layerDataChanged",this);
+                    } finally { tile.releaseEvents(); }
+                }
+                if (result.failure) throw new Error(result.failure);
+                added.addAll(result.added);
+            };
+            if (single) applyTile(target);
+            else if (selected==null) for (const tile of d.getTiles()) applyTile(tile);
+            else for (const point of selected) applyTile(d.getTile(point));
+            // Java accumulates the per-tile sets into a new HashSet.
+            return new HashSet(events.orderedLayers(added));
         }
     }
     class GroundCoverLayer extends CustomLayer {

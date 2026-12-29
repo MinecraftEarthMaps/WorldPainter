@@ -972,18 +972,21 @@ impl Host {
                     .get("detached")
                     .map(|id| self.detached.get(index(id)?, wi))
                     .transpose()?;
-                let added = w.apply_combined_to(
+                let changes = w.script_apply_combined(
                     &serde_json::from_value(a[2].clone())?,
                     key,
                     serde_json::from_value(a[4].clone())?,
                     detached,
                 )?;
-                Ok(Value::Array(
-                    added
-                        .into_iter()
-                        .map(|l| layer_info(w, wi, l, &mut self.layers, &mut self.material_refs))
-                        .collect(),
-                ))
+                let added: Vec<_> = changes
+                    .added
+                    .into_iter()
+                    .map(|l| layer_info(w, wi, l, &mut self.layers, &mut self.material_refs))
+                    .collect();
+                Ok(
+                    json!({"added":added,"terrain":changes.terrain_tiles,"biome":changes.biome_tiles,
+                    "layers":changes.layer_tiles,"failure":changes.failure}),
+                )
             }
             "newCover" => {
                 let data = self.material_bytes(&a[2])?;
