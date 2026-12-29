@@ -19,7 +19,7 @@ def generate(args, backend):
     ):
         raise FileExistsError("Use a new project directory")
     project = MapProject(name="Sogndal", bounds=MapBounds(61.202, 7.038, 61.254, 7.169))
-    project.world.resolution_m = 20
+    project.world.resolution_m = args.resolution
     project.world.vertical_exaggeration = 1.5
     project.world.city_details = args.custom
     project.world.waterways = False
@@ -38,7 +38,7 @@ def generate(args, backend):
     (root / "project.json").write_text(json.dumps(project.to_dict(), indent=2))
     engine = EarthGenerator(
         args.cache or root / "cache",
-        batch_regions=1,
+        batch_regions=args.batch_regions,
         offline=args.offline,
         use_worldpainter=False,
     )
@@ -58,6 +58,13 @@ def parser():
     parser = argparse.ArgumentParser()
     parser.add_argument("root", type=Path)
     parser.add_argument("--cache", type=Path)
+    parser.add_argument("--resolution", type=int, default=20, help="Metres per block")
+    parser.add_argument(
+        "--batch-regions",
+        type=int,
+        default=1,
+        help="Regions per side of a generation batch",
+    )
     parser.add_argument("--custom", action="store_true")
     parser.add_argument("--offline", action="store_true")
     return parser

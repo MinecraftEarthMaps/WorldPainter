@@ -55,15 +55,14 @@ class NativeBackend(WorldPainterBackend):
         notice=None,
     ):
         if (
-            heights.shape != (512, 512)
-            or (shift_x, shift_z, water_level, build_min_y, build_max_y)
-            != (0, 0, 62, -64, 319)
+            any(value % 16 for value in (*heights.shape, shift_x, shift_z))
+            or (water_level, build_min_y, build_max_y) != (62, -64, 319)
             or project.world.biome_mode != "vanilla"
             or project.minecraft.save_worldpainter
             or project.minecraft.underground != "solid_stone"
         ):
             raise ValueError(
-                "Rust currently requires one vanilla region at origin, sea 62, Y -64..319, solid underground and no editable .world"
+                "Rust currently requires chunk-aligned vanilla inputs, sea 62, Y -64..319, solid underground and no editable .world"
             )
         start = active_time(cancel)
         self.last_timings = {}
@@ -102,7 +101,15 @@ class NativeBackend(WorldPainterBackend):
                     validate_asset(path, project.minecraft.version, ())
         out = work_dir / "minecraft-export/dem_modified"
         out.mkdir(parents=True)
-        cmd = [BINARY, work_dir, out, trees, ";".join(specs)]
+        cmd = [
+            BINARY,
+            work_dir,
+            out,
+            trees,
+            ";".join(specs),
+            str(shift_x),
+            str(shift_z),
+        ]
         before = active_time(cancel)
         if notice:
             notice("Composing and exporting terrain in Rust")
@@ -122,17 +129,22 @@ class NativeBackend(WorldPainterBackend):
         end = active_time(cancel)
         if getattr(self, "after_native_export", None):
             self.after_native_export()
-        regions = [out / "region/r.0.0.mca"]
+        bottom, right = shift_z + heights.shape[0], shift_x + heights.shape[1]
+        regions = [
+            out / "region" / f"r.{rx}.{rz}.mca"
+            for rz in range(shift_z // 512, (bottom - 1) // 512 + 1)
+            for rx in range(shift_x // 512, (right - 1) // 512 + 1)
+        ]
         gate = validate_export(
             regions,
             project.minecraft.version,
             (),
             cancel,
             notice,
-            bounds=(0, 0, 512, 512),
+            bounds=(shift_x, shift_z, right, bottom),
         )
-        if gate.chunks != 1024:
-            raise RuntimeError("Incomplete Rust region")
+        if gate.chunks != heights.size // 256:
+            raise RuntimeError("Incomplete Rust batch")
         (work_dir / "content-compatibility.json").write_text(
             json.dumps(
                 dict(

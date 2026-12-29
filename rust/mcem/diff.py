@@ -31,7 +31,7 @@ def unpack(tag, size, minimum, ids):
     return lut[indices & ((1 << bits) - 1)]
 
 
-def world(root):
+def world(root, bounds=(0, 0, 512, 512)):
     if (root / "saves").exists():
         root = root / "saves/Sogndal/dimensions/minecraft/overworld"
     else:
@@ -44,15 +44,26 @@ def world(root):
         assert [s["Y"] for s in sections] == list(range(-4, 20))
         for s in sections:
             yield pos, s
-    assert seen == {(x, z) for x in range(32) for z in range(32)}
+    left, top, right, bottom = bounds
+    expected = {
+        (x, z)
+        for x in range(left // 16, right // 16)
+        for z in range(top // 16, bottom // 16)
+    }
+    if not expected or seen != expected:
+        raise ValueError(
+            f"Missing {len(expected-seen)} or unexpected {len(seen-expected)} chunks"
+        )
 
 
-def compare_worlds(left, right):
+def compare_worlds(left, right, bounds=(0, 0, 512, 512)):
     blocks = {("minecraft:air", ()): 0}
     biomes = {}
     counts = Counter()
     tree = []
-    for (p, a), (q, b) in zip(*(world(Path(r)) for r in (left, right)), strict=True):
+    for (p, a), (q, b) in zip(
+        *(world(Path(r), bounds) for r in (left, right)), strict=True
+    ):
         assert p == q
         x, y = [unpack(s["block_states"], 4096, 4, blocks) for s in (a, b)]
         u, v = [unpack(s["biomes"], 64, 1, biomes) for s in (a, b)]
@@ -78,4 +89,17 @@ def compare_worlds(left, right):
 
 
 if __name__ == "__main__":
-    print(compare_worlds(*sys.argv[1:]))
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("left")
+    parser.add_argument("right")
+    parser.add_argument("--bounds", nargs=4, type=int, default=(0, 0, 512, 512))
+    parser.add_argument("--require-match", action="store_true")
+    args = parser.parse_args()
+    differences = compare_worlds(args.left, args.right, args.bounds)
+    print(differences)
+    if args.require_match and (
+        differences["states_different"] or differences["biomes_different"]
+    ):
+        raise SystemExit(1)

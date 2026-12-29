@@ -45,7 +45,7 @@ impl Map {
                 if sky[i][y] == 15 || opacity[col[y] as usize] == 15 {
                     continue;
                 }
-                neighbors(i, y, |p, h| {
+                self.grid.neighbors(i, y, |p, h| {
                     if sky[p][h] == 15 {
                         sky[i][y] = 14
                     }
@@ -61,7 +61,7 @@ impl Map {
                 if sky[i][y] as usize != level {
                     continue;
                 }
-                neighbors(i, y, |p, h| {
+                self.grid.neighbors(i, y, |p, h| {
                     if sky[p][h] < level as u8 - 1 && opacity[self.columns[p][h] as usize] < 15 {
                         sky[p][h] = level as u8 - 1;
                         if level > 2 {
@@ -75,10 +75,10 @@ impl Map {
     }
 }
 
-pub fn section(sky: &[Sky], start: usize, sy: usize) -> ByteArray {
+pub fn section(sky: &[Sky], start: usize, sy: usize, width: usize) -> ByteArray {
     let mut bytes = vec![0i8; 2048];
     for j in (0..256).step_by(2) {
-        let p = start + j / 16 * N + j % 16;
+        let p = start + j / 16 * width + j % 16;
         for y in 0..16 {
             let h = sy * 16 + y;
             bytes[y * 128 + j / 2] = (sky[p][h] | (sky[p + 1][h] << 4)) as i8;
@@ -90,8 +90,9 @@ pub fn section(sky: &[Sky], start: usize, sy: usize) -> ByteArray {
 #[test]
 fn sky_and_lateral_spread() {
     let mut map = Map {
-        columns: vec![[AIR; H]; N * N],
-        heights: vec![100; N * N],
+        grid: Grid::new((32, 32), 0, 0).unwrap(),
+        columns: vec![[AIR; H]; 32 * 32],
+        heights: vec![100; 32 * 32],
         palette: ["air", "bedrock", "dirt", "grass_block", "water"]
             .map(state)
             .to_vec(),
@@ -108,5 +109,5 @@ fn sky_and_lateral_spread() {
     assert_eq!(sky[16][109], 14);
     assert_eq!(sky[15][101], 14);
     assert_eq!(sky[15][102], 15);
-    assert_eq!(section(&sky, 0, 6)[14 * 128 + 7] as u8, 255);
+    assert_eq!(section(&sky, 0, 6, 32)[14 * 128 + 7] as u8, 255);
 }

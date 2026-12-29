@@ -189,13 +189,16 @@ impl Map {
             return Err("bad object layer".into());
         }
         let mut count = 0;
-        for cx in 0..32 {
-            for cz in 0..32 {
-                let seed = 326 + cx * 65537 + cz * 4099;
+        let grid = self.grid;
+        for cx in 0..grid.w / 16 {
+            for cz in 0..grid.d / 16 {
+                let seed = 326
+                    + (i64::from(grid.x / 16) + cx as i64) * 65537
+                    + (i64::from(grid.z / 16) + cz as i64) * 4099;
                 let (mut rng, mut provider) = (Random::new(seed), Random::new(seed));
                 for i in 0..256 {
                     let (mut x, mut z) = (cx as i32 * 16 + i / 16, cz as i32 * 16 + i % 16);
-                    let origin = z as usize * N + x as usize;
+                    let origin = z as usize * grid.w + x as usize;
                     let strength = i32::from(cover[origin]);
                     if self.habitat[origin] != biome
                         || allowed[origin] == 0
@@ -210,7 +213,9 @@ impl Map {
                         x += (theta.sin() * distance).round() as i32;
                         z += (theta.cos() * distance).round() as i32;
                     }
-                    let Some(idx) = location(x, z) else { continue };
+                    let Some(idx) = grid.location(x, z) else {
+                        continue;
+                    };
                     if self.habitat[idx] != biome {
                         continue;
                     }
@@ -236,7 +241,7 @@ impl Map {
                         if !(1..H as i32).contains(&h) {
                             return None;
                         }
-                        Some((location(x + dx, z + dz)?, h as usize))
+                        Some((grid.location(x + dx, z + dz)?, h as usize))
                     };
                     if tree.iter().any(|b| {
                         !b.soft
@@ -269,11 +274,11 @@ impl Map {
     pub fn trees(&mut self, dir: &Path, root: &Path, specs: &str) -> Result<()> {
         let slope = dir.join("tree_slope_allowed.tif");
         let allowed = if slope.exists() {
-            raster(&slope)?
+            raster(self.grid, &slope)?
         } else {
-            vec![1; N * N]
+            vec![1; self.grid.len()]
         };
-        let cover = vec![8; N * N];
+        let cover = vec![8; self.grid.len()];
         let mut total = 0;
         for spec in specs.split(';').filter(|s| !s.is_empty()) {
             let parts: Vec<_> = spec.split('|').collect();
@@ -316,6 +321,7 @@ impl Map {
                     return Err("bad grid".into());
                 }
                 let coverage = raster(
+                    self.grid,
                     &dir.join(
                         spec["cover_file"]
                             .as_str()
@@ -337,14 +343,6 @@ impl Map {
         Ok(())
     }
 }
-fn location(x: i32, z: i32) -> Option<usize> {
-    if (0..N as i32).contains(&x) && (0..N as i32).contains(&z) {
-        Some(z as usize * N + x as usize)
-    } else {
-        None
-    }
-}
-
 impl Map {
     // Propagate distance from the final trunks across model and chunk borders.
     fn leaf_distances(&mut self) -> Result<()> {
@@ -389,7 +387,7 @@ impl Map {
         for distance in 0..6 {
             let mut next = vec![];
             for (i, h) in front {
-                neighbors(i, h, |p, y| {
+                self.grid.neighbors(i, h, |p, y| {
                     let v = &mut self.columns[p][y];
                     if let Some(ids) = variants.get(v) {
                         if *v == ids[6] {

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Single-region vanilla MC Earth Maps raster exporter. All y indices start at -64.
+//! Rectangular vanilla MC Earth Maps raster exporter. All y indices start at -64.
 mod light;
 mod trees;
 use fastnbt::{nbt, LongArray, Value};
@@ -15,7 +15,49 @@ use std::{
 };
 use tiff::decoder::{Decoder, DecodingResult};
 use wp_slope::anvil::{self, Result};
-const N: usize = 512;
+#[derive(Clone, Copy)]
+struct Grid {
+    w: usize,
+    d: usize,
+    x: i32,
+    z: i32,
+}
+impl Grid {
+    fn new((w, d): (u32, u32), x: i32, z: i32) -> Result<Self> {
+        if w == 0
+            || d == 0
+            || !w.is_multiple_of(16)
+            || !d.is_multiple_of(16)
+            || x % 16 != 0
+            || z % 16 != 0
+        {
+            return Err("inputs and origin must be chunk aligned".into());
+        }
+        if i64::from(x) + i64::from(w) > 30_000_000
+            || i64::from(z) + i64::from(d) > 30_000_000
+            || x < -30_000_000
+            || z < -30_000_000
+        {
+            return Err("outside Minecraft world".into());
+        }
+        Ok(Self {
+            w: w as usize,
+            d: d as usize,
+            x,
+            z,
+        })
+    }
+    fn len(self) -> usize {
+        self.w * self.d
+    }
+    fn location(self, x: i32, z: i32) -> Option<usize> {
+        if (0..self.w as i32).contains(&x) && (0..self.d as i32).contains(&z) {
+            Some(z as usize * self.w + x as usize)
+        } else {
+            None
+        }
+    }
+}
 const H: usize = 384;
 const SEA: usize = 126;
 const AIR: u16 = 0;
@@ -29,25 +71,26 @@ const CLAY: u16 = 8;
 const SANDSTONE: u16 = 9;
 type Column = [u16; H];
 
-fn raster(path: &Path) -> Result<Vec<u16>> {
+fn raster(grid: Grid, path: &Path) -> Result<Vec<u16>> {
     let mut d = Decoder::new(BufReader::new(
         File::open(path).map_err(|e| format!("{}: {e}", path.display()))?,
     ))?;
-    if d.dimensions()? != (N as u32, N as u32) {
-        return Err("expected one 512x512 region".into());
+    if d.dimensions()? != (grid.w as u32, grid.d as u32) {
+        return Err("raster dimensions differ from DEM".into());
     }
     let v = match d.read_image()? {
         DecodingResult::U8(v) => v.into_iter().map(u16::from).collect(),
         DecodingResult::U16(v) => v,
         _ => return Err("expected unsigned grayscale TIFF".into()),
     };
-    if v.len() != N * N {
+    if v.len() != grid.len() {
         return Err("expected one sample per pixel".into());
     }
     Ok(v)
 }
 
 struct Map {
+    grid: Grid,
     columns: Vec<Column>,
     heights: Vec<usize>,
     habitat: Vec<u16>,
@@ -128,10 +171,13 @@ fn prevalent(ids: impl Iterator<Item = u16>) -> u16 {
 }
 
 impl Map {
-    fn load(dir: &Path) -> Result<Self> {
-        let read = |name: &str| raster(&dir.join(format!("{name}.tif")));
+    fn load(dir: &Path, x: i32, z: i32) -> Result<Self> {
+        let dimensions = Decoder::new(BufReader::new(File::open(dir.join("dem_modified.tif"))?))?
+            .dimensions()?;
+        let grid = Grid::new(dimensions, x, z)?;
+        let read = |name: &str| raster(grid, &dir.join(format!("{name}.tif")));
         let heights: Vec<_> = read("dem_modified")?.into_iter().map(usize::from).collect();
-        let mut habitat = vec![1; N * N];
+        let mut habitat = vec![1; grid.len()];
         for (mask, id) in [
             ("forest", 4),
             ("birch_forest", 27),
@@ -158,7 +204,7 @@ impl Map {
             if dir.join(format!("{name}.tif")).exists() {
                 read(name)
             } else {
-                Ok(vec![0; N * N])
+                Ok(vec![0; grid.len()])
             }
         };
         let expanded = optional("expanded_surface_biomes")?;
@@ -174,8 +220,8 @@ impl Map {
         let buildings = optional("buildings_mask_osm_mask")?;
         let finish = read("surface_finish")?;
         let profiles = read("water_profiles")?;
-        let mut columns = vec![[AIR; H]; N * N];
-        let mut biomes = Vec::with_capacity(N * N);
+        let mut columns = vec![[AIR; H]; grid.len()];
+        let mut biomes = Vec::with_capacity(grid.len());
         for (i, c) in columns.iter_mut().enumerate() {
             let h = heights[i];
             if !(5..H - 2).contains(&h) {
@@ -260,6 +306,7 @@ impl Map {
         .map(state)
         .to_vec();
         Ok(Self {
+            grid,
             columns,
             heights,
             habitat,
@@ -268,14 +315,15 @@ impl Map {
         })
     }
     fn chunk(&self, x: usize, z: usize, sky: &[[u8; H]]) -> Result<Vec<u8>> {
-        let start = z * 16 * N + x * 16;
+        let grid = self.grid;
+        let start = z * 16 * grid.w + x * 16;
         let cols: [&Column; 256] =
-            std::array::from_fn(|i| &self.columns[start + i / 16 * N + i % 16]);
+            std::array::from_fn(|i| &self.columns[start + i / 16 * grid.w + i % 16]);
         let mut cells = Vec::new();
         for dz in (0..16).step_by(4) {
             for dx in (0..16).step_by(4) {
                 cells.push(prevalent(
-                    (0..16).map(|j| self.biomes[start + (dz + j % 4) * N + dx + j / 4]),
+                    (0..16).map(|j| self.biomes[start + (dz + j % 4) * grid.w + dx + j / 4]),
                 ));
             }
         }
@@ -290,25 +338,25 @@ impl Map {
             )?;
 
             for (j, col) in cols.iter().enumerate() {
-                let i = start + j / 16 * N + j % 16;
+                let i = start + j / 16 * grid.w + j % 16;
                 for h in sy * 16..sy * 16 + 16 {
                     if col[h] != WATER {
                         continue;
                     }
                     let mut exposed = false;
-                    neighbors(i, h, |p, y| {
+                    grid.neighbors(i, h, |p, y| {
                         if y <= h && self.columns[p][y] == AIR {
                             exposed = true
                         }
                     });
                     if exposed {
-                        ticks.push(nbt!({"i":"minecraft:water","x":(i%N) as i32,"y":h as i32-64,"z":(i/N) as i32,"t":((i*31+h)%30+1) as i32,"p":0}));
+                        ticks.push(nbt!({"i":"minecraft:water","x":grid.x+(i%grid.w) as i32,"y":h as i32-64,"z":grid.z+(i/grid.w) as i32,"t":((i64::from(grid.x)+(i%grid.w) as i64)*31+i64::from(grid.z)+(i/grid.w) as i64+h as i64).rem_euclid(30) as i32+1,"p":0}));
                     }
                 }
             }
-            sections.push(nbt!({"Y":(sy as i8-4),"block_states":blocks,"biomes":biomes.clone(),"SkyLight":light::section(sky,start,sy)}));
+            sections.push(nbt!({"Y":(sy as i8-4),"block_states":blocks,"biomes":biomes.clone(),"SkyLight":light::section(sky,start,sy,grid.w)}));
         }
-        let tag = nbt!({"DataVersion":2860,"xPos":x as i32,"zPos":z as i32,"yPos":-4,"Status":"full","isLightOn":1i8,"LastUpdate":0i64,"InhabitedTime":0i64,"Heightmaps":{},"block_entities":[],"fluid_ticks":ticks,"sections":sections});
+        let tag = nbt!({"DataVersion":2860,"xPos":grid.x/16+x as i32,"zPos":grid.z/16+z as i32,"yPos":-4,"Status":"full","isLightOn":1i8,"LastUpdate":0i64,"InhabitedTime":0i64,"Heightmaps":{},"block_entities":[],"fluid_ticks":ticks,"sections":sections});
         let mut zip = ZlibEncoder::new(Vec::new(), Compression::default());
         zip.write_all(&fastnbt::to_bytes(&tag)?)?;
         Ok(zip.finish()?)
@@ -318,18 +366,26 @@ impl Map {
         let region = out.join("region");
         fs::create_dir_all(&region)?;
         let sky = self.skylight();
-        anvil::region(&region, N, 0, 0, (ms / 1000) as u32, |x, z| {
-            self.chunk(x, z, &sky)
-        })?;
+        let grid = self.grid;
+        anvil::regions(
+            &region,
+            [grid.x / 16, grid.z / 16],
+            [grid.w / 16, grid.d / 16],
+            (ms / 1000) as u32,
+            |x, z| self.chunk(x, z, &sky),
+        )?;
         let mut zip = GzEncoder::new(File::create(out.join("level.dat"))?, Compression::default());
-        let y = self.columns[N * N / 2 + N / 2]
+        let y = self.columns[grid.len() / 2 + grid.w / 2]
             .iter()
             .rposition(|&v| v != AIR)
             .unwrap();
         zip.write_all(&fastnbt::to_bytes(&anvil::level(
             "dem_modified",
-            256,
-            y as i32 - 63,
+            [
+                grid.x + (grid.w / 2) as i32,
+                y as i32 - 63,
+                grid.z + (grid.d / 2) as i32,
+            ],
             ms,
         ))?)?;
         zip.finish()?;
@@ -374,10 +430,15 @@ fn packed(
 }
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    if args.len() != 4 {
-        return Err("usage: mcem-native INPUTS WORLD TREE_ROOT SPECS".into());
+    if !matches!(args.len(), 4 | 6) {
+        return Err("usage: mcem-native INPUTS WORLD TREE_ROOT SPECS [ORIGIN_X ORIGIN_Z]".into());
     }
-    let mut map = Map::load(Path::new(&args[0]))?;
+    let (x, z) = if args.len() == 6 {
+        (args[4].parse()?, args[5].parse()?)
+    } else {
+        (0, 0)
+    };
+    let mut map = Map::load(Path::new(&args[0]), x, z)?;
     map.trees(Path::new(&args[0]), Path::new(&args[2]), &args[3])?;
     map.save(Path::new(&args[1]))
 }
@@ -387,33 +448,38 @@ fn ties() {
     assert_eq!(prevalent([30, 12, 30, 12].into_iter()), 12)
 }
 
-fn neighbors(i: usize, h: usize, mut visit: impl FnMut(usize, usize)) {
-    if !i.is_multiple_of(N) {
-        visit(i - 1, h)
-    }
-    if i % N < N - 1 {
-        visit(i + 1, h)
-    }
-    if i >= N {
-        visit(i - N, h)
-    }
-    if i < N * N - N {
-        visit(i + N, h)
-    }
-    if h > 0 {
-        visit(i, h - 1)
-    }
-    if h < H - 1 {
-        visit(i, h + 1)
+impl Grid {
+    fn neighbors(self, i: usize, h: usize, mut visit: impl FnMut(usize, usize)) {
+        if !i.is_multiple_of(self.w) {
+            visit(i - 1, h)
+        }
+        if i % self.w < self.w - 1 {
+            visit(i + 1, h)
+        }
+        if i >= self.w {
+            visit(i - self.w, h)
+        }
+        if i < self.len() - self.w {
+            visit(i + self.w, h)
+        }
+        if h > 0 {
+            visit(i, h - 1)
+        }
+        if h < H - 1 {
+            visit(i, h + 1)
+        }
     }
 }
-
 #[test]
 fn no_row_wrap_and_cross_chunk_neighbors() {
+    let grid = Grid::new((512, 128), 0, 0).unwrap();
     let mut seen = vec![];
-    neighbors(N - 1, 0, |i, y| seen.push((i, y)));
-    assert_eq!(seen, [(N - 2, 0), (2 * N - 1, 0), (N - 1, 1)]);
-    neighbors(15, H - 1, |i, y| seen.push((i, y)));
+    grid.neighbors(grid.w - 1, 0, |i, y| seen.push((i, y)));
+    assert_eq!(
+        seen,
+        [(grid.w - 2, 0), (2 * grid.w - 1, 0), (grid.w - 1, 1)]
+    );
+    grid.neighbors(15, H - 1, |i, y| seen.push((i, y)));
     assert!(seen.contains(&(16, H - 1)));
     assert!(!seen.contains(&(15, H)));
 }

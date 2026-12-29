@@ -14,7 +14,7 @@ use std::{
 };
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-use wp_slope::anvil::{level, region};
+use wp_slope::anvil::{level, regions};
 #[derive(Clone, Copy)]
 enum Block {
     Air,
@@ -131,21 +131,20 @@ fn main() -> Result<()> {
     let ms = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as i64;
     fs::create_dir(dir.join("region"))?;
     fs::create_dir(dir.join("entities"))?;
-    for rz in 0..n.div_ceil(512) {
-        for rx in 0..n.div_ceil(512) {
-            region(
-                &dir.join("region"),
-                n,
-                rx,
-                rz,
-                (ms / 1000) as u32,
-                |x, z| chunk(&data, n, x, z),
-            )?;
-        }
-    }
+    regions(
+        &dir.join("region"),
+        [0, 0],
+        [n / 16; 2],
+        (ms / 1000) as u32,
+        |x, z| chunk(&data, n, x, z),
+    )?;
     let y = data[(n / 2) * n + n / 2].max(62) as i32 + 1;
     let mut zip = GzEncoder::new(File::create(dir.join("level.dat"))?, Compression::default());
-    zip.write_all(&fastnbt::to_bytes(&level("Island", (n / 2) as i32, y, ms))?)?;
+    zip.write_all(&fastnbt::to_bytes(&level(
+        "Island",
+        [(n / 2) as i32, y, (n / 2) as i32],
+        ms,
+    ))?)?;
     zip.finish()?;
     Ok(())
 }
