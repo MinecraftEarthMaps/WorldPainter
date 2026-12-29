@@ -3,13 +3,23 @@
 globalThis.argc = argv.length;
 globalThis.arguments = argv.slice(1);
 globalThis.print = (...args) => __print(args.join(" "));
-globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUNK", "NONE"].map(k => [k, k]));
 (() => {
     const call = (...args) => {
         const response = JSON.parse(__invoke(JSON.stringify(args)));
         if ("error" in response) throw new Error(response.error);
         return response.value;
     };
+    // Nashorn for each enumerates values, including inherited enumerable
+    // properties of script objects and the values of Java maps.
+    Object.defineProperty(globalThis,"__wpEach",{value:function*(value) {
+        if (value == null) return;
+        if (value instanceof Map) { yield* value.values(); return; }
+        if (value instanceof HashSet || value instanceof ArrayList || ArrayBuffer.isView(value)) {
+            yield* value;
+            return;
+        }
+        for (const key in value) yield value[key];
+    }});
     function loadBitmap(path, channel) {
         const b = call("heightMap", path, channel);
         b.handle = __lease(b.index);
@@ -137,10 +147,11 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
         Tile.prototype["getLowest"+prefix+"Height"] = function() { return this[range]()[0]; };
         Tile.prototype["getHighest"+prefix+"Height"] = function() { return this[range]()[1]; };
     }
-    function enumType(names) {
+    function enumType(names, members = () => ({})) {
         const values = names.map((name,ordinal) => Object.freeze({
             name: () => name, ordinal: () => ordinal, toString: () => name,
-            toJSON: () => name, equals(other) { return this === other; }
+            toJSON: () => name, equals(other) { return this === other; },
+            ...members(name,ordinal)
         }));
         return Object.freeze({...Object.fromEntries(values.map(v => [v.name(),v])),
             get class() { return this; },
@@ -152,6 +163,21 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
             }
         });
     }
+    const LayerDataSize = enumType(["BIT","NIBBLE","BYTE","BIT_PER_CHUNK","NONE"],(name,i) => ({
+        maxValue:[1,15,255,1,-1][i],
+        toString(value) {
+            if (!arguments.length) return name;
+            const n = Number(value)|0;
+            if (name === "NONE") return "N/A";
+            if (name === "BYTE") return Math.trunc(n*100/255)+"%";
+            if (name === "NIBBLE") {
+                let strength = n>0 ? Math.trunc((n-1)*100/14)+1 : 0;
+                if (strength === 51 || strength === 101) strength--;
+                return strength+"%";
+            }
+            return n === 0 ? "off" : "on";
+        }
+    }));
     const GameType = enumType(["SURVIVAL","CREATIVE","ADVENTURE","HARDCORE"]);
     const Role = enumType(["DETAIL","MASTER","CAVE_FLOOR","FLOATING_FLOOR"]);
     class Anchor {
@@ -665,7 +691,7 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
     }
     function wrapLayer(layer) {
         layer.getName = () => layer.name;
-        layer.getDataSize = () => layer.size;
+        layer.getDataSize = () => LayerDataSize.valueOf(layer.size);
         layer.setThickness = n => call("layerProperty", layer.index, "thickness", Number(n));
         layer.setEdgeWidth = n => call("layerProperty", layer.index, "edgeWidth", Number(n));
         return layer;
@@ -733,7 +759,7 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
                 } else if (key === "withValue") {
                     const layer = layers[last];
                     if (!layer || valued) throw new Error("No layer selected for withValue, or more than one withValue specified");
-                    const size = layer.getDataSize();
+                    const size = String(layer.getDataSize());
                     if (!["NIBBLE","BYTE"].includes(size)) throw new Error("A value may only be specified for continuous or discrete layer types");
                     if (Math.abs(Number(value)) > (size === "NIBBLE" ? 15 : 255)) throw new Error("Invalid layer value " + value);
                     if (["Biomes","Annotations"].includes(layer.getName())) layers[last] = null;
@@ -1127,9 +1153,48 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
         clear() { this.length = 0; }
     }
     class HashMap extends Map {
+        constructor(source) { super(typeof source === "number" ? undefined : source); }
+        size() { return super.size; }
+        isEmpty() { return super.size === 0; }
+        containsKey(key) { return this.has(key); }
+        containsValue(value) { return Array.from(this.values()).includes(value); }
+        keySet() { return new HashSet(this.keys()); }
+        values() { return ArrayList.from(super.values()); }
+        entrySet() {
+            return new HashSet(Array.from(this.keys(),key => ({
+                getKey: () => key, getValue: () => this.get(key), setValue: value => this.put(key,value)
+            })));
+        }
+        remove(key) { const old = this.get(key); this.delete(key); return old; }
+        getOrDefault(key,value) { return this.has(key) ? this.get(key) : value; }
+        putAll(other) { for (const [key,value] of other) this.set(key,value); }
         get(key) { return super.get(key) ?? null; }
         put(key,value) { const old = this.get(key); this.set(key,value); return old; }
     }
+    // ScriptingTool installs params and DataSize as Map bindings. Preserve
+    // property-style reads and writes alongside calls such as params.get().
+    function stringMap(entries) {
+        const data = Object.assign(Object.create(null),entries);
+        const methods = {
+            get: k => data[k] ?? null,
+            getOrDefault: (k,v) => Object.hasOwn(data,k) ? data[k] : v,
+            size: () => Object.keys(data).length,
+            isEmpty: () => Object.keys(data).length === 0,
+            containsKey: k => Object.hasOwn(data,k),
+            containsValue: v => Object.values(data).includes(v),
+            keySet: () => new HashSet(Object.keys(data)),
+            values: () => ArrayList.from(Object.values(data)),
+            entrySet: () => new HashSet(Object.keys(data).map(k => ({
+                getKey: () => k, getValue: () => data[k], setValue: v => methods.put(k,v)
+            }))),
+            put(k,v) { const old = methods.get(k); data[k] = v; return old; },
+            remove(k) { const old = methods.get(k); delete data[k]; return old; },
+            clear() { for (const k of Object.keys(data)) delete data[k]; }
+        };
+        return new Proxy(data,{get: (obj,key) => Object.hasOwn(obj,key) ? obj[key] : methods[key]});
+    }
+    globalThis.params = stringMap(globalThis.params);
+    globalThis.DataSize = stringMap(Object.fromEntries(LayerDataSize.values().map(v => [v.name(),v])));
     class Point3i {
         constructor(x,y,z) { Object.assign(this,{x,y,z}); }
     }
@@ -1300,6 +1365,8 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
         ["org.pepsoft.worldpainter.layers.exporters.ResourcesExporter$ResourcesExporterSettings", ResourceSettings],
         ["java.util.ArrayList", ArrayList],
         ["java.util.HashMap", HashMap],
+        ["java.util.LinkedHashMap", HashMap],
+        ["org.pepsoft.worldpainter.layers.Layer$DataSize", LayerDataSize],
         ["javax.vecmath.Point3i", Point3i],
         ["java.lang.Integer", Integer],
         ["org.pepsoft.worldpainter.platforms.JavaExportSettings", JavaExportSettings],
@@ -1363,7 +1430,7 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
         for (const part of path) parent = (parent[part] ??= {});
         parent[key] = type;
     }
-    globalThis.Java = {type(name) {
+    globalThis.Java = {from: values => Array.from(values), type(name) {
         if (!types.has(name)) throw new Error("No native binding for " + name);
         return types.get(name);
     }};

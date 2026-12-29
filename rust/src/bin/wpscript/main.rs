@@ -19,39 +19,16 @@ mod forest;
 mod host;
 mod mapping;
 mod models;
+mod nashorn;
 mod preview;
 mod save;
 
 fn evaluate<'js>(ctx: Ctx<'js>, file: String) -> rquickjs::Result<Value<'js>> {
     let mut options = EvalOptions::default();
     options.strict = false;
-    let mut source = fs::read_to_string(&file)?;
+    let source = fs::read_to_string(&file)?;
     options.filename = Some(file);
-    // Nashorn's array form iterates values. Keep line numbers and the
-    // original script file intact when compiling it for QuickJS.
-    if source.contains("for each") {
-        source = source
-            .split_inclusive('\n')
-            .map(|line| {
-                if let Some(rest) = line.trim_start().strip_prefix("for each (var ") {
-                    if let Some((name, array)) = rest.split_once(" in [") {
-                        if !name.is_empty()
-                            && name
-                                .chars()
-                                .all(|c| c.is_alphanumeric() || c == '_' || c == '$')
-                            && array.contains("])")
-                        {
-                            return line
-                                .replacen("for each (var ", "for (var ", 1)
-                                .replacen(" in [", " of [", 1);
-                        }
-                    }
-                }
-                line.to_owned()
-            })
-            .collect();
-    }
-    ctx.eval_with_options(source, options)
+    ctx.eval_with_options(nashorn::lower(&source).as_bytes(), options)
 }
 
 struct Samples(Vec<i32>);
