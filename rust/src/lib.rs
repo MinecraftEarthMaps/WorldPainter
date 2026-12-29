@@ -42,6 +42,7 @@ fn diagonal() {
 pub mod anvil;
 pub mod random;
 
+mod block_entities;
 pub mod block_properties;
 pub mod border;
 mod caves;

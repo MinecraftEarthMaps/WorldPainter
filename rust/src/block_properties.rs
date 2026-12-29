@@ -25,10 +25,18 @@ pub struct Properties {
     pub snowy: Option<bool>,
 }
 type Specs = HashMap<&'static str, Vec<(&'static str, Properties)>>;
-fn specs() -> &'static Specs {
-    static SPECS: OnceLock<Specs> = OnceLock::new();
+#[derive(Default)]
+struct Database {
+    specs: Specs,
+    entities: HashMap<&'static str, Vec<&'static str>>,
+}
+pub(crate) fn entity_blocks(id: &str) -> Option<&'static [&'static str]> {
+    database().entities.get(id).map(Vec::as_slice)
+}
+fn database() -> &'static Database {
+    static SPECS: OnceLock<Database> = OnceLock::new();
     SPECS.get_or_init(|| {
-        let mut map = Specs::new();
+        let mut db = Database::default();
         for row in include_str!(
             "../../WorldPainter/WPCore/src/main/resources/org/pepsoft/minecraft/mc-materials.csv"
         )
@@ -63,9 +71,12 @@ fn specs() -> &'static Specs {
                 watery: flag(15),
                 ..Default::default()
             };
-            map.entry(name).or_default().push((fields[1], p));
+            if !fields[10].is_empty() {
+                db.entities.entry(fields[10]).or_default().push(name);
+            }
+            db.specs.entry(name).or_default().push((fields[1], p));
         }
-        map
+        db
     })
 }
 impl Properties {
@@ -73,7 +84,8 @@ impl Properties {
         let (name, props) = state.split_once('[').unwrap_or((state, ""));
         let props = props.trim_end_matches(']');
         let simple = name.rsplit(':').next().unwrap();
-        let mut p = specs()
+        let mut p = database()
+            .specs
             .get(name)
             .and_then(|rows| {
                 rows.iter()

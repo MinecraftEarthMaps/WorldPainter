@@ -521,6 +521,9 @@ impl World2 {
                 |region, p| {
                     post.apply(region, p)?;
                     properties.calculate(region, p)?;
+                    for c in region.chunks.values_mut() {
+                        crate::block_entities::normalise(c, p);
+                    }
                     if version <= 1343 {
                         crate::numbered::write_region(
                             &dir,
