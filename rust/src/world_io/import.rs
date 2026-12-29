@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     master::{heights::bicubic, theme::Theme},
-    object_stream::Field::{Number, Ref},
+    object_stream::Field::{Float, Number, Ref},
     perlin::PerlinNoise,
 };
 use std::collections::BTreeSet;
@@ -459,6 +459,9 @@ impl World2 {
     /// Build a sheer cover from top-to-bottom (legacy block ID, depth) rows.
     /// The normal first pass exporter handles clipping and material placement.
     pub fn terrain_cover(&mut self, name: &str, rows: &[(u8, i32)], colour: i32) -> Result<Layer> {
+        if rows.is_empty() {
+            return Err("empty cover".into());
+        }
         let s = &mut self.stream;
         let mut depth = 0i32;
         let mut entries = Vec::new();
@@ -476,49 +479,33 @@ impl World2 {
                 &[
                     ("material", Ref(material)),
                     ("occurrence", Number(n.into())),
+                    ("scale", Float(1.)),
                 ],
             ));
         }
-        if entries.is_empty() {
-            return Err("empty cover".into());
-        }
-        let mode = s.append_node(Node::Text(
-            if entries.len() == 1 {
-                "SIMPLE"
-            } else {
-                "LAYERED"
-            }
-            .into(),
-        ));
+        let mode = s.text_node(if entries.len() == 1 {
+            "SIMPLE"
+        } else {
+            "LAYERED"
+        });
         let rows = s.append_node(Node::Objects(entries, Handle::default()));
-        let name = s.append_node(Node::Text(name.into()));
+        let label = s.text_node(name);
         let id = s.new_id();
         let mixed = s.object(
             "org.pepsoft.worldpainter.MixedMaterial",
             &[
                 ("mode", Ref(mode)),
                 ("rows", Ref(rows)),
+                ("scale", Float(1.)),
                 ("biome", Number(-1)),
-                ("name", Ref(name)),
+                ("name", Ref(label)),
                 ("id", Ref(id)),
             ],
         );
-        let bit = s.append_node(Node::Text("BIT".into()));
-        let edge = s.append_node(Node::Text("SHEER".into()));
-        let anchor = s.append_node(Node::Text("TERRAIN".into()));
-        let h = s.object(
-            "org.pepsoft.worldpainter.layers.groundcover.GroundCoverLayer",
-            &[
-                ("name", Ref(name)),
-                ("dataSize", Ref(bit)),
-                ("thickness", Number(-i64::from(depth))),
-                ("colour", Number(colour.into())),
-                ("priority", Number(30)),
-                ("edgeShape", Ref(edge)),
-                ("layerAnchor", Ref(anchor)),
-                ("mixedMaterial", Ref(mixed)),
-            ],
-        );
-        layer(s, h, &mut self.layers)
+        let key = self.new_cover(&super::scripted::custom_layer_id(name), name, name, colour)?;
+        let h = self.script_layer_handle(key);
+        self.stream.set_field(h, "mixedMaterial", Ref(mixed))?;
+        self.set_cover_parameters(key, Some(-depth), None)?;
+        Ok(key)
     }
 }

@@ -30,6 +30,8 @@ pub struct Host {
     pub(super) inputs: super::inputs::Inputs,
     tile_frames: Vec<Option<(usize, wp_slope::dimension::TileFrame)>>,
     undo_frames: Vec<Option<(usize, wp_slope::world_io::undo::UndoFrame)>>,
+    finishes: Vec<Option<super::finish::Finish>>,
+    forests: Vec<Option<super::forest::Forest>>,
     mappings: Vec<Option<super::mapping::Observed>>,
     loose: Vec<Option<dimensions::Loose>>,
     detached: tiles::Detached,
@@ -345,6 +347,37 @@ impl Host {
     fn dispatch(&mut self, a: Value) -> Result<Value> {
         let op = string(&a[0])?;
         match op {
+            "finishClose" => {
+                self.finishes
+                    .get_mut(index(&a[1])?)
+                    .ok_or("unknown finish")?
+                    .take();
+                Ok(Value::Null)
+            }
+            "finishNext" => {
+                let finish = self
+                    .finishes
+                    .get_mut(index(&a[1])?)
+                    .and_then(Option::as_mut)
+                    .ok_or("unknown finish")?;
+                Ok(json!(finish.next()?))
+            }
+            "forestClose" => {
+                self.forests
+                    .get_mut(index(&a[1])?)
+                    .ok_or("unknown forest")?
+                    .take();
+                Ok(Value::Null)
+            }
+            "forestObjects" => {
+                let mut objects = Vec::new();
+                for obj in super::forest::objects() {
+                    objects.push(self.add_model(
+                        wp_slope::world_io::script_objects::ScriptModel::generic(obj, None, false)?,
+                    ));
+                }
+                Ok(Value::Array(objects))
+            }
             "newWorld" | "newDimension" | "attachDimension" | "removeDimension" => {
                 self.dimension_registry(&a)
             }
@@ -2038,22 +2071,77 @@ impl Host {
                     _ => {}
                 }
                 if a[3] == "forestFloor" {
-                    super::forest::apply(
+                    let mut forest = super::forest::prepare(
                         world,
-                        &anchor,
                         string(&a[4])?,
                         serde_json::from_value(a[5].clone())?,
                     )?;
-                    return Ok(Value::Null);
+                    if a[6] != true {
+                        let d = &mut world
+                            .dimensions
+                            .get_mut(&anchor)
+                            .ok_or("missing dimension")?
+                            .dimension;
+                        let mut changes = 0;
+                        let failure = forest.apply(d, &mut changes).err().map(|e| e.to_string());
+                        return Ok(json!({"changes":changes,"failure":failure}));
+                    }
+                    let mut info =
+                        |&l| layer_info(world, wi, l, &mut self.layers, &mut self.material_refs);
+                    let result = json!({"index":self.forests.len(),
+                        "soils":forest.soils.iter().map(&mut info).collect::<Vec<_>>(),
+                        "details":info(&forest.details),
+                        "flora":forest.flora.iter().map(&mut info).collect::<Vec<_>>()});
+                    self.forests.push(Some(forest));
+                    return Ok(result);
+                }
+                if a[3] == "forestNext" {
+                    let forest = self
+                        .forests
+                        .get_mut(index(&a[4])?)
+                        .and_then(Option::as_mut)
+                        .ok_or("unknown forest")?;
+                    let d = &world
+                        .dimensions
+                        .get(&anchor)
+                        .ok_or("missing dimension")?
+                        .dimension;
+                    return Ok(json!(forest.next(d)?));
                 }
                 if a[3] == "finish" {
-                    super::finish::finish(
-                        world,
-                        &anchor,
+                    let mut finish = super::finish::prepare(
                         string(&a[4])?,
                         serde_json::from_value(a[5].clone())?,
                     )?;
-                    return Ok(Value::Null);
+                    if a[6] == true {
+                        self.finishes.push(Some(finish));
+                        return Ok(json!(self.finishes.len() - 1));
+                    }
+                    let mut changes = 0;
+                    let failure = finish
+                        .apply(
+                            world,
+                            &anchor,
+                            serde_json::from_value(a[7].clone())?,
+                            &mut changes,
+                        )
+                        .err()
+                        .map(|e| e.to_string());
+                    return Ok(json!({"changes":changes,"failure":failure}));
+                }
+                if a[3] == "finishProfile" {
+                    let layer = super::finish::profile(
+                        world,
+                        index(&a[4])?,
+                        serde_json::from_value(a[5].clone())?,
+                    )?;
+                    return Ok(layer_info(
+                        world,
+                        wi,
+                        layer,
+                        &mut self.layers,
+                        &mut self.material_refs,
+                    ));
                 }
                 let Some(project) = world.dimensions.get_mut(&anchor) else {
                     return Ok(Value::Null);

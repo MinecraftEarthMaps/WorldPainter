@@ -9,12 +9,13 @@ use wp_slope::{
     world_io::{Anchor, World2},
 };
 
-fn profile(world: &mut World2, code: usize, sediment: i32) -> Result<Layer> {
+pub fn profile(world: &mut World2, code: usize, sediment: i32) -> Result<Layer> {
     let (style, water) = (code / 64, (code % 64) as i32);
     if water == 0 || style > 2 {
         return Err(format!("Invalid water profile {code}").into());
     }
-    const WATER: u8 = 9;
+    // Material.WATER is BLK_WATER, distinct from BLK_STATIONARY_WATER.
+    const WATER: u8 = 8;
     const CLAY: u8 = 82;
     const SAND: u8 = 12;
     const SANDSTONE: u8 = 24;
@@ -33,6 +34,10 @@ fn profile(world: &mut World2, code: usize, sediment: i32) -> Result<Layer> {
             rows.extend([(cap, sediment - 1), (base, 1)]);
         }
     }
+    // WorldPainterSupport calls the LAYERED constructor even with no sediment.
+    if rows.len() < 2 {
+        return Err("Multiple rows required for LAYERED mode".into());
+    }
     world.terrain_cover(
         &format!("MCEM water {water}/bed {sediment}/{style}"),
         &rows,
@@ -40,12 +45,15 @@ fn profile(world: &mut World2, code: usize, sediment: i32) -> Result<Layer> {
     )
 }
 
-pub fn finish(
-    world: &mut World2,
-    anchor: &Anchor,
-    dir: &str,
-    [sx, sy, sediment]: [i32; 3],
-) -> Result<()> {
+pub struct Finish {
+    surface: Bitmap,
+    beds: Bitmap,
+    origin: [i32; 2],
+    x: i32,
+    y: i32,
+}
+
+pub fn prepare(dir: &str, origin: [i32; 2]) -> Result<Finish> {
     let load = |name: &str| {
         Bitmap::load(
             Path::new(dir).join(name).to_str().ok_or("invalid path")?,
@@ -57,49 +65,99 @@ pub fn finish(
     if (surface.width, surface.height) != (beds.width, beds.height) {
         return Err("Finishing raster dimensions disagree".into());
     }
-    let surfaces = [
-        T::STONE,
-        T::STONE,
-        T::STONE,
-        T::SANDSTONE,
-        T::DESERT,
-        T::MESA,
-        T::SAND,
-        T::GRAVEL,
-        T::CLAY,
-        T::STONE,
-    ];
-    let mut profiles = [None; 256];
-    let mut d = &mut world
-        .dimensions
-        .get_mut(anchor)
-        .ok_or("missing dimension")?
-        .dimension;
-    for y in 0..i32::try_from(surface.height)? {
-        for x in 0..i32::try_from(surface.width)? {
-            let (wx, wy) = (sx.wrapping_add(x), sy.wrapping_add(y));
-            let land = surface.sample(x, y) as usize;
-            if land > 0 {
-                let t = surfaces.get(land - 1).ok_or("invalid surface code")?;
+    i32::try_from(surface.width)?;
+    i32::try_from(surface.height)?;
+    Ok(Finish {
+        surface,
+        beds,
+        origin,
+        x: 0,
+        y: 0,
+    })
+}
+
+impl Finish {
+    pub fn next(&mut self) -> Result<Option<(i32, i32, Option<u8>, i32)>> {
+        const SURFACES: [T; 10] = [
+            T::STONE,
+            T::STONE,
+            T::STONE,
+            T::SANDSTONE,
+            T::DESERT,
+            T::MESA,
+            T::SAND,
+            T::GRAVEL,
+            T::CLAY,
+            T::STONE,
+        ];
+        while self.y < self.surface.height as i32 && self.surface.width != 0 {
+            let (x, y) = (self.x, self.y);
+            self.x += 1;
+            if self.x == self.surface.width as i32 {
+                self.x = 0;
+                self.y += 1;
+            }
+            let land = self.surface.band(x, y, 0) as i32;
+            let code = self.beds.band(x, y, 0) as i32;
+            if land <= 0 && code == 0 {
+                continue;
+            }
+            let terrain = if land > 0 {
+                Some(
+                    SURFACES
+                        .get(land as usize - 1)
+                        .ok_or("invalid surface code")?
+                        .0,
+                )
+            } else {
+                None
+            };
+            return Ok(Some((
+                self.origin[0].wrapping_add(x),
+                self.origin[1].wrapping_add(y),
+                terrain,
+                code,
+            )));
+        }
+        Ok(None)
+    }
+
+    pub fn apply(
+        &mut self,
+        world: &mut World2,
+        anchor: &Anchor,
+        sediment: i32,
+        changes: &mut u64,
+    ) -> Result<()> {
+        let mut profiles = [None; 256];
+        let mut d = &mut world
+            .dimensions
+            .get_mut(anchor)
+            .ok_or("missing dimension")?
+            .dimension;
+        while let Some((wx, wy, terrain, code)) = self.next()? {
+            if let Some(t) = terrain {
                 if let Some((tile, u, v)) = d.at_mut(wx, wy) {
-                    tile.set_terrain(u, v, t.0);
+                    tile.set_terrain(u, v, t);
+                    *changes += 1;
                 }
             }
-            let code = beds.sample(x, y) as usize;
             if code == 0 {
                 continue;
             }
-            let slot = profiles.get_mut(code).ok_or("invalid bed code")?;
+            let slot = profiles.get_mut(code as usize).ok_or("invalid bed code")?;
             let layer = if let Some(layer) = *slot {
                 layer
             } else {
-                let layer = profile(world, code, sediment)?;
+                let layer = profile(world, code as usize, sediment)?;
                 *slot = Some(layer);
                 d = &mut world.dimensions.get_mut(anchor).unwrap().dimension;
                 layer
             };
-            d.set_value(layer, wx, wy, 1);
+            if let Some((tile, u, v)) = d.at_mut(wx, wy) {
+                *changes += u64::from(tile.write_layer_value(layer, u, v, 1));
+            }
         }
+        Ok(())
     }
-    Ok(())
 }

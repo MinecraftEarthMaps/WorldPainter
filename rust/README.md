@@ -41,6 +41,15 @@ when its value is empty. For manual MC Earth Maps calls outside the backend,
 set `WP_MCEM_ENGINE=1` on the command. Ordinary WorldPainter scripts use
 random import seeds and process pending objects as neighboring regions finish.
 
+The native bindings for `WorldPainterSupport.finish()` and `ForestFloor.apply()`
+read the original TIFF masks in row order. Without listeners or undo tracking,
+Rust writes the tiles directly and reports the number of edits, including any
+writes before an error. When scripts observe tile changes, inhibit events or
+track undo, the bindings use dimension setters so callbacks can affect later
+pixels. `ForestFloor.objects()` returns six fresh rock and shrub models.
+Water profiles use WorldPainter's layered material constructor rules. A
+nonzero profile with no sediment fails because it has only one material row.
+
 QuickJS runs the JavaScript. Rust implements the WorldPainter operations,
 project I/O and export. Neither the build nor generation starts a JVM.
 The Java utilities in `tools/WorldSchemas.java`, `tools/ScriptCatalog.java` and

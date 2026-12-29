@@ -2,7 +2,7 @@
 //! Constructors for script-created materials and custom layers. Use the same
 //! arena and exporter paths as objects loaded from a WorldPainter project.
 use super::*;
-use crate::object_stream::Field::{Number, Ref};
+use crate::object_stream::Field::{Float, Number, Ref};
 use serde::Deserialize;
 
 #[derive(Deserialize, Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -118,7 +118,11 @@ impl Stream {
         let material = self.material_node(material);
         let row = self.object(
             "org.pepsoft.worldpainter.MixedMaterial$Row",
-            &[("material", Ref(material)), ("occurrence", Number(3))],
+            &[
+                ("material", Ref(material)),
+                ("occurrence", Number(3)),
+                ("scale", Float(1.)),
+            ],
         );
         let rows = self.append_node(Node::Objects(vec![row], Handle::default()));
         let name = self.text_node(name);
@@ -131,6 +135,7 @@ impl Stream {
                 ("id", Ref(id)),
                 ("rows", Ref(rows)),
                 ("mode", Ref(mode)),
+                ("scale", Float(1.)),
                 ("biome", Number(-1)),
             ],
         )
@@ -139,6 +144,11 @@ impl Stream {
         self.object("java.lang.Integer", &[("value", Number(n.into()))])
     }
 }
+// CustomLayer.createId appends the hexadecimal representation of a Java long.
+pub(super) fn custom_layer_id(name: &str) -> String {
+    format!("{name}.{:x}", crate::random::Random::unseeded().next_long())
+}
+
 impl World2 {
     pub fn install_simple_terrain(
         &mut self,
@@ -155,7 +165,7 @@ impl World2 {
         name: &str,
         size: &str,
     ) -> Result<(Layer, Handle)> {
-        let id = format!("script:{}:{name}", self.layers.len());
+        let id = custom_layer_id(name);
         self.script_layer_with_id(class, name, size, &id)
     }
     pub(super) fn script_layer_with_id(
@@ -186,18 +196,22 @@ impl World2 {
         Ok((layer(s, h, &mut self.layers)?, h))
     }
     pub fn surface_cover(&mut self, name: &str, material: &Material, colour: i32) -> Result<Layer> {
-        let (key, h) = self.script_layer(
-            "org.pepsoft.worldpainter.layers.groundcover.GroundCoverLayer",
-            name,
-            "BIT",
+        let material_name = material
+            .name
+            .strip_prefix("minecraft:")
+            .unwrap_or(&material.name);
+        let key = self.new_cover(&custom_layer_id(name), name, material_name, colour)?;
+        let h = self.script_layer_handle(key);
+        let mixed = self.stream.simple_mixed(material_name, material);
+        self.stream.set_field(h, "mixedMaterial", Ref(mixed))?;
+        self.update_cover(
+            key,
+            &super::script_material::CoverChanges {
+                thickness: Some(-1),
+                noise: Some(None),
+                ..Default::default()
+            },
         )?;
-        let s = &mut self.stream;
-        s.set_field(h, "colour", Number(colour.into()))?;
-        let mixed = s.simple_mixed(name, material);
-        let edge = s.text_node("SHEER");
-        s.set_field(h, "mixedMaterial", Ref(mixed))?;
-        s.set_field(h, "edgeShape", Ref(edge))?;
-        s.set_field(h, "thickness", Number(-1))?;
         Ok(key)
     }
     pub fn plant_layer(&mut self, plants: &Plants, existing: Option<Layer>) -> Result<Layer> {

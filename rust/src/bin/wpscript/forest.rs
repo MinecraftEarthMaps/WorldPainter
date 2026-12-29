@@ -5,10 +5,12 @@ use super::bitmap::Bitmap;
 use std::path::Path;
 use wp_slope::{
     anvil::Result,
+    dimension::Dimension,
     terrain::Terrain as T,
+    tile::Layer,
     world_io::{
         scripted::{GenericObject, Material, ObjectLayer, PlantSettings, Plants},
-        Anchor, World2,
+        World2,
     },
 };
 
@@ -34,7 +36,14 @@ fn flora(name: &str, colour: i32, weights: &[(&str, i16)]) -> Result<Plants> {
         custom: wp_slope::world_io::script_combined::CustomSettings {
             colour,
             name: name.into(),
-            description: None,
+            description: Some(
+                if name.starts_with("MCEM regional") {
+                    "Experimental regional undergrowth; valid ground only"
+                } else {
+                    "Patchy native undergrowth; valid ground only"
+                }
+                .into(),
+            ),
             biome: -1,
             palette: Some("Custom Layers".into()),
             palette_index: None,
@@ -104,22 +113,29 @@ fn detail(variant: i32) -> GenericObject {
         size: [5, 5, 4],
         offset: [-2, -2, -1],
         blocks,
-        attributes: [
-            ("randomRotation", 1),
-            ("needsFoundation", 1),
-            ("extendFoundation", 1),
-            ("spawnInWater", 0),
-            ("spawnOnWater", 0),
-            ("undergroundMode", 2),
-            ("leafDecay", 1),
-        ]
-        .into_iter()
-        .map(|(k, v)| (k.into(), v))
-        .collect(),
+        // NamedObjectWithAttributes.setAttribute removes default values.
+        attributes: [("extendFoundation", 1), ("undergroundMode", 2)]
+            .into_iter()
+            .map(|(k, v)| (k.into(), v))
+            .collect(),
     }
 }
 
-pub fn apply(world: &mut World2, anchor: &Anchor, dir: &str, [sx, sy]: [i32; 2]) -> Result<()> {
+pub fn objects() -> impl Iterator<Item = GenericObject> {
+    (0..6).map(detail)
+}
+
+pub struct Forest {
+    masks: [Bitmap; 3],
+    origin: [i32; 2],
+    x: i32,
+    y: i32,
+    pub soils: Vec<Layer>,
+    pub details: Layer,
+    pub flora: Vec<Layer>,
+}
+
+pub fn prepare(world: &mut World2, dir: &str, origin: [i32; 2]) -> Result<Forest> {
     let load = |name: &str| {
         Bitmap::load(
             Path::new(dir).join(name).to_str().ok_or("invalid path")?,
@@ -135,6 +151,8 @@ pub fn apply(world: &mut World2, anchor: &Anchor, dir: &str, [sx, sy]: [i32; 2])
     {
         return Err("Forest floor raster dimensions disagree".into());
     }
+    i32::try_from(plants.width)?;
+    i32::try_from(plants.height)?;
     let palettes = [
         flora(
             "MCEM forest floor dry",
@@ -228,7 +246,7 @@ pub fn apply(world: &mut World2, anchor: &Anchor, dir: &str, [sx, sy]: [i32; 2])
         )
     })
     .collect::<Result<Vec<_>>>()?;
-    let objects = (0..6).map(detail).collect::<Vec<_>>();
+    let objects = objects().collect::<Vec<_>>();
     let details = world.object_layer(
         &ObjectLayer {
             files: vec![],
@@ -236,7 +254,7 @@ pub fn apply(world: &mut World2, anchor: &Anchor, dir: &str, [sx, sy]: [i32; 2])
             custom: wp_slope::world_io::script_combined::CustomSettings {
                 colour: 0xff4c7444u32 as i32,
                 name: "MCEM woodland details".into(),
-                description: None,
+                description: Some("MCEM woodland details".into()),
                 biome: -1,
                 palette: Some("Custom Layers".into()),
                 palette_index: None,
@@ -252,42 +270,81 @@ pub fn apply(world: &mut World2, anchor: &Anchor, dir: &str, [sx, sy]: [i32; 2])
         },
         &objects.iter().collect::<Vec<_>>(),
     )?;
-    let d = &mut world
-        .dimensions
-        .get_mut(anchor)
-        .ok_or("missing dimension")?
-        .dimension;
-    for y in 0..i32::try_from(plants.height)? {
-        for x in 0..i32::try_from(plants.width)? {
-            let [p, g, r] = [&plants, &ground, &props].map(|b| b.sample(x, y) as usize);
+    Ok(Forest {
+        masks: [ground, props, plants],
+        origin,
+        x: 0,
+        y: 0,
+        soils,
+        details,
+        flora,
+    })
+}
+
+impl Forest {
+    // Sample the next eligible pixel only after the previous pixel's writes.
+    // A script's tile listener can change terrain or water farther down the row.
+    pub fn next(&mut self, d: &Dimension) -> Result<Option<[i32; 5]>> {
+        let width = self.masks[0].width as i32;
+        while self.y < self.masks[0].height as i32 && width > 0 {
+            let (x, y) = (self.x, self.y);
+            self.x += 1;
+            if self.x == width {
+                self.x = 0;
+                self.y += 1;
+            }
+            let [g, r, p] = self.masks.each_ref().map(|b| b.band(x, y, 0) as i32);
             if p | g | r == 0 {
                 continue;
             }
-            let (wx, wy) = (sx.wrapping_add(x), sy.wrapping_add(y));
-            let Some((tile, u, v)) = d.at_mut(wx, wy) else {
-                continue;
-            };
-            if tile.water_level(u, v) > tile.int_height(u, v)
-                || !matches!(
+            let wx = self.origin[0].wrapping_add(x);
+            let wy = self.origin[1].wrapping_add(y);
+            let (tile, u, v) = d
+                .at(wx, wy)
+                .ok_or("NullPointerException: missing forest terrain")?;
+            if tile.water_level(u, v) <= tile.int_height(u, v)
+                && matches!(
                     T(tile.terrain(u, v)),
                     T::GRASS | T::BARE_GRASS | T::DIRT | T::PODZOL
                 )
             {
-                continue;
+                return Ok(Some([wx, wy, g, r, p]));
             }
+        }
+        Ok(None)
+    }
+
+    pub fn apply(&mut self, d: &mut Dimension, changes: &mut u64) -> Result<()> {
+        while let Some([wx, wy, g, r, p]) = self.next(d)? {
+            let (tile, u, v) = d.at_mut(wx, wy).ok_or("missing forest tile")?;
+            let mut write = |layer, value| {
+                *changes += u64::from(tile.write_layer_value(layer, u, v, value));
+            };
             if g > 0 {
-                tile.set_value(*soils.get(g - 1).ok_or("invalid forest soil")?, u, v, 1);
+                write(
+                    *self
+                        .soils
+                        .get(g as usize - 1)
+                        .ok_or("invalid forest soil")?,
+                    1,
+                );
             }
             if r > 15 {
                 return Err("invalid forest detail intensity".into());
             }
             if r > 0 {
-                tile.set_value(details, u, v, r as u8);
+                write(self.details, r as u8);
             }
             if p > 0 {
-                tile.set_value(*flora.get(p - 1).ok_or("invalid forest flora")?, u, v, 1);
+                write(
+                    *self
+                        .flora
+                        .get(p as usize - 1)
+                        .ok_or("invalid forest flora")?,
+                    1,
+                );
             }
         }
+        Ok(())
     }
-    Ok(())
 }

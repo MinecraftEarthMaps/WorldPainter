@@ -687,9 +687,33 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     function dimension(world, id, loose=null, resources=null, snapshotView=false) {
         let uuid;
         const route=[world,loose==null ? id : {...id,loose}];
+        // Observed bulk edits must pass through the dimension setters in scan
+        // order. Otherwise Rust reports the writes completed before any error.
+        function observeWrites() {
+            return !!dirtyTiles || undo.tracked(api) || combinedTargets.get(api).observed();
+        }
+        function countWrites(result) {
+            callbacks.count(result.changes);
+            if (result.failure) throw new Error(result.failure);
+        }
         const finish = (dir,x,y,sediment) => {
-            undo.edit(api);
-            return invoke("finish",String(dir),[x,y,Number(sediment)]);
+            const observed=observeWrites();
+            const result=invoke("finish",String(dir),[x|0,y|0],observed,sediment|0);
+            if (!observed) return countWrites(result);
+            const profiles=new Map();
+            try {
+                for (;;) {
+                    const pixel=call("finishNext",result);
+                    if (!pixel) break;
+                    const [wx,wy,t,code]=pixel;
+                    if (t!=null) api.setTerrainAt(wx,wy,terrainValues[t]);
+                    if (code===0) continue;
+                    if (code<0 || code>255) throw new Error("invalid bed code");
+                    if (!profiles.has(code))
+                        profiles.set(code,wrapLayer(invoke("finishProfile",code,sediment|0)));
+                    api.setBitLayerValueAt(profiles.get(code),wx,wy,true);
+                }
+            } finally { call("finishClose",result); }
         };
         const lease=snapshotView ? __lease(loose,8) : null;
         const invoke = (method, ...args) => {
@@ -815,7 +839,26 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
                 return settings && new JavaExportSettings(...settings.modes, ...settings.flags);
             },
             setExportSettings: settings => invoke("setExportSettings", settings),
-            forestFloor: (dir,x,y) => invoke("forestFloor", String(dir), [x,y]),
+            forestFloor(dir,x,y) {
+                const observed=observeWrites();
+                const result=invoke("forestFloor",String(dir),[x|0,y|0],observed);
+                if (!observed) return countWrites(result);
+                try {
+                    const soils=result.soils.map(wrapLayer), details=wrapLayer(result.details);
+                    const flora=result.flora.map(wrapLayer);
+                    for (;;) {
+                        const pixel=invoke("forestNext",result.index);
+                        if (!pixel) break;
+                        const [wx,wy,g,r,p]=pixel;
+                        if (g>soils.length) throw new Error("invalid forest soil");
+                        if (g>0) api.setBitLayerValueAt(soils[g-1],wx,wy,true);
+                        if (r>15) throw new Error("invalid forest detail intensity");
+                        if (r>0) api.setLayerValueAt(details,wx,wy,r);
+                        if (p>flora.length) throw new Error("invalid forest flora");
+                        if (p>0) api.setBitLayerValueAt(flora[p-1],wx,wy,true);
+                    }
+                } finally { call("forestClose",result.index); }
+            },
             getCeilingHeight: () => invoke("getCeilingHeight"),
             getIntHeightAt: (x,y,missing=-2147483648) => invoke("getIntHeightAt",...coordinates(x,y),Number(missing)),
             getAutoBiome(x,y,missing=-1,defaultBiome=-1) {
@@ -3447,6 +3490,27 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         get(key) { return super.get(this.storedKey(key)) ?? null; }
         put(key,value) { const old = this.get(key); this.set(key,value); return old; }
     }
+    // WorldPainterSupport.orderedFixups uses a TreeMap ordered by region
+    // row, then column. Later put() calls participate in the same ordering.
+    class FixupMap extends HashMap {
+        static compare(a,b) { return a.y-b.y || a.x-b.x; }
+        comparator() { return {compare:FixupMap.compare}; }
+        keys() { return Array.from(super.keys()).sort(FixupMap.compare).values(); }
+        *entries() { for (const key of this.keys()) yield [key,this.get(key)]; }
+        [Symbol.iterator]() { return this.entries(); }
+        values() { return new ArrayList(Array.from(this.keys(),k=>this.get(k))); }
+        forEach(fn,receiver) { for (const [k,v] of this) fn.call(receiver,v,k,this); }
+        firstKey() {
+            const first=this.keys().next();
+            if (first.done) throw new Error("NoSuchElementException");
+            return first.value;
+        }
+        lastKey() {
+            const keys=Array.from(this.keys());
+            if (!keys.length) throw new Error("NoSuchElementException");
+            return keys[keys.length-1];
+        }
+    }
     class Properties extends HashMap {
         setProperty(name,value) { return this.put(String(name),String(value)); }
         getProperty(name,fallback=null) { return this.get(name) ?? fallback; }
@@ -4394,7 +4458,10 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         ["org.pepsoft.worldpainter.CoordinateTransform", CoordinateTransform],
         ["org.pepsoft.worldpainter.Translation", Translation],
         ["java.awt.Point",Point],
-        ["org.mcearthmaps.ForestFloor", {apply(d, ...args) { d.forestFloor(...args); }}],
+        ["org.mcearthmaps.ForestFloor", {
+            apply(d, ...args) { d.forestFloor(...args); },
+            objects() { return new ArrayList(call("forestObjects").map(item=>Model.from(...item))); }
+        }],
         ["java.awt.Color", Color],
         ["java.util.Arrays", {asList: (...items) => ArrayList.from(items.length === 1 && Array.isArray(items[0]) ? items[0] : items)}],
         ["java.util.HashSet",HashSet],
@@ -4439,8 +4506,13 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             if (d.getSeed() !== 326n) throw new Error("Unexpected terrain seed");
             d.setMinecraftSeed(326);
             this.prepareExport(d);
+        }, orderedFixups(source) {
+            return new FixupMap(source);
+        }, initializeTerrain(platform,seed) {
+            Terrain.MESA.getMaterial(platform,seed,0,0,0,0);
         }, prepareExport(d) {
             if (!d) throw new Error("Missing export dimension");
+            this.initializeTerrain(d.getWorld().getPlatform(),d.getSeed());
             mcemExports.add(d.getWorld());
         }}]
     ]);
