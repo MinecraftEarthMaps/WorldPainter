@@ -21,6 +21,10 @@ use std::{
 mod heights;
 use heights::Heights;
 
+pub(crate) fn base_height(s: &crate::object_stream::Stream, factory: Handle) -> Option<f64> {
+    Heights::load(s, s.reference(factory, "heightMap"), None).map(|map| map.range()[0])
+}
+
 pub(crate) struct Master {
     pub source: Dimension,
     layers: BTreeMap<Layer, bool>,

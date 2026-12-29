@@ -102,6 +102,36 @@ impl Heights {
             }
         }
     }
+    // AbstractHeightMap.getBaseHeight returns getRange()[0]. WorldPainter
+    // combines corresponding endpoints, even for difference and product.
+    pub(super) fn range(&self) -> [f64; 2] {
+        match self {
+            Self::Constant(h) => [*h; 2],
+            Self::Noise(_, h, ..) | Self::NinePatch(_, _, _, h) => [0., *h],
+            Self::Mandelbrot => [0., 255.],
+            Self::Slope(..) => [0., 90.],
+            Self::Banded(..) => [0., 1.],
+            Self::Transform(base, ..) | Self::Bicubic(base, ..) | Self::Displacement(base, ..) => {
+                base.range()
+            }
+            Self::Shelving(base, period, strength) => {
+                // ShelvingHeightMap returns just its transformed upper bound.
+                let h = base.range()[1];
+                [h - (h * TAU / period).sin() * strength; 2]
+            }
+            Self::Product(a, b) | Self::Binary(_, a, b) => {
+                let x = a.range();
+                let y = b.range();
+                std::array::from_fn(|i| {
+                    if let Self::Binary(op, ..) = self {
+                        op(x[i], y[i])
+                    } else {
+                        x[i] * y[i]
+                    }
+                })
+            }
+        }
+    }
     pub(super) fn sample_scaled(&self, x: f32, y: f32) -> f64 {
         self.at(x as f64, y as f64, false)
     }

@@ -104,7 +104,11 @@ impl World2 {
                 let low = version < 1
                     && s.class_name(factory)
                         == Some("org.pepsoft.worldpainter.HeightMapTileFactory")
-                    && s.int(theme, "waterHeight", 62) < 32;
+                    && s.int(theme, "waterHeight", 62) < 32
+                    // WorldIO.migrate also checks base height. The later
+                    // World2.readObject migration only checks water level.
+                    && (!s.legacy_world(self.source)
+                        || crate::master::base_height(s,factory).is_some_and(|z|z<32.));
                 if low || s.string_field(self.source, "generatorName") == Some("FLAT") {
                     "FLAT"
                 } else {
