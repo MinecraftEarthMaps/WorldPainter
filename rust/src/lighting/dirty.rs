@@ -70,12 +70,14 @@ fn distance(p: &NamedPalette, id: MaterialId) -> Option<u8> {
 }
 
 fn surrounding(r: &Region, (x, y, z): Pos, sky: bool, loss: u8) -> u8 {
-    neighbours(x, y, z)
-        .into_iter()
-        .map(|n| read(r, n, sky))
-        .max()
-        .unwrap()
-        .saturating_sub(loss.max(1))
+    let mut best = 0;
+    for [dx, dh, dy] in LIGHT_OFFSETS {
+        best = best.max(read(r, (x + dx, y + dy, z + dh), sky));
+        if best == 15 {
+            break;
+        }
+    }
+    best.saturating_sub(loss.max(1))
 }
 
 impl BlockPropertiesCalculator {
@@ -122,6 +124,12 @@ impl BlockPropertiesCalculator {
             return Ok(());
         }
         let mut variants = LeafVariants::default();
+        // The same leaf state is read many times in the six-neighbour
+        // sweeps. Palette IDs are stable throughout this fixup.
+        let mut distances = HashMap::new();
+        let mut leaf_distance = |p: &NamedPalette, id: MaterialId| {
+            *distances.entry(id).or_insert_with(|| distance(p, id))
+        };
         let mut heights = BTreeMap::new();
         for (&key, c) in r.chunks.range((x0, i32::MIN)..=(x1, i32::MAX)) {
             if !(y0..=y1).contains(&key.1) {
@@ -186,17 +194,20 @@ impl BlockPropertiesCalculator {
                             let mut props = p.properties(id);
                             let mut changed = false;
                             if self.distance && props.leaf {
-                                let old = distance(p, id).unwrap_or(8);
+                                let old = leaf_distance(p, id).unwrap_or(8);
                                 let mut d = old;
-                                for (a, b, h) in neighbours(x, y, z) {
-                                    let candidate = match r.block(a, b, h) {
+                                for [dx, dh, dy] in LEAF_OFFSETS {
+                                    let candidate = match r.block(x + dx, y + dy, z + dh) {
                                         Some(n) if p.properties(n).sustains_leaves => 1,
                                         Some(n) if p.properties(n).leaf => {
-                                            distance(p, n).map_or(7, |v| v.saturating_add(1))
+                                            leaf_distance(p, n).map_or(7, |v| v.saturating_add(1))
                                         }
                                         _ => 7,
                                     };
                                     d = d.min(candidate);
+                                    if d == 1 {
+                                        break;
+                                    }
                                 }
                                 if d != old {
                                     let updated = variants.get(p, id, d)?;
@@ -259,7 +270,7 @@ impl BlockPropertiesCalculator {
                         let props = p.properties(id);
                         if self.remove
                             && props.leaf
-                            && distance(p, id).is_some_and(|v| v > 6)
+                            && leaf_distance(p, id).is_some_and(|v| v > 6)
                             && !persistent(p, id)
                         {
                             r.set_block(x, y, z, p.materials().air);

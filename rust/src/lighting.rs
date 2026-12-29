@@ -543,13 +543,21 @@ fn receive_sky(light: &mut [u8], at: usize) {
     light[at] = (light[at] & 240) | if top == 15 { 15 } else { top.saturating_sub(1) };
 }
 
-fn neighbours(x: i32, y: i32, z: i32) -> [(i32, i32, i32); 6] {
-    [
-        (x - 1, y, z),
-        (x + 1, y, z),
-        (x, y - 1, z),
-        (x, y + 1, z),
-        (x, y, z - 1),
-        (x, y, z + 1),
-    ]
-}
+/// BlockPropertiesCalculator checks neighbours in Minecraft coordinates.
+/// Stop at a supporting block for leaves, or the first level 15 for light.
+pub const LEAF_OFFSETS: [[i32; 3]; 6] = [
+    [0, 0, 1],
+    [-1, 0, 0],
+    [0, -1, 0],
+    [1, 0, 0],
+    [0, 1, 0],
+    [0, 0, -1],
+];
+pub const LIGHT_OFFSETS: [[i32; 3]; 6] = [
+    [0, 1, 0],
+    [-1, 0, 0],
+    [1, 0, 0],
+    [0, 0, -1],
+    [0, 0, 1],
+    [0, -1, 0],
+];

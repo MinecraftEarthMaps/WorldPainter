@@ -38,6 +38,7 @@ mod tunnel;
 mod terrain_column;
 mod border;
 mod fixup;
+mod block_calculator;
 mod volume;
 mod inverted;
 
@@ -262,6 +263,7 @@ fn run(args: Vec<String>, dir: String) -> Result<()> {
         terrain_column::install(&globals)?;
         border::install(&globals)?;
         fixup::install(&globals)?;
+        block_calculator::install(&globals)?;
         heights::install_readers(&globals, host.clone())?;
         let maps = host.clone();
         globals.set(
@@ -384,6 +386,7 @@ fn run(args: Vec<String>, dir: String) -> Result<()> {
             ctx.eval::<(), _>(include_str!("materials.js"))?;
             ctx.eval::<(), _>(include_str!("object_exporter.js"))?;
             ctx.eval::<(), _>(include_str!("border.js"))?;
+            ctx.eval::<(), _>(include_str!("block_calculator.js"))?;
             ctx.eval::<(), _>(include_str!("layer_exporters.js"))?;
             ctx.eval::<(), _>(include_str!("chunks.js"))?;
             ctx.eval::<(), _>(include_str!("inverted.js"))?;

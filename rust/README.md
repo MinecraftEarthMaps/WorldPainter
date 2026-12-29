@@ -315,6 +315,12 @@ stage timings. The terrain factory returns `null` for missing tiles and
 chunks marked read-only or not present. The platform determines the
 chunk format and whether biome writes use 2D IDs, 3D IDs or names.
 
+Scripts can call `org.pepsoft.worldpainter.exporting.BlockPropertiesCalculator`
+directly. Use `firstPass(chunk)` to initialise a generated chunk and obtain
+its vertical bounds. For edits, supply a Minecraft-coordinate `Box` to
+`setDirtyArea` and call `firstPass()`. Repeat `secondPass()` until it returns
+false, then call `finalise()` to finish the original area.
+
 Scripts can wrap a chunk or world in `InvertedChunk` or `InvertedWorld`.
 Both constructors take the source, the ceiling offset in blocks and the
 platform. The wrappers keep the source build limits and reflect writes

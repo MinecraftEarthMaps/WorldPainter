@@ -1075,19 +1075,17 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
     const Mirrored=types.get(root+"objects.MirroredObject"), Rotated=types.get(root+"objects.RotatedObject");
     const ArrayList=types.get("java.util.ArrayList");
     contract(exporting+"Fixup",type=>typeof type?.prototype?.fixup==="function");
+    const propertyFlags=__blockCalculatorBindings({register,exporting,Material,platformBindings});
+    delete globalThis.__blockCalculatorBindings;
     const finishFixup=__finishFixup;
     delete globalThis.__finishFixup;
     function finishObject(world,platform,options,settings,object,x,y,z) {
         const o=object.getOffset(), size=object.getDimensions();
         const lo=[x+o.x|0,y+o.y|0,z+o.z|0], hi=lo.map((v,i)=>v+[size.x,size.y,size.z][i]-1|0);
         const min=world.getMinHeight(), max=world.getMaxHeight();
-        const skip=new Set(Array.from(options?.getStepsToSkip() ?? [],String));
         const s=settings instanceof JavaExportSettings ? settings : new JavaExportSettings();
-        const properties=settings instanceof (types.get(exporting+"BlockBasedExportSettings"));
-        const lighting=properties && !skip.has("LIGHTING") && platform.capabilities.contains(Capability.PRECALCULATED_LIGHT);
-        const sky=lighting && settings.isCalculateSkyLight(), block=lighting && settings.isCalculateBlockLight();
-        const distance=properties && !skip.has("LEAVES") && platform.capabilities.contains(Capability.LEAF_DISTANCES)
-            && settings.isCalculateLeafDistance();
+        const {sky,block,distance}=settings instanceof (types.get(exporting+"BlockBasedExportSettings"))
+            ? propertyFlags(platform,options,settings) : {sky:false,block:false,distance:false};
         const version=platform.getAttribute(DefaultPlugin.ATTRIBUTE_EXPORT_DATA_VERSION) ?? 0;
         const ids=new Map(), palette=[];
         finishFixup({
