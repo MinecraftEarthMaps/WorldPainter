@@ -11,8 +11,8 @@ use crate::{
     world_io::{ProjectDimension, World2},
 };
 use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 mod heights;
@@ -38,9 +38,30 @@ pub(crate) fn base_height(s: &crate::object_stream::Stream, factory: Handle) -> 
 }
 
 pub(crate) struct Master {
-    pub source: Dimension,
+    source: Dimension,
+    fringe: BTreeSet<(i32, i32)>,
     layers: BTreeMap<Layer, bool>,
     factory: HeightMapTileFactory,
+    theme_seed: i64,
+    tiles: Mutex<VecDeque<CachedTile>>,
+}
+
+// RODelegatingDimension caches tiles through soft references. Bound the
+// retained set here while letting active region views own their tiles.
+struct CachedTile {
+    coords: (i32, i32),
+    detail: Option<Arc<Tile>>,
+    result: Arc<OnceLock<Arc<Tile>>>,
+}
+impl CachedTile {
+    fn matches(&self, coords: (i32, i32), detail: Option<&Arc<Tile>>) -> bool {
+        self.coords == coords
+            && match (&self.detail, detail) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+    }
 }
 
 pub(crate) struct HeightMapTileFactory {
@@ -87,7 +108,11 @@ impl World2 {
             .filter(|(_, h)| s.int(*h, "discrete", 0) != 0)
             .map(|(l, _)| *l)
             .collect();
-        let layers = source
+        // AbstractWorldExporter constructs ScaledDimension before calling
+        // setupDimensionForExport. ScalingHelper snapshots the original layer
+        // keys, but reads the live tiles after CombinedLayer.apply.
+        let layers = project
+            .dimension
             .tiles()
             .flat_map(|t| t.layers())
             .map(|l| {
@@ -97,10 +122,29 @@ impl World2 {
                 )
             })
             .collect();
+        // ScalingHelper rounds the last block through a float. At large
+        // coordinates this can include the first tile of the next square.
+        // Only store that extra fringe, keeping ordinary 16x16 spans implicit.
+        let mut fringe = BTreeSet::new();
+        let last = |n: i32| (((n * 128 + 127) as f32 * 16.) as i32) >> 7;
+        for tile in source.tiles() {
+            let (x, y) = (tile.x * 16, tile.y * 16);
+            let (x1, y1) = (last(tile.x), last(tile.y));
+            if x1 >= x + 16 {
+                fringe.extend((y..=y1).map(|ty| (x1, ty)));
+            }
+            if y1 >= y + 16 {
+                fringe.extend((x..=x1).map(|tx| (tx, y1)));
+            }
+        }
+        fringe.retain(|&(x, y)| source.tile(x >> 4, y >> 4).is_none());
         d.master = Some(Arc::new(Master {
             source,
+            fringe,
             layers,
             factory,
+            theme_seed: crate::random::Random::unseeded().next_long(),
+            tiles: Mutex::default(),
         }));
         Ok(())
     }
@@ -118,9 +162,11 @@ struct Axis {
     delta: f64,
 }
 impl Axis {
-    fn tile(tile: i32) -> [Self; 128] {
-        let origin = tile * 8;
-        std::array::from_fn(|i| {
+    fn tile(tile: i32) -> ([Self; 128], Vec<i32>) {
+        // The float conversion can collapse adjacent taps or round beyond
+        // the usual two-block apron. Index the actual sampled coordinates.
+        let mut samples = Vec::with_capacity(13);
+        let axis = std::array::from_fn(|i| {
             let scaled = (tile * 128 + i as i32) as f32 / 16.;
             let shifted = if scaled == 0. {
                 0.
@@ -131,26 +177,40 @@ impl Axis {
             // getExtHeight takes float arguments even for integer taps.
             let taps = std::array::from_fn(|k| {
                 let sample = (floor + k as i32 - 1) as f32 as i32;
-                (sample - origin + 2) as usize
+                samples
+                    .iter()
+                    .position(|&n| n == sample)
+                    .unwrap_or_else(|| {
+                        samples.push(sample);
+                        samples.len() - 1
+                    })
             });
             Self {
                 scaled,
                 taps,
                 delta: (shifted - floor as f32) as f64,
             }
-        })
+        });
+        (axis, samples)
     }
 }
-// Eight master samples per tile plus the bicubic apron on both sides.
-struct Grid([[f64; 13]; 13]);
+struct Grid {
+    values: Vec<f64>,
+    stride: usize,
+}
 impl Grid {
-    fn new(x: i32, y: i32, f: impl Fn(i32, i32) -> f64) -> Self {
-        Self(std::array::from_fn(|i| {
-            std::array::from_fn(|j| f(x + i as i32 - 2, y + j as i32 - 2))
-        }))
+    fn new(xs: &[i32], ys: &[i32], f: impl Fn(i32, i32) -> f64) -> Self {
+        let mut values = Vec::with_capacity(xs.len() * ys.len());
+        for &x in xs {
+            values.extend(ys.iter().map(|&y| f(x, y)));
+        }
+        Self {
+            values,
+            stride: ys.len(),
+        }
     }
     fn sample(&self, x: Axis, y: Axis) -> f64 {
-        let at = |i: usize, j: usize| self.0[x.taps[i]][y.taps[j]];
+        let at = |i: usize, j: usize| self.values[x.taps[i] * self.stride + y.taps[j]];
         let corners = [at(1, 1), at(2, 1), at(1, 2), at(2, 2)];
         let low = corners.into_iter().fold(f64::INFINITY, f64::min);
         let high = corners.into_iter().fold(f64::NEG_INFINITY, f64::max);
@@ -160,18 +220,55 @@ impl Grid {
 }
 
 impl Master {
+    pub fn present(&self, x: i32, y: i32) -> bool {
+        self.source.tile(x >> 4, y >> 4).is_some() || self.fringe.contains(&(x, y))
+    }
+    pub fn coords(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
+        self.source
+            .tiles()
+            .flat_map(|t| {
+                (0..16).flat_map(move |x| (0..16).map(move |y| (t.x * 16 + x, t.y * 16 + y)))
+            })
+            .chain(self.fringe.iter().copied())
+    }
     pub fn has_layer(&self, l: Layer) -> bool {
         self.layers.contains_key(&l)
             || self.factory.theme.contains(l)
             || l == FLOOD_WITH_LAVA && self.factory.lava
     }
     pub fn flatten(&self, tx: i32, ty: i32, detail: Option<&Arc<Tile>>) -> Arc<Tile> {
+        let coords = (tx, ty);
+        let result = {
+            let mut cache = self.tiles.lock().unwrap();
+            let entry = if let Some(index) = cache.iter().position(|e| e.matches(coords, detail)) {
+                cache.remove(index).unwrap()
+            } else {
+                // One region view covers up to 10 x 10 tiles including margins.
+                if cache.len() >= 128 {
+                    cache.pop_front();
+                }
+                CachedTile {
+                    coords,
+                    detail: detail.cloned(),
+                    result: Arc::default(),
+                }
+            };
+            let result = Arc::clone(&entry.result);
+            cache.push_back(entry);
+            result
+        };
+        // Only contenders for this tile wait while it is being generated.
+        Arc::clone(result.get_or_init(|| self.build_tile(tx, ty, detail)))
+    }
+
+    fn build_tile(&self, tx: i32, ty: i32, detail: Option<&Arc<Tile>>) -> Arc<Tile> {
         let d = &self.source;
         let (min, max) = d.build_limits();
         let mut t = Tile::new(tx, ty, min, max);
         let (x0, y0) = (tx * 8, ty * 8);
-        let (xs, ys) = (Axis::tile(tx), Axis::tile(ty));
-        let heights = Grid::new(x0, y0, |x, y| {
+        let (xs, x_samples) = Axis::tile(tx);
+        let (ys, y_samples) = Axis::tile(ty);
+        let heights = Grid::new(&x_samples, &y_samples, |x, y| {
             if let Some((tile, u, v)) = d.at(x, y) {
                 return tile.height(u, v) as f64;
             }
@@ -185,11 +282,17 @@ impl Master {
             .layers
             .iter()
             .map(|(&l, &discrete)| {
-                let grid = (!discrete).then(|| Grid::new(x0, y0, |x, y| d.value(l, x, y) as f64));
+                let grid = (!discrete)
+                    .then(|| Grid::new(&x_samples, &y_samples, |x, y| d.value(l, x, y) as f64));
                 (l, grid)
             })
             .collect();
-        let mut rng = crate::random::Random::unseeded();
+        // SimpleTheme uses an unseeded Random for fractional bit strengths.
+        // Replay this tile's draws after eviction, independent of worker order.
+        let seed = self.theme_seed
+            ^ (tx as i64).wrapping_mul(341873128712)
+            ^ (ty as i64).wrapping_mul(132897987541);
+        let mut rng = crate::random::Random::new(seed);
         // ScalingHelper.createScaledTile runs the entire theme in factory
         // order before overlaying any saved layer, including chunk-wide bits.
         for (u, a) in xs.iter().enumerate() {

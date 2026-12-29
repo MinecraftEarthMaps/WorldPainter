@@ -117,20 +117,13 @@ impl Dimension {
             || self.master.as_ref().is_some_and(|m| m.has_layer(l))
     }
     pub(crate) fn present(&self, x: i32, y: i32) -> bool {
-        self.tiles.contains_key(&(x, y))
-            || self
-                .master
-                .as_ref()
-                .is_some_and(|m| m.source.tile(x >> 4, y >> 4).is_some())
+        self.tiles.contains_key(&(x, y)) || self.master.as_ref().is_some_and(|m| m.present(x, y))
     }
     pub(crate) fn coords(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
         self.tiles.keys().copied().chain(
             self.master
                 .iter()
-                .flat_map(|m| m.source.tiles())
-                .flat_map(|t| {
-                    (0..16).flat_map(move |x| (0..16).map(move |y| (t.x * 16 + x, t.y * 16 + y)))
-                })
+                .flat_map(|m| m.coords())
                 .filter(|pos| !self.tiles.contains_key(pos)),
         )
     }
@@ -171,7 +164,7 @@ impl Dimension {
             return;
         }
         let detail = self.tiles.get(&(x, y));
-        if master.source.tile(x >> 4, y >> 4).is_some() {
+        if master.present(x, y) {
             view.tiles.insert((x, y), master.flatten(x, y, detail));
         } else if let Some(t) = detail {
             view.tiles.insert((x, y), t.clone());
