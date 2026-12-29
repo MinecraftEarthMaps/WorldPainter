@@ -12,7 +12,10 @@ use crate::{
 
 pub(crate) fn settings(s: &Stream, h: Handle, roof: bool) -> Result<Vec<(Handle, Handle)>> {
     if !roof && s.int(h, "wpVersion", 0) < 2 {
-        return s.entries(s.reference(h, "floorLayers"));
+        let legacy = s.reference(h, "floorLayers");
+        if legacy != Handle::default() {
+            return s.entries(legacy);
+        }
     }
     let field = if roof {
         "orderedRoofLayers"
@@ -104,12 +107,9 @@ impl Decorations {
     ) -> Result<Self> {
         let s = &w.stream;
         let mut out = Self {
-            flood: s.int(h, "floodLevel", i32::MIN),
+            flood: flood_level(s, h),
             ..Default::default()
         };
-        if s.int(h, "wpVersion", 0) < 1 && out.flood == 0 {
-            out.flood = i32::MIN;
-        }
         for roof in [false, true] {
             if !roof && custom {
                 continue;

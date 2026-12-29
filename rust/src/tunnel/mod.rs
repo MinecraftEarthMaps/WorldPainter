@@ -25,6 +25,16 @@ use std::{
 };
 type First = Vec<Box<dyn FirstPassLayerExporter>>;
 type Second = Vec<Box<dyn SecondPassLayerExporter>>;
+// TunnelLayer.readObject predates negative build heights. In those
+// projects a zero flood level meant the tunnel was dry.
+fn flood_level(s: &Stream, h: Handle) -> i32 {
+    let level = s.int(h, "floodLevel", i32::MIN);
+    if s.int(h, "wpVersion", 0) < 1 && level == 0 {
+        i32::MIN
+    } else {
+        level
+    }
+}
 struct Tunnel {
     shape: Arc<Shape>,
     first: First,

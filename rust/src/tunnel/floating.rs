@@ -16,7 +16,11 @@ impl Floating {
         volume_biomes: bool,
     ) -> Self {
         let above = if volume_biomes && s.int(h, "applyBiomesAboveGround", 0) != 0 {
-            s.int(h, "biomeHeightAboveGround", 16)
+            if s.int(h, "wpVersion", 0) < 5 {
+                16
+            } else {
+                s.int(h, "biomeHeightAboveGround", 16)
+            }
         } else {
             0
         };

@@ -35,7 +35,12 @@ impl Carve {
         };
         let wall = material("wallMaterial")?;
         let roof = material("roofMaterial")?;
-        let fill = match s.string_field(h, "fillMode").unwrap_or("AIR") {
+        let mode = if s.int(h, "wpVersion", 0) < 3 {
+            "AIR"
+        } else {
+            s.string_field(h, "fillMode").unwrap_or("AIR")
+        };
+        let fill = match mode {
             "AIR" => MixedMaterial::simple(p.materials().air),
             "CAVE_AIR" if version <= 1343 => MixedMaterial::simple(p.materials().air),
             "CAVE_AIR" => MixedMaterial::simple(p.intern("cave_air")?),
@@ -43,16 +48,12 @@ impl Carve {
             "MIXED_MATERIAL" => MixedMaterial::load(s, s.reference(h, "fillMaterial"), seed, p)?,
             other => return Err(format!("unsupported tunnel fill {other}").into()),
         };
-        let mut flood = s.int(h, "floodLevel", i32::MIN);
-        if s.int(h, "wpVersion", 0) < 1 && flood == 0 {
-            flood = i32::MIN;
-        }
         Ok(Self {
             floor,
             wall,
             roof,
             fill,
-            flood,
+            flood: flood_level(s, h),
             // TunnelLayerExporter uses WATER/LAVA in the cavity, but
             // STATIONARY_WATER/STATIONARY_LAVA at the bottomless floor.
             flowing: if p.numbered() {
