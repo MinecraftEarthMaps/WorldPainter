@@ -78,7 +78,17 @@ impl Renderer<'_> {
         blocks.sort_unstable_by_key(|(pos, _)| *pos);
         Some(blocks)
     }
-    pub fn room(&self, o: &Object, place: Placement) -> bool {
+    // Both isRoom and renderObject read the transformed WPObject. A state
+    // discriminator can change the collision flags when a block is turned.
+    fn transformed(&mut self, raw: MaterialId, t: Transform) -> Result<MaterialId> {
+        if let Some(&id) = self.cache.get(&(raw, t)) {
+            return Ok(id);
+        }
+        let id = t.material(self.p, raw, self.p.numbered())?;
+        self.cache.insert((raw, t), id);
+        Ok(id)
+    }
+    pub fn room(&mut self, o: &Object, place: Placement) -> Result<bool> {
         let (min, max) = self.d.base().build_limits();
         let floor = min + i32::from(!self.d.base().bottomless);
         let top = i64::from(place.anchor[2]) + i64::from(o.offset[2]) + i64::from(o.size[2]) - 1;
@@ -95,17 +105,17 @@ impl Renderer<'_> {
                 .block(o.size.map(|n| n - 1), o.offset, place.anchor)
                 .is_none()
         {
-            return false;
+            return Ok(false);
         }
         let mode = o.attr("collisionMode", 2);
         if !place.floating && mode == 3 {
-            return true;
+            return Ok(true);
         }
         let collide_floor = !o.flag("spawnOnWater.noCollide", false);
         // Only random blocks make collision traversal order observable.
         let ordered = if o.blocks.iter().any(|b| !b.choices.is_empty()) {
             let Some(v) = Self::ordered_blocks(o, place) else {
-                return false;
+                return Ok(false);
             };
             Some(v)
         } else {
@@ -116,21 +126,21 @@ impl Renderer<'_> {
                 Some(blocks) => (Some(blocks[i].0), blocks[i].1),
                 None => (None, original),
             };
-            let material = b.sample();
+            let material = self.transformed(b.sample(), place.transform)?;
             if self.p.properties(material).very_insubstantial {
                 continue;
             }
             let Some([x, y, z]) =
                 position.or_else(|| place.transform.block(b.pos, o.offset, place.anchor))
             else {
-                return false;
+                return Ok(false);
             };
             if z < floor || z >= max {
-                return false;
+                return Ok(false);
             }
             if z <= self.d.int_height_at(x, y).unwrap_or(i32::MIN) {
                 if place.floating && collide_floor {
-                    return false;
+                    return Ok(false);
                 }
                 continue;
             }
@@ -145,7 +155,7 @@ impl Renderer<'_> {
             } else {
                 !props.very_insubstantial
             } {
-                return false;
+                return Ok(false);
             }
             if SIDES.iter().any(|&(dx, dy, _, _)| {
                 connects(
@@ -154,10 +164,10 @@ impl Renderer<'_> {
                     self.id([x.wrapping_add(dx), y.wrapping_add(dy), z]),
                 )
             }) {
-                return false;
+                return Ok(false);
             }
         }
-        true
+        Ok(true)
     }
     fn write(&mut self, o: &Object, [x, y, z]: Point, mut id: MaterialId) -> Result<()> {
         let old = self.id([x, y, z]);
@@ -233,13 +243,7 @@ impl Renderer<'_> {
             if z < floor || z >= max {
                 continue;
             }
-            let mut id = if let Some(&id) = self.cache.get(&(raw, t)) {
-                id
-            } else {
-                let id = t.material(self.p, raw, self.p.numbered())?;
-                self.cache.insert((raw, t), id);
-                id
-            };
+            let mut id = self.transformed(raw, t)?;
             if o.replace == Some(id) {
                 id = self.p.materials().air;
             }

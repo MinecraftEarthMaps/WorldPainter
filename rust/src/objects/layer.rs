@@ -180,7 +180,7 @@ impl Bo2LayerExporter {
             floating: false,
             transform: Transform::pick(o, &mut rng),
         };
-        if w.room(o, place) {
+        if w.room(o, place)? {
             if w.fits_exported_area(o, place) {
                 w.render(o, place)?;
             } else {
@@ -314,7 +314,7 @@ impl SecondPassLayerExporter for Bo2LayerExporter {
                     let Some(place) = Self::placement(&w, o, x, y, &mut rng) else {
                         continue;
                     };
-                    if !w.room(o, place) {
+                    if !w.room(o, place)? {
                         continue;
                     }
                     if w.fits_exported_area(o, place) {
@@ -395,7 +395,7 @@ impl ObjectFixup {
             cache,
             wet_leaves: self.wet_leaves,
         };
-        if !w.room(&self.object, self.place) {
+        if !w.room(&self.object, self.place)? {
             return Ok(false);
         }
         let (lo, hi) = self.bounds()?;
