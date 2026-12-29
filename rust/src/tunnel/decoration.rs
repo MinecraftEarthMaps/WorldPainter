@@ -205,7 +205,6 @@ impl Decorations {
                         .values()
                         .map(|c| (c.nbt.entities.len(), c.nbt.block_entities.len())),
                 );
-                flip(r, p)?;
             }
             for c in columns.iter().chain(&neighbours) {
                 if let Some((t, u, v)) = view.at_mut(c.x, c.y) {
@@ -215,44 +214,47 @@ impl Decorations {
                     }
                 }
             }
-            for c in &columns {
-                let (x, y) = (c.x, c.y);
-                let z = if roof { c.roof } else { c.floor + 1 };
-                let pos = [x, y, if roof { axis - z } else { z }];
-                for item in list.iter_mut() {
-                    if z < item.min || z > item.max {
-                        continue;
-                    }
-                    let strength = if let Some(noise) = &item.variation {
-                        (item.level as f64 + noise.variation(x, y, z as f32) + 0.5)
-                            .floor()
-                            .clamp(0., 100.) as i32
-                    } else {
-                        item.level
-                    };
-                    if strength <= 0 {
-                        continue;
-                    }
-                    let seed = d.seed().wrapping_add(
-                        x as i64 + y as i64 * 4099 + pos[2] as i64 * 65537 + item.hash,
-                    );
-                    match &mut item.kind {
-                        Kind::Cover(l) => l.incidental(&view, r, p, pos),
-                        Kind::Trees(l) => l.incidental(&view, r, p, pos, strength)?,
-                        Kind::Plants(l) => l.incidental(&view, r, p, pos, strength, seed)?,
-                        Kind::Objects(l) => {
-                            l.incidental(&view, r, p, pos, strength, seed)?;
-                            // AbstractTunnelLayerExporter appends each fixup immediately.
-                            // A later column may overlap an earlier object from another layer.
-                            if !roof {
-                                l.take_objects(&mut self.fixups);
+            let mut render = |r: &mut Region, p: &mut NamedPalette| -> Result<()> {
+                for c in &columns {
+                    let (x, y) = (c.x, c.y);
+                    let z = if roof { c.roof } else { c.floor + 1 };
+                    let pos = [x, y, if roof { axis - z } else { z }];
+                    for item in list.iter_mut() {
+                        if z < item.min || z > item.max {
+                            continue;
+                        }
+                        let strength = if let Some(noise) = &item.variation {
+                            (item.level as f64 + noise.variation(x, y, z as f32) + 0.5)
+                                .floor()
+                                .clamp(0., 100.) as i32
+                        } else {
+                            item.level
+                        };
+                        if strength <= 0 {
+                            continue;
+                        }
+                        let seed = d.seed().wrapping_add(
+                            x as i64 + y as i64 * 4099 + pos[2] as i64 * 65537 + item.hash,
+                        );
+                        match &mut item.kind {
+                            Kind::Cover(l) => l.incidental(&view, r, p, pos),
+                            Kind::Trees(l) => l.incidental(&view, r, p, pos, strength)?,
+                            Kind::Plants(l) => l.incidental(&view, r, p, pos, strength, seed)?,
+                            Kind::Objects(l) => {
+                                l.incidental(&view, r, p, pos, strength, seed)?;
+                                // AbstractTunnelLayerExporter appends each fixup immediately.
+                                // A later column may overlap an earlier object from another layer.
+                                if !roof {
+                                    l.take_objects(&mut self.fixups);
+                                }
                             }
                         }
                     }
                 }
-            }
+                Ok(())
+            };
             if roof {
-                flip(r, p)?;
+                r.inverted_view(axis, p, render)?;
                 for (chunk, initial) in r.chunks.values_mut().zip(counts) {
                     crate::ceiling::flip_entities(chunk, axis, initial);
                 }
@@ -261,6 +263,8 @@ impl Decorations {
                         o.discard_fixups();
                     }
                 }
+            } else {
+                render(r, p)?;
             }
         }
         Ok(())
@@ -276,23 +280,4 @@ impl Decorations {
     pub fn discard(&mut self) {
         self.fixups.clear();
     }
-}
-fn flip(r: &mut Region, p: &mut NamedPalette) -> Result<()> {
-    let mut ids = Vec::with_capacity(p.state_count());
-    for i in 0..p.state_count() {
-        let id = i as u16;
-        ids.push(match crate::ceiling::inversion(p.state(id), p.numbered()) {
-            Some(target) => p.intern(&target)?,
-            None => id,
-        });
-    }
-    for c in r.chunks.values_mut() {
-        for col in &mut c.columns {
-            col.reverse();
-            for id in col {
-                *id = ids[*id as usize];
-            }
-        }
-    }
-    Ok(())
 }

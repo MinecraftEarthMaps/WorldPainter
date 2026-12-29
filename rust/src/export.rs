@@ -14,7 +14,28 @@ use std::{
 };
 
 pub type Coordinates = (i32, i32);
+// InvertedWorld reads through the original region. Store only writes in
+// roof coordinates so later decorations can see newly interned states too.
+struct InvertedWorld {
+    axis: i32,
+    materials: Vec<MaterialId>,
+    writes: std::collections::HashMap<[i32; 3], MaterialId>,
+}
+impl InvertedWorld {
+    fn extend(&mut self, palette: &mut NamedPalette) -> Result<()> {
+        for i in self.materials.len()..palette.state_count() {
+            let id = i as MaterialId;
+            let inverted = match crate::ceiling::inversion(palette.state(id), palette.numbered()) {
+                Some(state) => palette.intern(&state)?,
+                None => id,
+            };
+            self.materials.push(inverted);
+        }
+        Ok(())
+    }
+}
 pub struct Region {
+    inverted: Option<Box<InvertedWorld>>,
     pub coords: Coordinates,
     /// WorldPainter XY anchors and inclusive bounds for objects placed during fixups.
     pub object_fixups: Vec<([i32; 2], [i32; 4])>,
@@ -22,17 +43,59 @@ pub struct Region {
     pub chunks: BTreeMap<Coordinates, Chunk>,
 }
 impl Region {
+    pub fn new(coords: Coordinates) -> Self {
+        Self {
+            coords,
+            chunks: BTreeMap::new(),
+            object_fixups: Vec::new(),
+            inverted: None,
+        }
+    }
+    pub(crate) fn inverted_view(
+        &mut self,
+        axis: i32,
+        p: &mut NamedPalette,
+        render: impl FnOnce(&mut Self, &mut NamedPalette) -> Result<()>,
+    ) -> Result<()> {
+        let mut view = Box::new(InvertedWorld {
+            axis,
+            materials: Vec::new(),
+            writes: Default::default(),
+        });
+        view.extend(p)?;
+        self.inverted = Some(view);
+        let result = render(self, p);
+        let mut view = self.inverted.take().unwrap();
+        result?;
+        view.extend(p)?;
+        for ([x, y, z], id) in view.writes {
+            self.set_block(x, y, axis - z, view.materials[id as usize]);
+        }
+        Ok(())
+    }
     /// WorldPainter uses horizontal X/Y coordinates and vertical Z.
     pub fn block(&self, x: i32, y: i32, z: i32) -> Option<MaterialId> {
         let c = self.chunks.get(&(x >> 4, y >> 4))?;
         if !(c.min..c.max).contains(&z) {
             return None;
         }
-        Some(c.material((x & 15) as usize, z, (y & 15) as usize))
+        let read = |height| c.material((x & 15) as usize, height, (y & 15) as usize);
+        Some(if let Some(view) = &self.inverted {
+            view.writes
+                .get(&[x, y, z])
+                .copied()
+                .unwrap_or_else(|| view.materials[read(view.axis - z) as usize])
+        } else {
+            read(z)
+        })
     }
     pub fn set_block(&mut self, x: i32, y: i32, z: i32, id: MaterialId) {
         if let Some(c) = self.chunks.get_mut(&(x >> 4, y >> 4)) {
             if (c.min..c.max).contains(&z) {
+                if let Some(view) = &mut self.inverted {
+                    view.writes.insert([x, y, z], id);
+                    return;
+                }
                 c.columns[((x & 15) + 16 * (y & 15)) as usize][(z - c.min) as usize] = id;
             }
         }
@@ -220,11 +283,7 @@ pub(crate) fn export_pipeline(
     let mut cache = std::collections::HashMap::new();
     let mut generated = Vec::new();
     for (index, (rx, rz)) in order.into_iter().enumerate() {
-        let mut region = Region {
-            coords: (rx, rz),
-            chunks: BTreeMap::new(),
-            object_fixups: Vec::new(),
-        };
+        let mut region = Region::new((rx, rz));
         let origin = |r: i32| {
             r.checked_mul(32)
                 .filter(|&v| v > i32::MIN && v <= i32::MAX - 32)
@@ -355,11 +414,7 @@ pub(crate) fn export_pipeline(
         if let Some(ready) = batches.remove(&index) {
             let store = staged.as_mut().expect("only staged regions queue fixups");
             for (coords, jobs) in ready {
-                let mut window = Region {
-                    coords,
-                    chunks: BTreeMap::new(),
-                    object_fixups: vec![],
-                };
+                let mut window = Region::new(coords);
                 let mut touched = HashSet::new();
                 // Reuse master terrain for the region and its usual object overhang.
                 let (x, y) = (coords.0 * 32, coords.1 * 32);
@@ -431,11 +486,7 @@ pub(crate) fn export_pipeline(
     }
     if let Some(mut store) = staged {
         for coords in generated {
-            let mut region = Region {
-                coords,
-                chunks: BTreeMap::new(),
-                object_fixups: vec![],
-            };
+            let mut region = Region::new(coords);
             let (x, y) = (coords.0 * 32, coords.1 * 32);
             store.load(&mut region, [x - 1, y - 1, x + 32, y + 32])?;
             save(&mut region, palette)?;
