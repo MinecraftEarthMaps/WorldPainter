@@ -9,11 +9,11 @@ use std::{
 };
 use zip::{write::SimpleFileOptions, ZipWriter};
 
-fn height_pack(path: &Path, platform: &str, min: i32, max: i32) -> Result<()> {
+fn height_pack(path: &Path, version: i32, min: i32, max: i32) -> Result<()> {
     let height = max - min;
-    let template=match platform{
-        "org.pepsoft.anvil.1.21.11"=>Some((94.1,include_str!("../../WorldPainter/WPCore/src/main/resources/org/pepsoft/worldpainter/datapack/1.21.11/overworld.json"))),
-        "org.pepsoft.anvil.26.1"=>Some((101.1,include_str!("../../WorldPainter/WPCore/src/main/resources/org/pepsoft/worldpainter/datapack/26.1/overworld.json"))),
+    let template=match version {
+        4671 => Some((94.1,include_str!("../../WorldPainter/WPCore/src/main/resources/org/pepsoft/worldpainter/datapack/1.21.11/overworld.json"))),
+        crate::world_export::MC_26_1 => Some((101.1,include_str!("../../WorldPainter/WPCore/src/main/resources/org/pepsoft/worldpainter/datapack/26.1/overworld.json"))),
         _=>None,
     };
     let (format, mut descriptor) = if let Some((version, template)) = template {
@@ -27,7 +27,7 @@ fn height_pack(path: &Path, platform: &str, min: i32, max: i32) -> Result<()> {
             serde_json::from_str(&text)?,
         )
     } else {
-        let light = if platform == "org.pepsoft.anvil.1.20.5" {
+        let light = if version == 3837 {
             json!({"type":"minecraft:uniform","min_inclusive":0,"max_inclusive":7})
         } else {
             json!({"type":"minecraft:uniform","value":{"min_inclusive":0,"max_inclusive":7}})
@@ -46,7 +46,7 @@ fn height_pack(path: &Path, platform: &str, min: i32, max: i32) -> Result<()> {
         )
     };
     let mut pack = format;
-    if platform == "org.pepsoft.anvil.1.17" {
+    if version == 2724 {
         pack["pack_format"] = json!(7);
         descriptor["infiniburn"] = json!("minecraft:infiniburn_overworld");
         descriptor["effects"] = json!("minecraft:overworld");
@@ -76,18 +76,16 @@ impl World2 {
         let s = &self.stream;
         let path = dir.join("datapacks");
 
-        let platform = s
-            .string_field(s.reference(self.source, "platform"), "id")
-            .unwrap_or("org.pepsoft.mcregion");
-        let defaults = match platform {
-            "org.pepsoft.anvil.1.13" | "org.pepsoft.anvil.1.17" => (0, 256),
-            _ => (-64, 320),
+        // JavaLevel.save checks the resolved level data version. Through
+        // 1.17 only a nonstandard maximum triggers a height pack.
+        let version = self.export_version()?;
+        let required = match version {
+            0 | 1343 => false,
+            2230 | 2724 => limits.1 != 256,
+            _ => limits != (-64, 320),
         };
-        if limits != defaults
-            && platform != "org.pepsoft.anvil"
-            && platform != "org.pepsoft.mcregion"
-        {
-            height_pack(&path, platform, limits.0, limits.1)?;
+        if required {
+            height_pack(&path, version, limits.0, limits.1)?;
         }
         // Serialized File paths can refer to arbitrary files on the exporting host.
         // Resolve only against files supplied by the caller, including for Windows projects.

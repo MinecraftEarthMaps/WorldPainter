@@ -19,7 +19,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-const MC_26_1: i32 = 4786;
+pub(crate) const MC_26_1: i32 = 4786;
 
 fn write_nbt(path: &Path, tag: &Value) -> Result<()> {
     let mut gz = GzEncoder::new(File::create(path)?, Compression::default());
