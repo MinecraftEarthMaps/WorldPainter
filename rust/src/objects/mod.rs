@@ -224,7 +224,11 @@ impl Object {
             object.tile_entity(s, item, [0; 3])?;
         }
         for item in s.list(s.reference(h, "entities"))? {
-            let data = s.array(item, "relPos", b'D')?;
+            let data = if s.reference(item, "relPos") == Handle::default() {
+                &[0u8; 24][..]
+            } else {
+                s.array(item, "relPos", b'D')?
+            };
             if data.len() != 24 {
                 return Err("invalid relative entity position".into());
             }
@@ -257,3 +261,4 @@ impl Object {
         Ok(())
     }
 }
+pub mod transform;

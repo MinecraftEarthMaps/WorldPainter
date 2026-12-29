@@ -1,0 +1,182 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! MirroredObject followed by RotatedObject. Coordinates are relative to the
+//! placement anchor, so the same transform also accounts for the object offset.
+use super::{Object, Point};
+use crate::random::Random;
+use fastnbt::Value;
+
+#[derive(Clone, Copy, Debug, Hash, Eq, PartialEq)]
+pub enum Mirror {
+    None,
+    X,
+    Y,
+}
+#[derive(Clone, Copy, Debug, Hash, Eq, PartialEq)]
+pub struct Transform {
+    pub mirror: Mirror,
+    pub turns: i32,
+}
+const SIDES: [&str; 4] = ["north", "east", "south", "west"];
+impl Transform {
+    pub fn pick(o: &Object, rng: &mut Random) -> Self {
+        let both = o.flag("randomRotation", true);
+        let mirror = if (both || o.flag("randomMirroringOnly", false)) && rng.next(1) != 0 {
+            if !both && rng.next(1) != 0 {
+                Mirror::Y
+            } else {
+                Mirror::X
+            }
+        } else {
+            Mirror::None
+        };
+        let turns = if both || o.flag("randomRotationOnly", false) {
+            rng.bounded(4)
+        } else {
+            0
+        };
+        Self { mirror, turns }
+    }
+    pub fn block(self, local: Point, offset: Point, anchor: Point) -> Option<Point> {
+        let [mut x, mut y, z] = std::array::from_fn(|i| i64::from(local[i]) + i64::from(offset[i]));
+        match self.mirror {
+            Mirror::X => x = -x,
+            Mirror::Y => y = -y,
+            _ => (),
+        }
+        for _ in 0..self.turns {
+            (x, y) = (-y, x);
+        }
+        Some([
+            (x + anchor[0] as i64).try_into().ok()?,
+            (y + anchor[1] as i64).try_into().ok()?,
+            (z + anchor[2] as i64).try_into().ok()?,
+        ])
+    }
+    pub fn position(self, local: [f64; 3], offset: Point, anchor: Point) -> [f64; 3] {
+        let [mut x, mut y, z] = std::array::from_fn(|i| local[i] + offset[i] as f64);
+        match self.mirror {
+            Mirror::X => x = 1. - x,
+            Mirror::Y => y = 1. - y,
+            _ => (),
+        }
+        for _ in 0..self.turns {
+            (x, y) = (1. - y, x);
+        }
+        [
+            x + anchor[0] as f64,
+            y + anchor[1] as f64,
+            z + anchor[2] as f64,
+        ]
+    }
+    fn angle(self, i: i32, units: i32) -> i32 {
+        let mirrored = match self.mirror {
+            Mirror::X => -i,
+            Mirror::Y => units / 2 - i,
+            Mirror::None => i,
+        };
+        (mirrored + self.turns * units / 4).rem_euclid(units)
+    }
+    fn side(self, name: &str) -> Option<&'static str> {
+        SIDES
+            .iter()
+            .position(|&s| s == name)
+            .map(|i| SIDES[self.angle(i as i32, 4) as usize])
+    }
+    fn shape(self, value: &str) -> String {
+        if let Some(side) = value.strip_prefix("ascending_").and_then(|s| self.side(s)) {
+            return format!("ascending_{side}");
+        }
+        if let Some((a, b)) = value.split_once('_') {
+            if let (Some(a), Some(b)) = (self.side(a), self.side(b)) {
+                return match (a, b) {
+                    ("east", "west") | ("west", "east") => "east_west".into(),
+                    ("north", "south") | ("south", "north") => "north_south".into(),
+                    ("east" | "west", _) => format!("{b}_{a}"),
+                    _ => format!("{a}_{b}"),
+                };
+            }
+            if self.mirror != Mirror::None
+                && matches!(a, "inner" | "outer")
+                && matches!(b, "left" | "right")
+            {
+                return format!("{a}_{}", if b == "left" { "right" } else { "left" });
+            }
+        }
+        value.into()
+    }
+    pub fn state(self, state: &str) -> String {
+        let Some((name, props)) = state.split_once('[') else {
+            return state.into();
+        };
+        let props = props.trim_end_matches(']');
+        let cardinal = SIDES
+            .iter()
+            .all(|s| props.split(',').any(|p| p.split('=').next() == Some(s)));
+        let mut fields = Vec::new();
+        for field in props.split(',') {
+            let Some((key, value)) = field.split_once('=') else {
+                continue;
+            };
+            let key = if cardinal {
+                self.side(key).unwrap_or(key)
+            } else {
+                key
+            };
+            let value = match key {
+                "facing" => self.side(value).unwrap_or(value).into(),
+                "axis" if self.turns % 2 == 1 => match value {
+                    "x" => "z",
+                    "z" => "x",
+                    _ => value,
+                }
+                .into(),
+                "rotation" => value
+                    .parse::<i32>()
+                    .ok()
+                    .filter(|i| (0..16).contains(i))
+                    .map(|i| self.angle(i, 16).to_string())
+                    .unwrap_or_else(|| value.into()),
+                "shape" => self.shape(value),
+                "type" | "hinge" if self.mirror != Mirror::None => match value {
+                    "left" => "right",
+                    "right" => "left",
+                    _ => value,
+                }
+                .into(),
+                _ => value.into(),
+            };
+            fields.push(format!("{key}={value}"));
+        }
+        fields.sort_unstable();
+        format!("{name}[{}]", fields.join(","))
+    }
+    pub fn entity(self, tag: &mut Value) {
+        let Value::Compound(fields) = tag else { return };
+        if let Some(Value::List(rot)) = fields.get_mut("Rotation") {
+            if let Some(Value::Float(yaw)) = rot.first_mut() {
+                let angle = match self.mirror {
+                    Mirror::X => -*yaw,
+                    Mirror::Y => 180. - *yaw,
+                    Mirror::None => *yaw,
+                };
+                *yaw = (angle + self.turns as f32 * 90.).rem_euclid(360.);
+            }
+        }
+        if self.mirror != Mirror::None {
+            if let Some(Value::List(motion)) = fields.get_mut("Motion") {
+                if let Some(Value::Double(v)) =
+                    motion.get_mut(if self.mirror == Mirror::X { 0 } else { 2 })
+                {
+                    *v = -*v;
+                }
+            }
+        }
+        for (key, values) in [("facing", [0, 1, 2, 3]), ("Facing", [3, 4, 2, 5])] {
+            if let Some(Value::Byte(v)) = fields.get_mut(key) {
+                if let Some(i) = values.iter().position(|n| n == v) {
+                    *v = values[self.angle(i as i32, 4) as usize];
+                }
+            }
+        }
+    }
+}
