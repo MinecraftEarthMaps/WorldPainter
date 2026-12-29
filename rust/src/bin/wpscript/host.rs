@@ -28,6 +28,7 @@ pub struct Host {
     worlds: Vec<World2>,
     terrain_biomes: wp_slope::dimension::TerrainBiomes,
     pub(super) inputs: super::inputs::Inputs,
+    outputs: project_io::Outputs,
     tile_frames: Vec<Option<(usize, wp_slope::dimension::TileFrame)>>,
     undo_frames: Vec<Option<(usize, wp_slope::world_io::undo::UndoFrame)>>,
     finishes: Vec<Option<super::finish::Finish>>,
@@ -313,6 +314,10 @@ impl Host {
         super::bitmap::transfer(image, rect, band, values, write)
     }
     pub fn release(&mut self, id: usize, kind: u8) {
+        if kind == 11 {
+            self.outputs.close(id);
+            return;
+        }
         if kind == 10 {
             self.inputs.close(id);
             return;
@@ -854,6 +859,18 @@ impl Host {
                     .map(|entry| entry.map(|e| e.path().to_string_lossy().into_owned()))
                     .collect::<std::io::Result<Vec<_>>>()?;
                 Ok(json!(names))
+            }
+            "openOutput" => Ok(json!(self.outputs.open(
+                string(&a[1])?,
+                a[2].as_array().ok_or("missing output options")?
+            )?)),
+            "closeOutput" => {
+                self.outputs.close(index(&a[1])?);
+                Ok(Value::Null)
+            }
+            "loadProjectInput" => {
+                let world = World2::load_script_stream(self.inputs.reader(index(&a[1])?)?)?;
+                Ok(self.add_project(world))
             }
             "openInput" => Ok(json!(self.inputs.open(string(&a[1])?)?)),
             "input" => self.inputs.command(index(&a[1])?, string(&a[2])?, &a[3]),
@@ -1649,9 +1666,7 @@ impl Host {
             }
             "getWorld" => {
                 let world = World2::load_script_file(reader(string(&a[1])?)?)?;
-                let result = json!({"index":self.worlds.len(),"name":world.name});
-                self.worlds.push(world);
-                Ok(result)
+                Ok(self.add_project(world))
             }
             "historyDefaults" => World2::history_defaults(),
             "worldHistory" => Ok(json!(self
@@ -2336,3 +2351,6 @@ mod tiles;
 
 #[path = "world_export.rs"]
 mod world_export;
+
+#[path = "project_io.rs"]
+pub(super) mod project_io;

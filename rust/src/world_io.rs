@@ -451,7 +451,14 @@ impl World2 {
     /// operations. Drop the duplicate Java tile buffers before exposing any
     /// object handles to the script host.
     pub fn load_script_file(input: impl Read + Seek) -> Result<Self> {
-        let mut world = Self::load_file(input)?;
+        Self::load_file(input)?.into_script_world()
+    }
+    /// WorldIO.load reads a GZIPInputStream at its current position.
+    pub fn load_script_stream(input: impl Read) -> Result<Self> {
+        Self::decode(Stream::read(GzDecoder::new(input))?, None)?.into_script_world()
+    }
+    fn into_script_world(mut self) -> Result<Self> {
+        let world = &mut self;
         world.restore_script_palettes()?;
         let s = &mut world.stream;
         for p in world.dimensions.values() {
@@ -473,7 +480,7 @@ impl World2 {
         s.retain_part(1, handles);
         s.roots = roots;
         s.trim_arena();
-        Ok(world)
+        Ok(self)
     }
     pub fn import_tile_seeds(&mut self, source: &World2, tile: &mut Tile) -> Result<()> {
         if tile.seeds != Handle::default() {

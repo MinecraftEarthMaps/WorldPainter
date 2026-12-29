@@ -310,6 +310,15 @@ impl ScriptModel {
         Self::generic(obj, Some(path), false)
     }
 
+    // A MinecraftWorldObject shares GenericObject's block representation
+    // during generation. Its non-transient Box is not Serializable, though.
+    pub fn volume(obj: GenericObject) -> Result<(Self, Info)> {
+        let (mut model, info) = Self::generic(obj, None, false)?;
+        model
+            .source
+            .set_field(model.root, "scriptWorldVolume", Number(1))?;
+        Ok((model, info))
+    }
     pub fn generic(obj: GenericObject, path: Option<String>, copy: bool) -> Result<(Self, Info)> {
         let mut source = Stream::empty();
         let root = source.generic_data(&obj, copy)?;

@@ -41,6 +41,73 @@ impl<'a> TilePayloads<'a> {
     }
 }
 impl Graph {
+    /// WorldIO.saveCompartmentalised, World2.save and Dimension.save.
+    /// Each entry has an independent ObjectOutputStream handle table.
+    fn write_archive(
+        &mut self,
+        world: &World2,
+        payloads: &TilePayloads,
+        out: impl Write,
+    ) -> Result<()> {
+        use zip::{write::SimpleFileOptions, ZipWriter};
+        let mut zip = ZipWriter::new_stream(out);
+        let options =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        zip.start_file("metadata.json", options)?;
+        let metadata = serde_json::json!({
+            "name":world.name,
+            "org.pepsoft.worldpainter.wp.version": self.s.text(self.get("version")?),
+            "org.pepsoft.worldpainter.wp.build": self.s.text(self.get("build")?),
+            "org.pepsoft.worldpainter.timestamp":chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.3f%:z").to_string()
+        });
+        serde_json::to_writer(&mut zip, &metadata)?;
+        zip.start_file("world-data.bin", options)?;
+        let null = Ref(Handle::default());
+        self.s
+            .set_field(world.source, "dimensionsByAnchor", null.clone())?;
+        self.s.set_field(world.source, "dimensions", null.clone())?;
+        self.s.write_part(&mut zip, &[world.source])?;
+        for (anchor, project) in &world.dimensions {
+            let mut path = format!("{} {}", anchor.dim, anchor.role);
+            if anchor.invert {
+                path.push_str(" CEILING");
+            }
+            if anchor.id != 0 {
+                path.push_str(&format!(" {}", anchor.id));
+            }
+            let h = project.source;
+            let mut tiles = BTreeMap::new();
+            for (_, tile) in self.s.entries(self.s.reference(h, "tiles"))? {
+                let xy = (self.s.int(tile, "x", 0), self.s.int(tile, "y", 0));
+                tiles.insert(xy, tile);
+            }
+            self.s.set_field(h, "world", null.clone())?;
+            self.s.set_field(h, "tiles", null.clone())?;
+            zip.start_file(format!("{path}/dim-data.bin"), options)?;
+            self.s.write_part(&mut zip, &[h])?;
+            // Java writes empty lists for gaps inside the dimension bounds.
+            let x1 = self.s.int(h, "lowestX", i32::MAX) >> 2;
+            let x2 = self.s.int(h, "highestX", i32::MIN) >> 2;
+            let y1 = self.s.int(h, "lowestY", i32::MAX) >> 2;
+            let y2 = self.s.int(h, "highestY", i32::MIN) >> 2;
+            for rx in x1..=x2 {
+                for ry in y1..=y2 {
+                    let mut entries = Vec::with_capacity(16);
+                    for x in 0..4 {
+                        for y in 0..4 {
+                            if let Some(&tile) = tiles.get(&((rx << 2) | x, (ry << 2) | y)) {
+                                entries.push(tile);
+                            }
+                        }
+                    }
+                    zip.start_file(format!("{path}/region-data-{rx},{ry}.bin"), options)?;
+                    self.write_list(&mut zip, entries, &payloads.arrays)?;
+                }
+            }
+        }
+        zip.finish()?;
+        Ok(())
+    }
     fn point(&mut self, [x, y]: [i32; 2]) -> Result<Handle> {
         self.object(
             "java.awt.Point",
@@ -393,7 +460,16 @@ impl World2 {
         &self,
         out: impl Write,
         history: Option<&[serde_json::Value]>,
+        material: Option<&mut dyn FnMut(usize) -> Result<Option<Vec<u8>>>>,
+    ) -> Result<SaveCleanup> {
+        self.write_project(out, history, material, false)
+    }
+    pub fn write_project(
+        &self,
+        out: impl Write,
+        history: Option<&[serde_json::Value]>,
         mut material: Option<&mut dyn FnMut(usize) -> Result<Option<Vec<u8>>>>,
+        compartmentalised: bool,
     ) -> Result<SaveCleanup> {
         self.check_factory_save()?;
         let source = self.source;
@@ -519,6 +595,10 @@ impl World2 {
                 };
                 graph.combined_terrain(h, payload)?;
             }
+        }
+        if compartmentalised {
+            graph.write_archive(self, &payloads, out)?;
+            return Ok(payloads.cleanup);
         }
         let mut gzip = GzEncoder::new(out, Compression::default());
         graph

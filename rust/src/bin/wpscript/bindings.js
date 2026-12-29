@@ -16,6 +16,10 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     const call = (...args) => {
         const response = JSON.parse(__invoke(JSON.stringify(args)));
         if ("error" in response) {
+            if (args[0]==="saveWorld" && response.error.startsWith("java.io.NotSerializableException: ")) {
+                const cause=projectIO.ioError(new Error(response.error));
+                throw new ScriptException("I/O error saving file (message: "+cause.getMessage()+")",cause);
+            }
             if (["mapping","getWorld","getLayer","getTerrain","biomeId","createWorld","exportWorld","saveWorld","heightMap"].includes(args[0]))
                 throw new ScriptException(response.error);
             throw new Error(response.error);
@@ -1581,7 +1585,10 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     class DimensionSnapshot extends Dimension {
         getClass() { return DimensionSnapshot; }
     }
-    function wrapWorld({index}) {
+    function wrapWorld({index,metadata}) {
+        let header=metadata==null ? null : new HashMap(Object.entries(metadata));
+        if (header?.get(World2.METADATA_KEY_TIMESTAMP)!=null)
+            header.set(World2.METADATA_KEY_TIMESTAMP,new (types.get("java.util.Date"))(header.get(World2.METADATA_KEY_TIMESTAMP)));
         const props = call("worldProperties",index);
         let changes=0;
         const anchors = props.anchors.map(Anchor.from);
@@ -1605,6 +1612,8 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         }
         const world = {
             getName: () => props.name,
+            getMetadata: () => header,
+            setMetadata(value) { header=value; },
             getChangeNo() {
                 let total=changes+border.getChangeNo();
                 for (const d of dimensions.values()) total+=d.getChangeNo();
@@ -4768,6 +4777,8 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     platformBindings.register(types);
     undo.register(types);
     inputs.register(types);
+    const projectIO=__projectIO({call,types,File,Files,enumType,World2,worlds,syncWorld,savedHistory,customMaterials,wrapWorld});
+    delete globalThis.__projectIO;
     const beans=__propertyBindings({File,ArrayList,HashSet,types});
     delete globalThis.__propertyBindings;
     attributes.register(types,{equal:beans.equal,ArrayList,HashSet,HashMap,File,Point,JavaFloat});

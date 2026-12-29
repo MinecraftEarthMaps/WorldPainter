@@ -78,7 +78,7 @@ fn sync(data: &Blocks, host: &mut Host, metadata: &str) -> Result<String> {
         Ok(String::new())
     } else {
         Ok(host
-            .add_model(ScriptModel::generic(obj, None, false)?)
+            .add_model(ScriptModel::volume(obj)?)
             .to_string())
     }
 }

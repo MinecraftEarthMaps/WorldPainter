@@ -186,6 +186,7 @@ fn run(args: Vec<String>, dir: String) -> Result<()> {
         globals.set("__loadScript", Func::from(load))?;
         let host = Rc::new(RefCell::new(host::Host::default()));
         inputs::install(&ctx, host.clone())?;
+        host::project_io::install(&ctx, host.clone())?;
         volume::register(&globals, host.clone())?;
         let exports = host.clone();
         globals.set(
@@ -324,6 +325,7 @@ fn run(args: Vec<String>, dir: String) -> Result<()> {
             ctx.eval::<(), _>(include_str!("attributes.js"))?;
             ctx.eval::<(), _>(include_str!("undo.js"))?;
             ctx.eval::<(), _>(include_str!("inputs.js"))?;
+            ctx.eval::<(), _>(include_str!("project_io.js"))?;
             ctx.eval::<(), _>(include_str!("operations.js"))?;
             ctx.eval::<(), _>(include_str!("bindings.js"))?;
             let name = Path::new(&script)

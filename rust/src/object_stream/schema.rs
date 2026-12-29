@@ -177,6 +177,21 @@ impl Graph {
         let h = self.object("java.util.ArrayList", &[("size", Number(n.into()))])?;
         self.custom(h, n.to_be_bytes().to_vec(), items.into_iter())
     }
+    // Archive region lists are entry-local. Drop their nodes immediately
+    // after writing so sparse dimensions need no persistent empty lists.
+    pub fn write_list(
+        &mut self,
+        out: impl std::io::Write,
+        entries: Vec<Handle>,
+        arrays: &HashMap<Handle, ArrayView<'_>>,
+    ) -> Result<()> {
+        let start = self.s.nodes.len();
+        let result = self
+            .list(entries)
+            .and_then(|list| self.s.write_with_arrays(out, &[list], arrays));
+        self.s.nodes.truncate(start);
+        result
+    }
     pub fn date(&mut self) -> Result<Handle> {
         let h = self.object("java.util.Date", &[])?;
         self.custom(
@@ -200,6 +215,13 @@ impl Graph {
     // owners, including world/dimension cycles and shared object providers.
     fn bind(&mut self, h: Handle) -> Result<()> {
         let name = self.s.class_name(h).ok_or("missing class")?.to_owned();
+        // Check only reachable objects. Removing the layer before saving
+        // must not reject a world just because the arena retains a model.
+        if name == "org.pepsoft.worldpainter.objects.GenericObject"
+            && self.s.number(h, "scriptWorldVolume") == Some(1)
+        {
+            return Err("java.io.NotSerializableException: org.pepsoft.util.Box".into());
+        }
         if name == "org.pepsoft.worldpainter.Platform" {
             let id = self
                 .s

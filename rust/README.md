@@ -140,10 +140,11 @@ Scripts can also render into a `MinecraftWorldObject` bounded by a
 coordinates. The object uses WorldPainter X/Y/height coordinates. Unedited
 columns share their initial blocks in Rust. As in WPCore, null cells are
 unmasked and explicit air cells participate in placement and height queries.
-For custom object providers and transformations, the native engine updates
-a `GenericObject` from the volume before export or save. Reloading that
-object gives a `GenericObject` with its blocks and offset, without the
-writable world interface.
+Providers and transformations use the live volume during generation.
+The SDK's `org.pepsoft.util.Box` does not implement `Serializable`. Saving
+a project that references a live volume raises `NotSerializableException`
+through `WorldIO` or a `ScriptException` with that cause through
+`wp.saveWorld`. An explicit `GenericObject` copy is independently saveable.
 
 Scripts can wrap loaded or script-created models with WorldPainter's `RotatedObject`,
 `MirroredObject` and `SkewedObject`. The wrappers preserve the source object
@@ -265,6 +266,14 @@ existing cave or floating floor dimension. They use WorldPainter's separate
 per-block `NotPresentBlock` mask and preserve the chunk-level `NotPresent`
 flags. The helper follows WPCore's unsupported-operation behavior for the
 `SMOOTH` floating bottom shape.
+
+Scripts can use `org.pepsoft.worldpainter.WorldIO` directly with file,
+buffered and byte-array input and output streams. `load` and `save` use
+the gzip Java object stream. `saveCompartmentalised` writes a ZIP with
+`metadata.json`, separate world and dimension streams and one tile list
+per region. The native `wp.getWorld()` loader also accepts this ZIP.
+Direct stream saves close the output and bypass filename backup rotation.
+Loaded gzip metadata is available through `world.getMetadata()`.
 
 Project saves stream terrain and layer bytes from the tiles. Height, water
 and bit-set arrays reuse a conversion buffer for Java byte order. Following

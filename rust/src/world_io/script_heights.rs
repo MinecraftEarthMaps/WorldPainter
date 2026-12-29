@@ -373,8 +373,12 @@ impl World2 {
         self.stream.raster_factories.insert(f, map);
     }
     pub fn check_factory_save(&self) -> Result<()> {
-        if !self.stream.raster_factories.is_empty() {
-            return Err("cannot serialize java.awt.image.BufferedImage in a tile factory".into());
+        if self.dimensions.values().any(|d| {
+            self.stream
+                .raster_factories
+                .contains_key(&self.stream.reference(d.source, "tileFactory"))
+        }) {
+            return Err("java.io.NotSerializableException: java.awt.image.BufferedImage".into());
         }
         Ok(())
     }
