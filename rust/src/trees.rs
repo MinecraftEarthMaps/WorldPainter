@@ -292,7 +292,8 @@ impl SecondPassLayerExporter for TreesExporter {
                 let Some(tile) = d.tile(cx >> 3, cy >> 3) else {
                     continue;
                 };
-                if self.minimum == 0 && !tile.layers().any(|l| l == self.layer) {
+                let read = tile.layer_reader(self.layer);
+                if self.minimum == 0 && read.is_none() {
                     continue;
                 }
                 let seed = self.seed(d, cx, cy);
@@ -302,11 +303,15 @@ impl SecondPassLayerExporter for TreesExporter {
                     for dy in 0..16 {
                         let (x, y) = (cx * 16 + dx, cy * 16 + dy);
                         let (u, v) = ((x & 127) as usize, (y & 127) as usize);
-                        let z = tile.int_height(u, v);
-                        let strength = self.minimum.max(tile.value(self.layer, u, v) as i32);
+                        let strength = self.minimum.max(
+                            read.as_ref()
+                                .map_or(self.layer.default, |value| value(u, v))
+                                as i32,
+                        );
                         if strength == 0 {
                             continue;
                         }
+                        let z = tile.int_height(u, v);
                         let water = tile.water_level(u, v);
                         if pads {
                             if water > z

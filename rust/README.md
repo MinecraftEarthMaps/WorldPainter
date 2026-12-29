@@ -64,6 +64,13 @@ include `FileInputStream`, `ByteArrayInputStream` and buffered wrappers
 around those streams. BO3 requires a file to resolve relative NBT paths.
 The `Schematic` and `Schem` constructors also accept JNBT compounds.
 
+`Bo2Layer` preserves a direct `Bo2Object`, `Bo3Object`, `Schematic` or
+`Structure` provider. A `Bo2ObjectTube` stays a tube even with one member.
+Its selector snapshots object frequencies at construction and rebuilds them
+when a saved project is loaded. Script calls and exports share the same
+cumulative weight lookup. Repeated references to one model keep their
+individual selection entries and share decoded blocks during export.
+
 Scripts can construct `GenericObject` from a name, dimensions and a material
 array, optionally passing entities, tile entities and an attribute map.
 The material index is `x + width * (y + length * z)`. A null entry skips

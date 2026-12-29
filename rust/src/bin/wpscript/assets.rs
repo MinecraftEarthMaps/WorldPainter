@@ -59,7 +59,7 @@ impl LayerAsset {
             _ => Ok(None),
         }
     }
-    pub fn provider(&mut self, worlds: &[World2]) -> Result<&Tube> {
+    pub fn provider(&mut self, worlds: &mut [World2]) -> Result<&Tube> {
         if self.tube.is_none() {
             let tube = match &self.source {
                 Source::Project(id, key) => {
@@ -73,7 +73,7 @@ impl LayerAsset {
                 _ => return Err("missing object provider".into()),
             };
             for (&id, &key) in &self.bound {
-                tube.attach(id, &worlds[id], key)?;
+                tube.attach(id, &mut worlds[id], key)?;
             }
             self.tube = Some(tube);
         }
@@ -286,13 +286,13 @@ impl LayerAsset {
                 };
                 let source = *source;
                 if let Some(t) = &asset.tube {
-                    t.attach(id, &worlds[id], local)?;
+                    t.attach(id, &mut worlds[id], local)?;
                 }
                 asset.bound.insert(id, local);
                 for (child, dest) in children {
                     let i = Self::reference(assets, source, child);
                     if let Some(t) = &assets[i].tube {
-                        t.attach(id, &worlds[id], dest)?;
+                        t.attach(id, &mut worlds[id], dest)?;
                     }
                     assets[i].bound.insert(id, dest);
                 }

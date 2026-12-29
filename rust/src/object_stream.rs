@@ -101,6 +101,9 @@ pub struct Stream {
     material_ids: HashMap<(i64, i64), usize>,
     pub(crate) migrated_ids: Mutex<HashMap<Handle, uuid::Uuid>>,
     pub(crate) raster_factories: HashMap<Handle, Arc<crate::Heights>>,
+    // Bo2ObjectTube.initWeightedObjects snapshots the frequencies once. The
+    // table is transient, so a saved project rebuilds it on deserialization.
+    pub(crate) tube_frequencies: HashMap<Handle, Arc<[i32]>>,
     pub(crate) material_noise: Mutex<HashMap<Handle, Arc<Mutex<crate::random::Random>>>>,
 }
 impl Stream {
@@ -112,6 +115,7 @@ impl Stream {
             material_ids: HashMap::new(),
             migrated_ids: Mutex::default(),
             raster_factories: HashMap::new(),
+            tube_frequencies: HashMap::new(),
             material_noise: Mutex::default(),
         }
     }
@@ -294,6 +298,9 @@ impl Stream {
                     self.append_node(Node::Null)
                 });
             });
+            if let Some(weights) = source.tube_frequencies.get(&old) {
+                self.tube_frequencies.insert(copied[&old], weights.clone());
+            }
             self.nodes[copied[&old].0] = node;
         }
         self.resolve_materials(start, &mut roots)?;

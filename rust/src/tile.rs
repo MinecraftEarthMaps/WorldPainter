@@ -301,6 +301,14 @@ impl Tile {
     pub fn clear_layer(&mut self, layer: Layer) {
         self.layers.remove(&layer);
     }
+    /// Resolve the packed layer once for a scan within this tile.
+    pub(crate) fn layer_reader(&self, layer: Layer) -> Option<impl Fn(usize, usize) -> u8 + '_> {
+        let values = self.layers.get(&layer)?;
+        Some(move |x, y| {
+            let (offset, shift, mask) = layer.address(x, y);
+            (values[offset] >> shift) & mask
+        })
+    }
     pub fn value(&self, layer: Layer, x: usize, y: usize) -> u8 {
         let (offset, shift, mask) = layer.address(x, y);
         self.layers

@@ -65,6 +65,31 @@ impl Stream {
             random_displacement: self.int(h, "randomDisplacement", 0),
         }
     }
+    /// A direct Bo2ObjectProvider and a one-element Bo2ObjectTube have
+    /// different script types and only the tube consults object frequencies.
+    pub fn object_frequencies(&self, layer: Handle, items: &[Handle]) -> Result<Option<Vec<i32>>> {
+        let provider = self.reference(layer, "objectProvider");
+        if self.class_name(provider) != Some(TUBE) {
+            return Ok(None);
+        }
+        if let Some(saved) = self.tube_frequencies.get(&provider) {
+            return Ok(Some(saved.to_vec()));
+        }
+        let mut weights = Vec::with_capacity(items.len());
+        for &h in items {
+            let attrs = self.entries(self.reference(h, "attributes"))?;
+            weights.push(
+                attrs
+                    .into_iter()
+                    .find_map(|(k, v)| {
+                        (self.text(k) == Some("WPObject.frequency"))
+                            .then(|| self.int(v, "value", 100))
+                    })
+                    .unwrap_or(100),
+            );
+        }
+        Ok(Some(weights))
+    }
     pub fn object_tube(&self, h: Handle) -> Result<(String, Vec<Handle>)> {
         let p = self.reference(h, "objectProvider");
         let items = if self.class_name(p) == Some(TUBE) {
@@ -109,6 +134,24 @@ impl World2 {
         }
         Ok(())
     }
+    pub fn remember_object_frequencies(&mut self, key: Layer, weights: &[i32]) {
+        let provider = self
+            .stream
+            .reference(self.script_layer_handle(key), "objectProvider");
+        self.stream
+            .tube_frequencies
+            .insert(provider, weights.into());
+    }
+    pub fn set_object_provider(&mut self, key: Layer, provider: Handle) -> Result<()> {
+        let h = self.script_layer_handle(key);
+        let s = &mut self.stream;
+        if s.class_name(h) != Some(CLASS) {
+            return Err("expected Bo2Layer".into());
+        }
+        let files = s.append_node(Node::Objects(vec![], Handle::default()));
+        s.set_field(h, "files", Ref(files))?;
+        s.set_field(h, "objectProvider", Ref(provider))
+    }
     pub fn set_object_tube(&mut self, key: Layer, name: &str, entries: Vec<Handle>) -> Result<()> {
         let h = self.script_layer_handle(key);
         let s = &mut self.stream;
@@ -118,9 +161,7 @@ impl World2 {
         let objects = s.append_node(Node::Objects(entries, Handle::default()));
         let name = s.text_node(name);
         let p = s.object(TUBE, &[("name", Ref(name)), ("objects", Ref(objects))]);
-        let files = s.append_node(Node::Objects(vec![], Handle::default()));
-        s.set_field(h, "files", Ref(files))?;
-        s.set_field(h, "objectProvider", Ref(p))
+        self.set_object_provider(key, p)
     }
 }
 

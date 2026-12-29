@@ -81,6 +81,40 @@ impl PreparedObject {
     }
 }
 
+/// Bo2ObjectTube.initWeightedObjects and getObject. The keys are Java
+/// signed int totals. TreeMap.put replaces the value for a duplicate key,
+/// and tailMap includes a key equal to the random draw.
+#[derive(Clone)]
+pub struct ObjectPicker {
+    cumulative: Arc<[(i32, usize)]>,
+    total: i32,
+}
+impl ObjectPicker {
+    pub fn new(weights: impl IntoIterator<Item = i32>) -> Self {
+        let mut total = 0i32;
+        let mut map = std::collections::BTreeMap::new();
+        for (index, weight) in weights.into_iter().enumerate() {
+            total = total.wrapping_add(weight);
+            map.insert(total, index);
+        }
+        Self {
+            cumulative: map.into_iter().collect(),
+            total,
+        }
+    }
+
+    pub fn pick(&self, rng: &mut Random) -> Option<usize> {
+        // Random.nextInt checks its bound at draw time, not when loading
+        // the layer. A never-selected tube can have no positive weight.
+        if self.total <= 0 {
+            return None;
+        }
+        let draw = rng.bounded(self.total);
+        let index = self.cumulative.partition_point(|&(n, _)| n < draw);
+        Some(self.cumulative[index].1)
+    }
+}
+
 #[derive(Clone)]
 pub struct Bo2LayerExporter {
     layer: Layer,
@@ -88,9 +122,8 @@ pub struct Bo2LayerExporter {
     density: i32,
     grid: [i32; 2],
     displacement: i32,
-    objects: Vec<Arc<PreparedObject>>,
-    weights: Vec<i32>,
-    total: i32,
+    objects: Arc<[Arc<PreparedObject>]>,
+    picker: Option<ObjectPicker>,
     wet_leaves: bool,
     cache: HashMap<(MaterialId, Transform), MaterialId>,
     fixups: Vec<(usize, Placement)>,
@@ -167,34 +200,34 @@ impl Bo2LayerExporter {
         if density <= 0 || grid.iter().any(|&v| v <= 0) || displacement < 0 {
             return Err("invalid object grid or density".into());
         }
-        let mut total = 0i32;
-        let mut weighted = std::collections::BTreeMap::new();
+        let mut objects = Vec::with_capacity(handles.len());
+        let mut prepared = HashMap::<_, Arc<PreparedObject>>::new();
         for item in handles {
-            let object = Object::load(s, item, p)?;
-            let freq = if tube {
-                object.attr("frequency", 100)
-            } else {
-                1
+            // A tube can repeat the same object many times. Keep the table
+            // entries separate but share decoded blocks and oriented columns.
+            let object = match prepared.entry(item) {
+                std::collections::hash_map::Entry::Occupied(e) => e.get().clone(),
+                std::collections::hash_map::Entry::Vacant(e) => e
+                    .insert(Arc::new(PreparedObject {
+                        object: Object::load(s, item, p)?,
+                        columns: Default::default(),
+                    }))
+                    .clone(),
             };
-            if freq < 0 {
-                return Err("negative custom object frequency".into());
+            objects.push(object);
+        }
+        let picker = if !tube {
+            None
+        } else if let Some(weights) = s.tube_frequencies.get(&provider) {
+            if weights.len() != objects.len() {
+                return Err("object frequency count mismatch".into());
             }
-            total = total
-                .checked_add(freq)
-                .ok_or("custom object weight overflow")?;
-            // Bo2ObjectTube replaces the previous entry for a repeated cumulative weight.
-            weighted.insert(
-                total,
-                Arc::new(PreparedObject {
-                    object,
-                    columns: Default::default(),
-                }),
-            );
-        }
-        let (weights, objects) = weighted.into_iter().unzip();
-        if total <= 0 {
-            return Err("empty custom object provider".into());
-        }
+            Some(ObjectPicker::new(weights.iter().copied()))
+        } else {
+            Some(ObjectPicker::new(
+                objects.iter().map(|o| o.attr("frequency", 100)),
+            ))
+        };
 
         Ok(Self {
             layer,
@@ -203,14 +236,22 @@ impl Bo2LayerExporter {
             density,
             grid,
             displacement,
-            objects,
-            weights,
-            total,
+            objects: objects.into(),
+            picker,
             wet_leaves,
             cache: HashMap::new(),
             fixups: Vec::new(),
         })
     }
+    fn pick(picker: Option<&ObjectPicker>, rng: &mut Random) -> Result<usize> {
+        match picker {
+            None => Ok(0), // A direct provider always returns itself.
+            Some(picker) => picker
+                .pick(rng)
+                .ok_or_else(|| "Object weight must be positive".into()),
+        }
+    }
+
     pub(crate) fn incidental(
         &mut self,
         d: &dyn crate::dimension::FeatureDimension,
@@ -226,8 +267,7 @@ impl Bo2LayerExporter {
         {
             return Ok(());
         }
-        let choice = Random::new(seed.wrapping_add(1)).bounded(self.total);
-        let index = self.weights.partition_point(|&n| n < choice);
+        let index = Self::pick(self.picker.as_ref(), &mut Random::new(seed.wrapping_add(1)))?;
         let o = &self.objects[index];
         let mut height = if o.attr("heightMode", 1) == 1 { z } else { 0 };
         height = height.wrapping_add(o.attr("verticalOffset", 0));
@@ -360,19 +400,24 @@ impl SecondPassLayerExporter for Bo2LayerExporter {
             let Some(tile) = d.tile(cx >> 3, cy >> 3) else {
                 continue;
             };
-            if !tile.layers().any(|l| l == self.layer) {
+            let Some(read) = tile.layer_reader(self.layer) else {
                 continue;
-            }
+            };
             let seed = d.seed().wrapping_add(cx as i64 * 65537 + cy as i64 * 4099);
             let mut rng = Random::new(seed);
             let mut provider = Random::new(seed);
             for dx in 0..16 {
+                let xx = (cx << 4) + dx;
+                if self.grid[0] != 1 && xx % self.grid[0] != 0 {
+                    continue;
+                }
                 for dy in 0..16 {
-                    let (xx, yy) = ((cx << 4) + dx, (cy << 4) + dy);
-                    if xx % self.grid[0] != 0 || yy % self.grid[1] != 0 {
+                    let yy = (cy << 4) + dy;
+                    if self.grid[1] != 1 && yy % self.grid[1] != 0 {
                         continue;
                     }
-                    let strength = d.value(self.layer, xx, yy) as i32;
+                    // Only the displaced point can fall outside this tile.
+                    let strength = read((xx & 127) as usize, (yy & 127) as usize) as i32;
                     if strength == 0 || rng.bounded(self.density) > strength * strength {
                         continue;
                     }
@@ -394,9 +439,7 @@ impl SecondPassLayerExporter for Bo2LayerExporter {
                     } else {
                         (xx, yy)
                     };
-                    // TreeMap.tailMap includes an exact match on a cumulative weight.
-                    let choice = provider.bounded(self.total);
-                    let index = self.weights.partition_point(|&n| n < choice);
+                    let index = Self::pick(self.picker.as_ref(), &mut provider)?;
                     let o = &self.objects[index];
                     let Some(place) = Self::placement(&w, o, x, y, &mut rng) else {
                         continue;

@@ -926,7 +926,7 @@ impl Host {
                 .layers
                 .get_mut(index(&a[1])?)
                 .ok_or("unknown layer")?
-                .provider(&self.worlds)?
+                .provider(&mut self.worlds)?
                 .describe(&mut self.models),
             "objectLayer" => {
                 let config = serde_json::from_value(a[2].clone())?;
@@ -944,6 +944,7 @@ impl Host {
                         })
                         .collect::<Result<Vec<_>>>()?;
                     Some(super::models::Tube {
+                        frequencies: serde_json::from_value(a[5].clone())?,
                         name: string(&a[3])?.to_owned(),
                         models,
                     })

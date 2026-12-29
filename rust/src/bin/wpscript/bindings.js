@@ -3200,6 +3200,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         getObjectProvider(platform) {
             const lease = __lease(call("plantProvider",this.config.settings),3);
             return {
+                __proto__:Bo2ObjectProvider.prototype,
                 getName: () => this.getName(),
                 setSeed: seed => call("seedPlant",lease(),String(seed)),
                 getObject() {
@@ -3664,9 +3665,6 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         getName() { return this.name; }
         setName(name) { call("editModel",this.index,{name:String(name)}); this.name = String(name); }
         getDimensions() { return new Point3i(...this.size); }
-        getAllObjects() { return readOnlyList([this]); }
-        getObject() { return this; }
-        setSeed() {}
         getEntities() { return entities.get(this,false); }
         getTileEntities() { return entities.get(this,true); }
         prepareForExport() {}
@@ -3876,9 +3874,14 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             return Model.from(...inputs.load(this.format,name,file));
         }
     }
-    class Bo2Object extends FileModel { static format="bo2"; }
-    class Bo3Object extends FileModel { static format="bo3"; }
-    class Schematic extends FileModel {
+    class DirectProvider extends FileModel {
+        getAllObjects() { return readOnlyList([this]); }
+        getObject() { return this; }
+        setSeed() {}
+    }
+    class Bo2Object extends DirectProvider { static format="bo2"; }
+    class Bo3Object extends DirectProvider { static format="bo3"; }
+    class Schematic extends DirectProvider {
         static format="schematic";
         constructor(name,tag,attrs=null) {
             const model=Model.from(...call("modelCompound","schematic",String(name),entities.encode(tag)));
@@ -3891,7 +3894,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             return model;
         }
     }
-    class Structure extends FileModel {
+    class Structure extends DirectProvider {
         static format="nbt";
         static getName() { return "org.pepsoft.worldpainter.layers.bo2.Structure"; }
         static getSimpleName() { return "Structure"; }
@@ -3970,12 +3973,33 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         }
     }
     const objectManager = new CustomObjectManager();
+    class Bo2ObjectProvider {
+        static getName() { return "org.pepsoft.worldpainter.layers.bo2.Bo2ObjectProvider"; }
+        static getSimpleName() { return "Bo2ObjectProvider"; }
+        static isInstance(value) { return value instanceof this; }
+        static isAssignableFrom(type) {
+            return type===this || type===Bo2ObjectTube || type?.prototype instanceof DirectProvider;
+        }
+        static [Symbol.hasInstance](value) {
+            return value instanceof DirectProvider || value instanceof Bo2ObjectTube ||
+                Bo2ObjectProvider.prototype.isPrototypeOf(value);
+        }
+    }
+    // Keep the selector's original weights even when a script edits frequency
+    // on an object before installing this provider on a layer.
+    const tubeFrequencies=new WeakMap();
     class Bo2ObjectTube {
-        constructor(name, objects) {
+        static getName() { return "org.pepsoft.worldpainter.layers.bo2.Bo2ObjectTube"; }
+        static getSimpleName() { return "Bo2ObjectTube"; }
+        static isInstance(value) { return value instanceof this; }
+        constructor(name, objects, frequencies=null) {
             this.name = String(name);
             this.objects = readOnlyList(objects);
-            this.pick = __objectPicker(this.objects.map(m => m.getAttribute(WPObject.ATTRIBUTE_FREQUENCY)));
+            const weights=frequencies ?? this.objects.map(m=>m.getAttribute(WPObject.ATTRIBUTE_FREQUENCY));
+            tubeFrequencies.set(this,weights);
+            this.pick = __objectPicker(weights);
         }
+        getClass() { return Bo2ObjectTube; }
         static load(name,files) {
             if (arguments.length === 1) { files = name; name = files.getName(); }
             if (files instanceof File) files = files.listFiles(objectManager.getFileFilter());
@@ -3995,6 +4019,10 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         }
         clone() { return new Bo2ObjectTube(this.name,this.objects.map(obj => obj.clone())); }
     }
+    function installProvider(index,config,provider) {
+        const objects=Array.from(provider.getAllObjects(),m=>m.index);
+        return call("objectLayer",index,config,provider.getName(),objects,tubeFrequencies.get(provider) ?? null);
+    }
     class Bo2Layer extends CustomLayer {
         constructor(provider,description,paint) {
             super();
@@ -4006,7 +4034,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         }
         static create(objectLayer,provider) {
             const {name,id,description} = objectLayer;
-            const index = call("objectLayer",null,objectLayer,provider.getName(),Array.from(provider.getAllObjects(),m => m.index));
+            const index = installProvider(null,objectLayer,provider);
             const layer = wrapLayer({index,id,name,description,objectLayer,priority:50,size:"NIBBLE"});
             layer.provider = provider;
             return layer;
@@ -4015,16 +4043,16 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         getFiles() { return readOnlyList((this.config.files ?? []).map(f => new File(f))); }
         getObjectProvider() {
             if (!this.provider) {
-                const [name,models,order] = call("objectProvider",this.index);
+                const [name,models,order,weights] = call("objectProvider",this.index);
                 const objects = models.map(pair => Model.from(...pair));
-                this.provider = new Bo2ObjectTube(name,order.map(i => objects[i]));
+                this.provider = weights==null ? objects[0] : new Bo2ObjectTube(name,order.map(i => objects[i]),weights);
             }
             return this.provider;
         }
         setObjectProvider(provider) {
             const name = provider.getName(), description = "Custom "+name+" objects";
             const config = {...this.config,name,description,files:[]};
-            call("objectLayer",this.index,config,name,Array.from(provider.getAllObjects(),m => m.index));
+            installProvider(this.index,config,provider);
             Object.assign(this,{provider,config,name,description});
         }
         update(key,value) {
@@ -4441,6 +4469,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         ["org.pepsoft.worldpainter.objects.GenericObject",GenericObject],
         ["org.pepsoft.util.AttributeKey", AttributeKey],
         ["org.pepsoft.worldpainter.layers.Bo2Layer", Bo2Layer],
+        ["org.pepsoft.worldpainter.layers.bo2.Bo2ObjectProvider",Bo2ObjectProvider],
         ["org.pepsoft.worldpainter.layers.bo2.Bo2ObjectTube", Bo2ObjectTube],
         ["org.pepsoft.worldpainter.layers.bo2.Schematic", Schematic],
         ["org.pepsoft.worldpainter.layers.bo2.Bo2Object", Bo2Object],

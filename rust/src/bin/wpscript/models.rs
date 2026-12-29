@@ -106,10 +106,12 @@ pub type SharedModel = Rc<RefCell<ScriptModel>>;
 pub struct Tube {
     pub name: String,
     pub models: Vec<SharedModel>,
+    pub frequencies: Option<Vec<i32>>,
 }
 impl Tube {
     pub fn read(source: &Stream, root: Handle) -> Result<Self> {
         let (name, items) = source.object_tube(root)?;
+        let frequencies = source.object_frequencies(root, &items)?;
         let mut unique = HashMap::new();
         let mut models = vec![];
         for h in items {
@@ -118,12 +120,19 @@ impl Tube {
             }
             models.push(unique[&h].clone());
         }
-        Ok(Self { name, models })
+        Ok(Self {
+            name,
+            models,
+            frequencies,
+        })
     }
-    pub fn attach(&self, id: usize, w: &World2, key: Layer) -> Result<()> {
+    pub fn attach(&self, id: usize, w: &mut World2, key: Layer) -> Result<()> {
         let (_, items) = w.stream.object_tube(w.script_layer_handle(key))?;
         if items.len() != self.models.len() {
             return Err("object count mismatch".into());
+        }
+        if let Some(weights) = &self.frequencies {
+            w.remember_object_frequencies(key, weights);
         }
         for (m, h) in self.models.iter().zip(items) {
             m.borrow_mut().attach(id, h);
@@ -136,7 +145,15 @@ impl Tube {
             .iter()
             .map(|m| m.borrow_mut().bind(id, w))
             .collect::<Result<Vec<_>>>()?;
-        w.set_object_tube(key, &self.name, entries)
+        match &self.frequencies {
+            Some(weights) if weights.len() == entries.len() => {
+                w.set_object_tube(key, &self.name, entries)?;
+                w.remember_object_frequencies(key, weights);
+                Ok(())
+            }
+            None if entries.len() == 1 => w.set_object_provider(key, entries[0]),
+            _ => Err("invalid object provider membership".into()),
+        }
     }
     pub fn describe(&self, registry: &mut Vec<SharedModel>) -> Result<serde_json::Value> {
         let mut order = vec![];
@@ -151,6 +168,11 @@ impl Tube {
             }
             order.push(indices[&ptr]);
         }
-        Ok(serde_json::json!([self.name, models, order]))
+        Ok(serde_json::json!([
+            self.name,
+            models,
+            order,
+            self.frequencies
+        ]))
     }
 }
