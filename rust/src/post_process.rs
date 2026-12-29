@@ -305,7 +305,7 @@ impl PostProcessor {
                     continue;
                 }
                 let col = &c.columns[(dx + dy * 16) as usize];
-                let Some(top) = col.iter().rposition(|&v| v != p.materials().air) else {
+                let Some(top) = p.highest_non_air(col) else {
                     continue;
                 };
                 for i in bounds.vertical(c.min, top + 1).skip(1) {
@@ -361,7 +361,7 @@ impl PostProcessor {
         bounds: Bounds,
     ) -> Result<()> {
         let ids = p.materials();
-        let Some(top) = col.iter().rposition(|&v| v != ids.air) else {
+        let Some(top) = p.highest_non_air(col) else {
             return Ok(());
         };
         let range = bounds.vertical(min, top + 1);

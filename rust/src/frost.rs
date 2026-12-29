@@ -96,7 +96,7 @@ impl FrostExporter {
                 if !self.everywhere && d.value(FROST, x, y) == 0 {
                     continue;
                 }
-                let Some(top) = col.iter().rposition(|&v| v != air) else {
+                let Some(top) = p.highest_non_air(col) else {
                     continue;
                 };
                 if col.len() < 2 {

@@ -133,15 +133,7 @@ impl BlockPropertiesCalculator {
     fn highest(&self, c: &Chunk, p: &NamedPalette) -> i32 {
         c.columns
             .iter()
-            .filter_map(|col| {
-                col.iter().rposition(|&id| {
-                    if self.numbered && p.numbered() {
-                        p.numbers()[id as usize].is_some_and(|n| (n >> 4) as u8 != 0)
-                    } else {
-                        id != p.materials().air
-                    }
-                })
-            })
+            .filter_map(|col| p.highest_non_air(col))
             .max()
             .map_or(c.min - 1, |i| c.min + i as i32)
     }

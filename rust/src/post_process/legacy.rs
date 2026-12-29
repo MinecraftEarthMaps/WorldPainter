@@ -56,7 +56,7 @@ impl PostProcessor {
         bounds: Bounds,
     ) -> Result<()> {
         let air = p.materials().air;
-        let Some(top) = col.iter().rposition(|&id| id != air) else {
+        let Some(top) = p.highest_non_air(col) else {
             return Ok(());
         };
         let range = bounds.vertical(0, top + 1);
@@ -143,7 +143,10 @@ impl PostProcessor {
                 if !bounds.contains(x, y) {
                     continue;
                 }
-                for z in bounds.vertical(0, col.len()).skip(1) {
+                let Some(top) = p.highest_non_air(col) else {
+                    continue;
+                };
+                for z in bounds.vertical(0, top + 1).skip(1) {
                     let n = combined(p, col[z])?;
                     let water = match n >> 4 {
                         9 if self.flow_water => true,

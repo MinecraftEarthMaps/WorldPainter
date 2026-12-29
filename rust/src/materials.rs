@@ -110,6 +110,17 @@ impl NamedPalette {
                 .collect(),
         );
     }
+    /// MCRegionChunk and MC12AnvilChunk scan only the low block ID byte,
+    /// ignoring metadata and Add. Named chunks compare against AIR itself.
+    pub(crate) fn highest_non_air(&self, column: &[MaterialId]) -> Option<usize> {
+        if let Some(numbers) = &self.numbers {
+            column
+                .iter()
+                .rposition(|&id| numbers[id as usize].is_none_or(|n| (n >> 4) as u8 != 0))
+        } else {
+            column.iter().rposition(|&id| id != self.basic.air)
+        }
+    }
     pub(crate) fn numbered(&self) -> bool {
         self.numbers.is_some()
     }
