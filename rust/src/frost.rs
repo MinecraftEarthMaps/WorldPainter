@@ -2,7 +2,7 @@
 //! WPCore FrostExporter. Visit a column from the top down through the canopy.
 use crate::{
     anvil::Result,
-    chunk_factory::{MaterialId, TerrainPalette},
+    chunk_factory::{Chunk, MaterialId, TerrainPalette},
     dimension::Dimension,
     export::{Region, SecondPassLayerExporter, Stage},
     materials::NamedPalette,
@@ -43,29 +43,6 @@ impl FrostExporter {
             under_trees: s.int(setting, "snowUnderTrees", 1) != 0,
         }))
     }
-    fn thickness(&self, d: &Dimension, x: i32, y: i32, z: i32, rng: &mut Random) -> usize {
-        let Some(surface) = d.int_height_at(x, y) else {
-            return 1;
-        };
-        if self.mode != 3 && z != surface {
-            return 1;
-        }
-        match self.mode {
-            1 => (rng.bounded(3) + 1) as usize,
-            2 | 3 => {
-                let fraction = d.height_at(x, y) + 0.5 - surface as f32;
-                let layers = (fraction * 8.).floor() as usize + 1;
-                if layers > 1 && !self.everywhere {
-                    layers
-                        .min(d.bit_count(FROST, x, y, 1).saturating_sub(1))
-                        .max(1)
-                } else {
-                    layers.clamp(1, 8)
-                }
-            }
-            _ => 1,
-        }
-    }
     fn paint(
         &self,
         d: &Dimension,
@@ -73,13 +50,16 @@ impl FrostExporter {
         p: &mut NamedPalette,
         bounds: Option<[i32; 4]>,
     ) -> Result<()> {
-        let mut rng = Random::unseeded();
+        let mut pass = FrostPass::new(self.everywhere, self.mode, self.under_trees);
         let mut snow = [0; 9];
         for (i, id) in snow.iter_mut().enumerate().skip(1) {
             *id = p.intern(&format!("snow[layers={i}]"))?;
         }
         let ice = p.intern("ice")?;
         let air = p.materials().air;
+        // Cache the most common blocks for this palette. Keep it small so
+        // deferred object fixups do not have to scan the full block registry.
+        let mut classification = [None; 64];
         let mut keys = Vec::new();
         for &(cx, cy) in r.chunks.keys() {
             let (ox, oy) = (cx * 16, cy * 16);
@@ -116,54 +96,22 @@ impl FrostExporter {
                 let Some(top) = c.feature_top(index, p) else {
                     continue;
                 };
-                let limit = (c.write_limit() - c.min) as usize;
-                let col = &mut c.columns[index];
-                if col.len() < 2 {
-                    continue;
-                }
-                let mut leaves = 0;
-                for j in (0..=top.min(col.len() - 2)).rev() {
-                    let id = col[j];
-                    let info = p.properties(id);
-                    // FrostExporter reads LAYERS with a zero default, even
-                    // on water. LEVEL is a separate property.
-                    if (p.name(id) == "water" && info.zero_layers)
-                        || (info.contains_water && info.insubstantial)
-                    {
-                        col[j] = ice;
-                        for (level, v) in col.iter_mut().enumerate().take(top + 1).skip(j + 1) {
-                            if !p.properties(*v).insubstantial {
-                                break;
-                            }
-                            c.nbt.replace_block(c.min, c.min + level as i32, v, air);
-                        }
-                        break;
-                    }
-                    if !supports_snow(p, id) {
-                        continue;
-                    }
-                    let above = col[j + 1];
-                    if info.leaf || info.sustains_leaves {
-                        if j + 1 < limit && p.properties(above).empty {
-                            col[j + 1] = snow[1];
-                        }
-                        leaves += 1;
-                        if !self.under_trees && leaves > 1 {
-                            break;
-                        }
-                    } else {
-                        if p.properties(above).empty
-                            || matches!(p.state(above), "grass" | "fern")
-                            || above == snow[1]
-                        {
-                            let n = self.thickness(d, x, y, c.min + j as i32, &mut rng);
-                            if j + 1 < limit {
-                                col[j + 1] = snow[n];
-                            }
-                        }
-                        break;
-                    }
-                }
+                let highest = c.min + top as i32;
+                pass.paint_column(
+                    &mut NativeColumn {
+                        d,
+                        c,
+                        p,
+                        index,
+                        x,
+                        y,
+                        ice,
+                        air,
+                        snow: &snow,
+                        classification: &mut classification,
+                    },
+                    highest,
+                )?;
             }
         }
         Ok(())
@@ -228,5 +176,184 @@ impl SecondPassLayerExporter for FrostExporter {
             }
         }
         Ok(())
+    }
+}
+
+/// Facts used by FrostExporter. A script-supplied MinecraftWorld may supply
+/// its own materials, so the scan does not require a particular palette.
+#[derive(Clone, Copy, Default)]
+pub struct FrostBlock {
+    pub empty: bool,
+    pub insubstantial: bool,
+    pub freezes: bool,
+    pub supports: bool,
+    pub canopy: bool,
+    pub replaceable: bool,
+}
+
+pub enum FrostWrite {
+    Air,
+    Ice,
+    CanopySnow,
+    Snow(i32),
+}
+
+pub trait FrostColumn {
+    type Error;
+    fn limits(&self) -> (i32, i32);
+    fn read(&mut self, z: i32) -> std::result::Result<FrostBlock, Self::Error>;
+    fn write(&mut self, z: i32, value: FrostWrite) -> std::result::Result<(), Self::Error>;
+    fn surface(&self) -> std::result::Result<i32, Self::Error>;
+    fn height(&self) -> std::result::Result<f32, Self::Error>;
+    fn nearby(&self) -> std::result::Result<i32, Self::Error>;
+}
+
+/// One random stream per addFeatures call, consumed in X then Y order.
+pub struct FrostPass {
+    settings: FrostExporter,
+    random: Random,
+}
+impl FrostPass {
+    pub fn new(everywhere: bool, mode: i32, under_trees: bool) -> Self {
+        Self {
+            settings: FrostExporter {
+                everywhere,
+                mode,
+                under_trees,
+            },
+            random: Random::unseeded(),
+        }
+    }
+    pub fn paint_column<C: FrostColumn>(
+        &mut self,
+        c: &mut C,
+        highest: i32,
+    ) -> std::result::Result<(), C::Error> {
+        let (min, max) = c.limits();
+        let mut previous = if highest == max - 1 {
+            c.read(highest)?
+        } else {
+            FrostBlock {
+                empty: true,
+                ..Default::default()
+            }
+        };
+        let mut leaves = 0;
+        for z in (min..=highest.min(max - 2)).rev() {
+            let block = c.read(z)?;
+            if block.freezes {
+                c.write(z, FrostWrite::Ice)?;
+                for above in z + 1..=highest {
+                    if !c.read(above)?.insubstantial {
+                        break;
+                    }
+                    c.write(above, FrostWrite::Air)?;
+                }
+                break;
+            }
+            if block.supports {
+                if block.canopy {
+                    if previous.empty {
+                        c.write(z + 1, FrostWrite::CanopySnow)?;
+                    }
+                    leaves += 1;
+                    if !self.settings.under_trees && leaves > 1 {
+                        break;
+                    }
+                } else {
+                    if previous.empty || previous.replaceable {
+                        let mode = self.settings.mode;
+                        let layers = if mode != 3 && z != c.surface()? {
+                            1
+                        } else {
+                            match mode {
+                                0 => 1,
+                                1 => self.random.bounded(3) + 1,
+                                2 | 3 => {
+                                    let fraction = c.height()? + 0.5 - c.surface()? as f32;
+                                    let layers = ((fraction * 8.).floor() as i32).wrapping_add(1);
+                                    if layers > 1 && !self.settings.everywhere {
+                                        layers.min(c.nearby()?.wrapping_sub(1)).max(1)
+                                    } else {
+                                        layers
+                                    }
+                                }
+                                _ => break,
+                            }
+                        };
+                        c.write(z + 1, FrostWrite::Snow(layers))?;
+                    }
+                    break;
+                }
+            }
+            previous = block;
+        }
+        Ok(())
+    }
+}
+
+struct NativeColumn<'a> {
+    d: &'a Dimension,
+    c: &'a mut Chunk,
+    p: &'a NamedPalette,
+    index: usize,
+    x: i32,
+    y: i32,
+    ice: MaterialId,
+    air: MaterialId,
+    snow: &'a [MaterialId; 9],
+    classification: &'a mut [Option<(MaterialId, FrostBlock)>; 64],
+}
+impl FrostColumn for NativeColumn<'_> {
+    type Error = Box<dyn std::error::Error>;
+    fn limits(&self) -> (i32, i32) {
+        (self.c.min, self.c.max)
+    }
+    fn read(&mut self, z: i32) -> Result<FrostBlock> {
+        let id = self.c.columns[self.index][(z - self.c.min) as usize];
+        let entry = &mut self.classification[id as usize & 63];
+        if let Some((key, flags)) = *entry {
+            if key == id {
+                return Ok(flags);
+            }
+        }
+        let info = self.p.properties(id);
+        let flags = FrostBlock {
+            empty: info.empty,
+            insubstantial: info.insubstantial,
+            // Java reads LAYERS on water, not LEVEL.
+            freezes: (self.p.name(id) == "water" && info.zero_layers)
+                || (info.contains_water && info.insubstantial),
+            supports: supports_snow(self.p, id),
+            canopy: info.leaf || info.sustains_leaves,
+            replaceable: matches!(self.p.state(id), "grass" | "fern") || id == self.snow[1],
+        };
+        *entry = Some((id, flags));
+        Ok(flags)
+    }
+    fn write(&mut self, z: i32, value: FrostWrite) -> Result<()> {
+        let id = match value {
+            FrostWrite::Air => self.air,
+            FrostWrite::Ice => self.ice,
+            FrostWrite::CanopySnow => self.snow[1],
+            FrostWrite::Snow(n @ 1..=8) => self.snow[n as usize],
+            FrostWrite::Snow(n) => {
+                return Err(format!("IllegalArgumentException: layers {n}").into())
+            }
+        };
+        if z < self.c.write_limit() {
+            let old = &mut self.c.columns[self.index][(z - self.c.min) as usize];
+            self.c.nbt.replace_block(self.c.min, z, old, id);
+        }
+        Ok(())
+    }
+    fn surface(&self) -> Result<i32> {
+        Ok(self.d.int_height_at(self.x, self.y).unwrap_or(i32::MIN))
+    }
+    fn height(&self) -> Result<f32> {
+        Ok(self.d.height_at(self.x, self.y))
+    }
+    fn nearby(&self) -> Result<i32> {
+        Ok(self.d.bit_count(FROST, self.x, self.y, 1) as i32)
     }
 }

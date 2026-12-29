@@ -78,7 +78,7 @@ pub mod resources;
 mod river;
 pub mod script_filter;
 mod superflat;
-mod surface_layers;
+pub mod surface_layers;
 pub mod terrain;
 pub mod tile;
 pub mod trees;

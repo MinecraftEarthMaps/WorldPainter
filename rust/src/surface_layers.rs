@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! VoidExporter, CliffCarverExporter and AnnotationsExporter.
+use std::result::Result as ResultOf;
 use crate::{
     anvil::Result,
-    chunk_factory::{Sample, TerrainPalette},
+    chunk_factory::{MaterialId, Sample, TerrainPalette},
     dimension::Dimension,
     export::{Region, SecondPassLayerExporter, Stage},
     materials::NamedPalette,
@@ -12,7 +13,7 @@ use crate::{
     world_io::World2,
 };
 #[derive(Clone)]
-struct VoidEdge {
+pub struct VoidEdge {
     inverted: bool,
     noise: PerlinNoise,
 }
@@ -34,10 +35,7 @@ pub(crate) fn load(
     let s = &w.stream;
     let present = |layer| d.has_layer(layer);
     if present(VOID) {
-        out.push(Box::new(VoidEdge {
-            inverted: d.inverted,
-            noise: PerlinNoise::new(d.seed().wrapping_add(142644289)),
-        }));
+        out.push(Box::new(VoidEdge::new(d.seed(), d.inverted)));
     }
     if present(ANNOTATIONS)
         && s.entries(s.reference(h, "layerSettings"))?
@@ -91,61 +89,166 @@ impl SecondPassLayerExporter for VoidEdge {
         r: &mut Region,
         p: &mut NamedPalette,
     ) -> Result<()> {
-        let (min, max) = d.build_limits();
-        let air = p.materials().air;
         let water = [p.legacy_material(9, 1)?, p.legacy_material(9, 9)?];
         let lava = [p.legacy_material(11, 2)?, p.legacy_material(11, 10)?];
-        for (x, y) in columns(r) {
-            if d.value(VOID, x, y) == 0 || d.distance_to_edge(VOID, x, y, 2.) >= 2. {
-                continue;
+        let mut world = NativeVoidWorld {
+            d,
+            r,
+            p,
+            water,
+            lava,
+        };
+        for (x, y) in columns(world.r) {
+            if d.value(VOID, x, y) != 0 && d.distance_to_edge(VOID, x, y, 2.) < 2. {
+                let Ok(()) = self.process_edge(&mut world, x, y);
             }
-            for dx in -3..=3 {
-                for dy in -3..=3 {
-                    let (a, b) = (x + dx, y + dy);
-                    if d.value(VOID, a, b) != 0 || d.at(a, b).is_none() {
-                        continue;
-                    }
-                    let distance = ((dx * dx + dy * dy) as f32).sqrt();
-                    let exponent =
-                        distance + self.noise.at_2d(a as f32 / 16.411, b as f32 / 16.411);
-                    let depth = (((d.height_at(a, b) - min as f32) as f64
-                        / 2f64.powf(exponent as f64))
-                        + 0.5)
-                        .floor() as i32;
-                    for z in min..min + depth.min(max - min) {
-                        r.set_block(a, b, z, air);
-                    }
-                }
-            }
-            if self.inverted || !r.chunks.contains_key(&(x >> 4, y >> 4)) {
-                continue;
-            }
-            let adjacent = [(x - 1, y), (x, y - 1), (x + 1, y), (x, y + 1)];
-            for z in (min..max).rev() {
-                if r.block(x, y, z)
-                    .is_some_and(|i| matches!(p.name(i), "water" | "lava"))
-                {
-                    break;
-                }
-                let touches = |name: &str| {
-                    adjacent.iter().any(|&(a, b)| {
-                        d.value(VOID, a, b) == 0
-                            && r.block(a, b, z).is_some_and(|i| p.name(i) == name)
-                    })
-                };
-                let [flow, fall] = if touches("water") {
-                    water
-                } else if touches("lava") {
-                    lava
-                } else {
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Fluid {
+    Water,
+    Lava,
+}
+pub trait VoidWorld {
+    type Error;
+    fn minimum(&self) -> i32;
+    fn is_void(&self, x: i32, y: i32) -> ResultOf<bool, Self::Error>;
+    fn height(&self, x: i32, y: i32) -> ResultOf<f32, Self::Error>;
+    fn highest(&self, x: i32, y: i32) -> ResultOf<i32, Self::Error>;
+    fn fluid(&self, x: i32, y: i32, z: i32) -> ResultOf<Option<Fluid>, Self::Error>;
+    fn clear(&mut self, x: i32, y: i32, depth: i32) -> ResultOf<(), Self::Error>;
+    fn spill(&mut self, x: i32, y: i32, z: i32, fluid: Fluid) -> ResultOf<(), Self::Error>;
+}
+
+impl VoidEdge {
+    pub fn new(seed: i64, inverted: bool) -> Self {
+        Self {
+            inverted,
+            noise: PerlinNoise::new(seed.wrapping_add(142644289)),
+        }
+    }
+    pub fn process_edge<W: VoidWorld>(
+        &self,
+        world: &mut W,
+        x: i32,
+        y: i32,
+    ) -> ResultOf<(), W::Error> {
+        let min = world.minimum();
+        for dx in -3..=3 {
+            for dy in -3..=3 {
+                let (a, b) = (x.wrapping_add(dx), y.wrapping_add(dy));
+                if (dx == 0 && dy == 0) || world.is_void(a, b)? {
                     continue;
-                };
-                r.set_block(x, y, z, flow);
-                for below in min..z {
-                    r.set_block(x, y, below, fall);
                 }
+                let distance = ((dx * dx + dy * dy) as f32).sqrt();
+                let exponent = distance + self.noise.at_2d(a as f32 / 16.411, b as f32 / 16.411);
+                let height = world.height(a, b)? - min as f32;
+                let depth =
+                    (f64::from(height) / 2f64.powf(f64::from(exponent))).round() as i64 as i32;
+                if depth > 0 {
+                    world.clear(a, b, depth)?;
+                }
+            }
+        }
+        if self.inverted {
+            return Ok(());
+        }
+        // Compute the bound after tapering. Previously generated waterfalls
+        // are visible when visiting the next edge column.
+        let mut highest = i32::MIN;
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                highest = highest.max(world.highest(x.wrapping_add(dx), y.wrapping_add(dy))?);
+            }
+        }
+        let adjacent = [
+            (x.wrapping_sub(1), y),
+            (x, y.wrapping_sub(1)),
+            (x.wrapping_add(1), y),
+            (x, y.wrapping_add(1)),
+        ];
+        // No writes occur between starting the fluid scan and selecting
+        // a spill. Reuse the four neighbouring mask values down the column.
+        let mut outside = [None; 4];
+        for z in (min..=highest).rev() {
+            if world.fluid(x, y, z)?.is_some() {
                 break;
             }
+            for fluid in [Fluid::Water, Fluid::Lava] {
+                for (index, (a, b)) in adjacent.into_iter().enumerate() {
+                    let eligible = match outside[index] {
+                        Some(value) => value,
+                        None => {
+                            let value = !world.is_void(a, b)?;
+                            outside[index] = Some(value);
+                            value
+                        }
+                    };
+                    if eligible && world.fluid(a, b, z)? == Some(fluid) {
+                        return world.spill(x, y, z, fluid);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+struct NativeVoidWorld<'a> {
+    d: &'a Dimension,
+    r: &'a mut Region,
+    p: &'a NamedPalette,
+    water: [MaterialId; 2],
+    lava: [MaterialId; 2],
+}
+impl VoidWorld for NativeVoidWorld<'_> {
+    type Error = std::convert::Infallible;
+    fn minimum(&self) -> i32 {
+        self.d.build_limits().0
+    }
+    fn is_void(&self, x: i32, y: i32) -> ResultOf<bool, Self::Error> {
+        Ok(self.d.value(VOID, x, y) != 0)
+    }
+    fn height(&self, x: i32, y: i32) -> ResultOf<f32, Self::Error> {
+        Ok(self.d.height_at(x, y))
+    }
+    fn highest(&self, x: i32, y: i32) -> ResultOf<i32, Self::Error> {
+        Ok(self
+            .r
+            .chunks
+            .get(&(x >> 4, y >> 4))
+            .and_then(|c| {
+                c.feature_top(((x & 15) + 16 * (y & 15)) as usize, self.p)
+                    .map(|z| c.min + z as i32)
+            })
+            .unwrap_or(i32::MIN))
+    }
+    fn fluid(&self, x: i32, y: i32, z: i32) -> ResultOf<Option<Fluid>, Self::Error> {
+        Ok(match self.r.block(x, y, z).map(|id| self.p.name(id)) {
+            Some("water") => Some(Fluid::Water),
+            Some("lava") => Some(Fluid::Lava),
+            _ => None,
+        })
+    }
+    fn clear(&mut self, x: i32, y: i32, depth: i32) -> ResultOf<(), Self::Error> {
+        let (min, max) = self.d.build_limits();
+        let air = self.p.materials().air;
+        for z in min..min + depth.min(max - min) {
+            self.r.set_block(x, y, z, air);
+        }
+        Ok(())
+    }
+    fn spill(&mut self, x: i32, y: i32, z: i32, fluid: Fluid) -> ResultOf<(), Self::Error> {
+        let [flow, fall] = match fluid {
+            Fluid::Water => self.water,
+            Fluid::Lava => self.lava,
+        };
+        self.r.set_block(x, y, z, flow);
+        for below in (self.minimum()..z).rev() {
+            self.r.set_block(x, y, below, fall);
         }
         Ok(())
     }

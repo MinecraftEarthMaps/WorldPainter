@@ -3469,6 +3469,14 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     class FrostSettings extends ExporterSettings {
         constructor() { super("Frost",{frostEverywhere:false,mode:2,snowUnderTrees:true}); }
         isApplyEverywhere() { return this.isFrostEverywhere(); }
+        equals(other) {
+            return other instanceof FrostSettings && this.getMode()===other.getMode() &&
+                this.isFrostEverywhere()===other.isFrostEverywhere() && this.isSnowUnderTrees()===other.isSnowUnderTrees();
+        }
+        hashCode() {
+            const h=Math.imul(3*23+Number(this.isFrostEverywhere()),23)+this.getMode();
+            return (Math.imul(h,23)+Number(this.isSnowUnderTrees()))|0;
+        }
     }
     Object.assign(FrostSettings,{MODE_FLAT:0,MODE_RANDOM:1,MODE_SMOOTH:2,MODE_SMOOTH_AT_ALL_ELEVATIONS:3});
     fields(FrostSettings,["mode","frostEverywhere","snowUnderTrees"]);

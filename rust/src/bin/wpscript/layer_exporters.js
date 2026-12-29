@@ -88,8 +88,10 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
     const first=["first"], second=["second"], incidental=["second","incidental"];
     const carve=()=>fixedSet(CARVE), features=()=>fixedSet(ADD_FEATURES), both=()=>EnumSet.of(CARVE,ADD_FEATURES);
     const Resources=bind("Resources","exporters.ResourcesExporter",AbstractLayerExporter,first,null,false,initResources);
-    bind("Void","exporters.VoidExporter",AbstractLayerExporter,second,carve);
-    for (const key of ["Frost","River","Annotations"])
+    const Void=bind("Void","exporters.VoidExporter",AbstractLayerExporter,second,carve);
+    const Frost=bind("Frost","exporters.FrostExporter",AbstractLayerExporter,second,features,false,
+        exporter=>{exporter.settings ??= new Frost.FrostSettings();});
+    for (const key of ["River","Annotations"])
         bind(key,"exporters."+key+"Exporter",AbstractLayerExporter,second,features);
     for (const key of ["Caves","Caverns","Chasms"]) {
         const path="exporters."+key+"Exporter";
@@ -349,4 +351,77 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
     const previewArgs=layers+"pockets.UndergroundPocketsLayer,int,int";
     for (const suffix of ["",","+root+"ColourScheme,"+root+"Terrain,"+root+"Platform"])
         Pockets["createPreview("+previewArgs+suffix+")"]=Pockets.createPreview;
+
+    const paintFrost=__paintFrost, carveVoid=__carveVoid;
+    delete globalThis.__paintFrost;
+    delete globalThis.__carveVoid;
+    const frostBlocks=new WeakMap();
+    function frostBlock(material) {
+        let flags=frostBlocks.get(material);
+        if (!flags) {
+            flags={
+                empty:material.empty,
+                insubstantial:material.insubstantial,
+                freezes:(material.isNamed("minecraft:water") && material.getProperty(Material.LAYERS,0)===0)
+                    || (material.containsWater() && material.insubstantial),
+                supports:material.canSupportSnow,
+                canopy:material.leafBlock || material.sustainsLeaves,
+                replaceable:material===Material.GRASS || material===Material.FERN || material===Material.SNOW
+            };
+            frostBlocks.set(material,flags);
+        }
+        return flags;
+    }
+    Frost.prototype.addFeatures=function(area,exportedArea,world) {
+        const {dimension:d,settings,layer}=this, {min,max}=coverLimits(this);
+        if (types.get("java.lang.System").getProperty("org.pepsoft.worldpainter.noSnowOn","").trim())
+            throw new Error("IllegalArgumentException: The org.pepsoft.worldpainter.noSnowOn property is no longer supported; please let the author know if you need it");
+        paintFrost({
+            area,min,max,everywhere:settings.isFrostEverywhere(),mode:settings.getMode(),underTrees:settings.isSnowUnderTrees(),
+            painted:(x,y)=>d.getBitLayerValueAt(layer,x,y),
+            highest:(x,y)=>world.getHighestNonAirBlock(x,y),
+            height:(x,y)=>d.getHeightAt(x,y),
+            surface:(x,y)=>d.getIntHeightAt(x,y),
+            nearby:(x,y)=>d.getBitLayerCount(layer,x,y,1),
+            read:(x,y,z)=>frostBlock(world.getMaterialAt(x,y,z)),
+            write(x,y,z,name,n) {
+                let block=Material[name];
+                if (name==="layers") {
+                    if (n<1 || n>8) throw new Error("IllegalArgumentException: layers "+n);
+                    const previous=world.getMaterialAt(x,y,z);
+                    if (previous.isNamed("minecraft:snow")) n=Math.max(n,previous.getProperty(Material.LAYERS));
+                    block=Material.SNOW.withProperty(Material.LAYERS,n);
+                }
+                world.setMaterialAt(x,y,z,block);
+            }
+        });
+        return null;
+    };
+    Void.prototype.carve=function(area,exportedArea,world) {
+        const {dimension:d,layer}=this, min=world.getMinHeight();
+        carveVoid({
+            area,min,seed:BigInt(d.getSeed()),inverted:d.getAnchor().invert,
+            painted:(x,y)=>d.getBitLayerValueAt(layer,x,y),
+            distance:(x,y)=>d.getDistanceToEdge(layer,x,y,2),
+            height:(x,y)=>d.getHeightAt(x,y),
+            highest:(x,y)=>world.getHighestNonAirBlock(x,y),
+            fluid(x,y,z) {
+                const m=world.getMaterialAt(x,y,z);
+                return m.isNamed("minecraft:water") ? true : m.isNamed("minecraft:lava") ? false : null;
+            },
+            clear(x,y,depth) {
+                for (let i=0;i<depth;i++) world.setMaterialAt(x,y,min+i,Material.AIR);
+            },
+            spill(x,y,z,water) {
+                world.setMaterialAt(x,y,z,water ? Material.FLOWING_WATER : Material.FLOWING_LAVA);
+                const falling=water ? Material.FALLING_WATER : Material.FALLING_LAVA;
+                while (--z>=min) world.setMaterialAt(x,y,z,falling);
+            }
+        });
+        return null;
+    };
+    // SecondPassLayerExporter supplies no-op methods for unused stages.
+    for (const type of [Void,Cliff]) type.prototype.addFeatures=()=>null;
+    for (const type of [Frost,Annotations]) type.prototype.carve=()=>null;
+    for (const type of [Void,Cliff,Frost,Annotations]) type.prototype.render=()=>null;
 };
