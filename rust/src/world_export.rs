@@ -69,12 +69,7 @@ impl World2 {
             .find(|(a, _)| a.dim == dim && a.role == "DETAIL" && !a.invert && a.id == 0)
             .map(|(_, d)| d)
     }
-    fn level_tags(
-        &self,
-        options: &WorldExportSettings,
-        ms: i64,
-        pending: &mut BTreeSet<String>,
-    ) -> Result<(Value, Option<Value>)> {
+    fn level_tags(&self, options: &WorldExportSettings, ms: i64) -> Result<(Value, Option<Value>)> {
         let s = &self.stream;
         let w = self.source;
         let version = self.export_version()?;
@@ -177,10 +172,10 @@ impl World2 {
             return Ok((root, None));
         }
         let mut dims = std::collections::HashMap::new();
-        for (id, key, preset) in [
-            (0, "minecraft:overworld", "minecraft:overworld"),
-            (1, "minecraft:the_nether", "minecraft:nether"),
-            (2, "minecraft:the_end", "minecraft:end"),
+        for (id, key, default_generator) in [
+            (0, "minecraft:overworld", "LARGE_BIOMES"),
+            (1, "minecraft:the_nether", "NETHER"),
+            (2, "minecraft:the_end", "END"),
         ] {
             if let Some(project) = self.detail(id) {
                 if let Some(flat) = project.dimension.border.endless_dimension(
@@ -196,8 +191,13 @@ impl World2 {
                 .detail(id)
                 .map(|d| s.reference(d.source, "generator"))
                 .unwrap_or_default();
-            let settings = match s.string_field(generator, "type") {
-                Some("CUSTOM")
+            // The dimension type identifies the destination. JavaLevel selects
+            // both noise settings and biome source from the generator itself.
+            let (preset, settings) = match s
+                .string_field(generator, "type")
+                .unwrap_or(default_generator)
+            {
+                "CUSTOM"
                     if s.class_name(s.reference(generator, "settings"))
                         == Some("org.jnbt.CompoundTag") =>
                 {
@@ -205,18 +205,21 @@ impl World2 {
                     dims.insert(key.to_owned(), nbt!({"type":key,"generator":custom}));
                     continue;
                 }
-                Some("FLAT") => {
+                "FLAT" => {
                     dims.insert(key.to_owned(), crate::border::preset(s, generator, key)?);
                     continue;
                 }
-                Some("LARGE_BIOMES") => "minecraft:large_biomes",
-                Some("AMPLIFIED") => "minecraft:amplified",
-                None if id == 0 => "minecraft:large_biomes",
-                None | Some("DEFAULT" | "NETHER" | "END") => preset,
-                Some(other) => {
-                    pending.insert(format!("generator {other} uses {preset} fallback"));
-                    preset
+                "LARGE_BIOMES" => ("minecraft:overworld", "minecraft:large_biomes"),
+                "AMPLIFIED" => ("minecraft:overworld", "minecraft:amplified"),
+                "DEFAULT" => ("minecraft:overworld", "minecraft:overworld"),
+                "NETHER" => ("minecraft:nether", "minecraft:nether"),
+                "END" => ("minecraft:end", "minecraft:end"),
+                "CUSTOM" => {
+                    return Err(
+                        format!("custom generator for {key} requires a compound tag").into(),
+                    )
                 }
+                other => return Err(format!("unsupported generator {other} for {key}").into()),
             };
             dims.insert(key.to_owned(), {
                 let seed = s.number(generator, "seed").unwrap_or(seed);
@@ -380,8 +383,7 @@ impl World2 {
         let time = SystemTime::now().duration_since(UNIX_EPOCH)?;
         let mut pending = BTreeSet::new();
         let mut dimensions = BTreeMap::new();
-        let (level, generation) =
-            self.level_tags(options, time.as_millis().try_into()?, &mut pending)?;
+        let (level, generation) = self.level_tags(options, time.as_millis().try_into()?)?;
         let s = &self.stream;
         fs::create_dir(path)?;
         let lock = path.join("session.lock");

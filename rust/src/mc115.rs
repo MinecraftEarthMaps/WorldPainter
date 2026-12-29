@@ -101,9 +101,9 @@ pub(crate) fn write_region(
 
 // Java116Level uses the layered biome source in the overworld.
 pub(crate) fn dimension(key: &str, settings: &str, seed: i64) -> Value {
-    let source = match key {
-        "minecraft:the_end" => nbt!({"type":key,"seed":seed}),
-        "minecraft:the_nether" => {
+    let source = match settings {
+        "minecraft:end" => nbt!({"type":"minecraft:the_end","seed":seed}),
+        "minecraft:nether" => {
             nbt!({"type":"minecraft:multi_noise","preset":"minecraft:nether","seed":seed})
         }
         _ => {

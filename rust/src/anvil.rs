@@ -7,8 +7,8 @@ use std::{
 };
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 pub(crate) fn dimension(kind: &str, preset: &str, settings: &str, seed: i64) -> Value {
-    let source = if kind == "minecraft:the_end" {
-        nbt!({"type":kind,"seed":seed})
+    let source = if preset == "minecraft:end" {
+        nbt!({"type":"minecraft:the_end","seed":seed})
     } else {
         nbt!({"type":"minecraft:multi_noise","preset":preset})
     };
