@@ -11,13 +11,13 @@ use crate::{
     random::Random,
     tile::{Layer, Tile, RESOURCES, VOID},
 };
-struct Settings {
-    state: String,
-    exact: Option<u16>,
-    min: i32,
-    max: i32,
-    chance: i32,
-    offset: i64,
+pub(crate) struct Settings {
+    pub(crate) state: String,
+    pub(crate) exact: Option<u16>,
+    pub(crate) min: i32,
+    pub(crate) max: i32,
+    pub(crate) chance: i32,
+    pub(crate) offset: i64,
 }
 #[derive(Clone)]
 struct Deposit {
@@ -61,31 +61,48 @@ fn material_hash(row: &Settings) -> u32 {
     let h = legacy.wrapping_mul(4099).wrapping_add(identity);
     h ^ (h >> 16)
 }
-fn defaults(d: &Dimension, version: i32, legacy: bool) -> Vec<Settings> {
+pub(crate) fn defaults(d: &Dimension, version: i32, legacy: bool) -> Vec<Settings> {
     let (min, limit) = d.build_limits();
     let max = limit - 1;
-    let rows = match if legacy { Realm::Normal } else { d.realm } {
-        Realm::Normal => vec![
-            ("dirt", 0, max, 57),
-            ("gravel", min, max, 28),
-            ("gold_ore", min, 31, 1),
-            ("iron_ore", min, max, 6),
-            ("coal_ore", 0, max, 10),
-            ("lapis_ore", min, 31, 1),
-            ("diamond_ore", min, 15, 1),
-            ("redstone_ore[lit=false]", min, 15, 8),
-            ("water[level=0]", min, max, 1),
-            ("lava[level=0]", min, 15, 2),
-            ("emerald_ore", 64, max, 1),
-            ("copper_ore", 0, 88, 6),
-        ],
-        Realm::Nether => vec![
-            ("nether_quartz_ore", min, max, 7),
-            ("gold_ore", min, max, 3),
-            ("ancient_debris", min, max, 1),
-        ],
-        Realm::End => vec![],
-    };
+    // Disabled resources still have settings and consume a random offset.
+    let mut rows = vec![
+        ("dirt", 0, max, 57),
+        ("gravel", min, max, 28),
+        ("gold_ore", min, 31, 1),
+        ("iron_ore", min, max, 6),
+        ("coal_ore", 0, max, 10),
+        ("lapis_ore", min, 31, 1),
+        ("diamond_ore", min, 15, 1),
+        ("redstone_ore[lit=false]", min, 15, 8),
+        ("water[level=0]", min, max, 1),
+        ("lava[level=0]", min, 15, 2),
+        ("emerald_ore", 64, max, 1),
+        ("copper_ore", 0, 88, 6),
+        ("nether_quartz_ore", min, max, 0),
+        ("ancient_debris", min, max, 0),
+    ];
+    match if legacy { Realm::Normal } else { d.realm } {
+        Realm::Normal => {}
+        Realm::Nether => {
+            rows.retain(|r| !matches!(r.0, "gold_ore" | "nether_quartz_ore" | "ancient_debris"));
+            for row in &mut rows {
+                row.3 = 0;
+            }
+            rows.splice(
+                ..0,
+                [
+                    ("nether_quartz_ore", min, max, 7),
+                    ("gold_ore", min, max, 3),
+                    ("ancient_debris", min, max, 1),
+                ],
+            );
+        }
+        Realm::End => {
+            for row in &mut rows {
+                row.3 = 0;
+            }
+        }
+    }
     let mut random = Random::unseeded();
     let mut settings: Vec<_> = rows
         .into_iter()
@@ -244,7 +261,7 @@ fn legacy_settings(s: &Stream, h: Handle) -> Result<Vec<Settings>> {
         .collect()
 }
 
-fn saved(s: &Stream, h: Handle) -> Result<Vec<Settings>> {
+pub(crate) fn saved(s: &Stream, h: Handle) -> Result<Vec<Settings>> {
     let version = s.int(h, "version", 0);
     let map = s.reference(h, "settings");
     let hashed = version >= 1 && s.class_name(map) == Some("java.util.HashMap");

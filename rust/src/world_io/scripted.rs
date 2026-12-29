@@ -40,7 +40,7 @@ impl Stream {
     fn text_node(&mut self, v: &str) -> Handle {
         self.append_node(Node::Text(v.to_owned()))
     }
-    fn map_node(&mut self, items: Vec<(Handle, Handle)>) -> Handle {
+    pub(super) fn map_node(&mut self, items: Vec<(Handle, Handle)>) -> Handle {
         let (keys, values) = items.into_iter().unzip();
         let keys = self.append_node(Node::Objects(keys));
         let values = self.append_node(Node::Objects(values));
@@ -49,7 +49,7 @@ impl Stream {
             &[("keys", Ref(keys)), ("values", Ref(values))],
         )
     }
-    fn material_node(&mut self, material: &Material) -> Handle {
+    pub(super) fn material_node(&mut self, material: &Material) -> Handle {
         let name = self.text_node(&material.name);
         let entries = material
             .properties

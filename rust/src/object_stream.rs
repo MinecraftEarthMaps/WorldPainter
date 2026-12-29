@@ -122,6 +122,21 @@ impl Stream {
         })
     }
 
+    pub(crate) fn copy_object(&mut self, h: Handle) -> Result<Handle> {
+        let Node::Object {
+            class,
+            fields,
+            annotations,
+        } = self.node(h)
+        else {
+            return Err("expected object".into());
+        };
+        Ok(self.append_node(Node::Object {
+            class: *class,
+            fields: fields.clone(),
+            annotations: annotations.clone(),
+        }))
+    }
     pub(crate) fn set_field(&mut self, h: Handle, key: &str, value: Field) -> Result<()> {
         let Node::Object { fields, .. } = &mut self.nodes[h.0] else {
             return Err("expected object for field assignment".into());

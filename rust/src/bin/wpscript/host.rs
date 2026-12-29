@@ -327,6 +327,26 @@ impl Host {
                     invert: id < 0,
                     id: 0,
                 };
+                match string(&a[3])? {
+                    "getLayerSettings" | "defaultSettings" => {
+                        return world.script_settings(
+                            &anchor,
+                            string(&a[4])?,
+                            a[3] == "defaultSettings",
+                        )
+                    }
+                    "setLayerSettings" => {
+                        world.set_script_settings(&anchor, string(&a[4])?, &a[5])?;
+                        return Ok(Value::Null);
+                    }
+                    "getPlatform" => {
+                        let s = &world.stream;
+                        return Ok(json!(
+                            s.text(s.reference(s.reference(world.source, "platform"), "id"))
+                        ));
+                    }
+                    _ => {}
+                }
                 if a[3] == "forestFloor" {
                     super::forest::apply(
                         world,
@@ -358,6 +378,8 @@ impl Host {
                         let source = project.source;
                         world.set_java_settings(source, serde_json::from_value(a[4].clone())?)?;
                     }
+                    "getMinHeight" => return Ok(json!(d.build_limits().0)),
+                    "getMaxHeight" => return Ok(json!(d.build_limits().1)),
                     "exists" => return Ok(json!(true)),
                     "getSeed" => return Ok(json!(d.seed().to_string())),
                     "getMinecraftSeed" => return Ok(json!(project.minecraft_seed.to_string())),

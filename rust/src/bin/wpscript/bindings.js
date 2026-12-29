@@ -45,6 +45,18 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
         if (!invoke("exists")) return null;
         return {
             finish,
+            getMinHeight: () => invoke("getMinHeight"),
+            getMaxHeight: () => invoke("getMaxHeight"),
+            getAnchor: () => ({dim:id < 0 ? ~id : id, invert:id < 0, role:"DETAIL", id:0,
+                defaults: name => invoke("defaultSettings",name)}),
+            getWorld: () => worldObjects.get(world),
+            getLayerSettings(layer) {
+                const name = layer.getName();
+                const data = invoke("getLayerSettings",name);
+                if (!data) return null;
+                return name === "Resources" ? new ResourceSettings(data) : new CaveSettings(data);
+            },
+            setLayerSettings: (layer,settings) => invoke("setLayerSettings",layer.getName(),settings?.data ?? null),
             getExportSettings() {
                 const settings = invoke("getExportSettings");
                 return settings && new JavaExportSettings(...settings.modes, ...settings.flags);
@@ -65,9 +77,15 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
         };
     }
     const worlds = new WeakMap();
+    const worldObjects = new Map();
     function wrapWorld({index, name}) {
         const world = {getName: () => name, getDimension: id => dimension(index, id)};
+        world.getPlatform = () => {
+            const id = call("dimension", index, 0, "getPlatform");
+            return platforms.find(p => p.id === id) ?? null;
+        };
         worlds.set(world, index);
+        worldObjects.set(index, world);
         return world;
     }
     function wrapLayer(layer) {
@@ -314,6 +332,44 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
         }
         getSettings(i) { return this.config.settings[i] ?? null; }
     }
+    class CaveSettings {
+        constructor(data) { this.data = data; }
+        clone() { return new CaveSettings({...this.data}); }
+        isFloodWithLava() { return this.data.lava; }
+        setFloodWithLava(value) { this.data.lava = Boolean(value); }
+        getWaterLevel() { return this.data.water; }
+        setWaterLevel(value) { this.data.water = Number(value); }
+    }
+    class ResourceSettings {
+        constructor(data) { this.data = data; }
+        static defaultSettings(platform,anchor,min,max) {
+            return new ResourceSettings(anchor.defaults("Resources"));
+        }
+        clone() {
+            return new ResourceSettings({...this.data, rows:this.data.rows.map(row => ({...row}))});
+        }
+        getMaterials() {
+            const rows = this.data.rows;
+            return {size: () => rows.length, [Symbol.iterator]: () => rows.values(), iterator() {
+                let i=0;
+                return {hasNext: () => i<rows.length, next: () => rows[i++]};
+            }};
+        }
+        row(material) {
+            const row = this.data.rows.find(r => material.state ? r.state === material.state : r.name === material.name);
+            if (!row) throw new Error("Unknown resource material " + material.name);
+            return row;
+        }
+        getMinimumLevel() { return this.data.minimum; }
+        setMinimumLevel(n) { this.data.minimum = Number(n); }
+        getMinLevel(m) { return this.row(m).min; }
+        setMinLevel(m,n) { this.row(m).min = Number(n); }
+        getMaxLevel(m) { return this.row(m).max; }
+        setMaxLevel(m,n) { this.row(m).max = Number(n); }
+        getChance(m) { return this.row(m).chance; }
+        setChance(m,n) { this.row(m).chance = Number(n); }
+        getSeedOffset(m) { return BigInt(this.row(m).offset); }
+    }
     class JavaExportSettings {
         constructor(...args) {
             if (args.length === 0) args = ["DROP","DROP","LEAVE_FLOATING","LEAVE_FLOATING","LEAVE_FLOATING",
@@ -393,6 +449,7 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
         };
     }
     const types = new Map([
+        ["org.pepsoft.worldpainter.layers.exporters.ResourcesExporter$ResourcesExporterSettings", ResourceSettings],
         ["java.util.ArrayList", ArrayList],
         ["java.util.HashMap", HashMap],
         ["javax.vecmath.Point3i", Point3i],
@@ -430,6 +487,9 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
             if (!d) throw new Error("Missing export dimension");
         }}]
     ]);
+    for (const name of ["Resources","Caves","Caverns","Chasms","Frost","Void"]) {
+        types.set("org.pepsoft.worldpainter.layers."+name, {INSTANCE:wrapLayer(call("getLayer",null,name,null))});
+    }
     globalThis.java = {lang: {System, Integer, reflect: {Array: {
         newInstance(type, n) {
             if (type !== "int") throw new Error("Unsupported array type " + type);
