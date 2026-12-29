@@ -25,14 +25,20 @@ impl Stream {
         }
     }
     pub fn custom_terrains(&self, world: Handle) -> impl Iterator<Item = (Terrain, Handle)> + '_ {
-        self.elements(self.reference(world, "mixedMaterials"))
-            .enumerate()
-            .filter_map(|(i, h)| {
-                if h == Handle::default() {
-                    return None;
-                }
-                Terrain::from_enum_name(&format!("CUSTOM_{}", i + 1)).map(|t| (t, h))
-            })
+        // World2 version zero used a sparse Material[] with the same slot
+        // indices. Keep the empty slots when resolving the terrain ordinal.
+        let mixed = self.reference(world, "mixedMaterials");
+        let array = if mixed == Handle::default() && self.int(world, "wpVersion", 0) < 1 {
+            self.reference(world, "customMaterials")
+        } else {
+            mixed
+        };
+        self.elements(array).enumerate().filter_map(|(i, h)| {
+            if h == Handle::default() {
+                return None;
+            }
+            Terrain::from_enum_name(&format!("CUSTOM_{}", i + 1)).map(|t| (t, h))
+        })
     }
 }
 impl NoiseHeightMap {

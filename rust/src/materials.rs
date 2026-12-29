@@ -181,8 +181,15 @@ impl NamedPalette {
     }
     pub fn load_custom(&mut self, world: &crate::world_io::World2) -> Result<()> {
         for (terrain, h) in world.stream.custom_terrains(world.source) {
-            let material =
-                crate::mixed_material::MixedMaterial::load(&world.stream, h, self.seed, self)?;
+            let material = if world.stream.class_name(h) == Some("org.pepsoft.minecraft.Material") {
+                // MixedMaterial.create(JAVA_ANVIL, material) wraps a single
+                // block without a biome override.
+                crate::mixed_material::MixedMaterial::simple(
+                    self.project_material(&world.stream, h)?,
+                )
+            } else {
+                crate::mixed_material::MixedMaterial::load(&world.stream, h, self.seed, self)?
+            };
             self.custom.insert(terrain, material);
         }
         Ok(())
