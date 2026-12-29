@@ -13,7 +13,10 @@ use wp_slope::{
 };
 
 pub fn names() -> impl Iterator<Item = &'static str> {
-    include_str!("plants.txt").split_whitespace()
+    include_str!("plants.tsv")
+        .lines()
+        .skip(1)
+        .filter_map(|row| row.split_once('\t').map(|(symbol, _)| symbol))
 }
 
 fn flora(name: &str, colour: i32, weights: &[(&str, i16)]) -> Result<Plants> {
@@ -27,11 +30,21 @@ fn flora(name: &str, colour: i32, weights: &[(&str, i16)]) -> Result<Plants> {
         });
     }
     Ok(Plants {
-        colour: Some(colour),
-        name: name.into(),
+        id: None,
+        custom: wp_slope::world_io::script_combined::CustomSettings {
+            colour,
+            name: name.into(),
+            description: None,
+            biome: -1,
+            palette: Some("Custom Layers".into()),
+            palette_index: None,
+            export_index: Some(1001),
+            export: true,
+            hide: false,
+            opacity: 1.,
+        },
         only_on_valid_blocks: true,
         generate_farmland: false,
-        export_index: Some(1001),
         settings,
     })
 }

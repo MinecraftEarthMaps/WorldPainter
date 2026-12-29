@@ -713,7 +713,7 @@ globalThis.print = (...args) => __print(args.join(" "));
     const EdgeShape = enumType(["SHEER","LINEAR","SMOOTH","ROUNDED"]);
     const LayerAnchor = enumType(["BEDROCK","TERRAIN","TOP_OF_LAYER"]);
     class CustomLayer {
-        get settings() { return this.cover ?? this.combined; }
+        get settings() { return this.cover ?? this.combined ?? this.config; }
         getPaint() { return new Color(this.settings.colour); }
         setPaint(paint) { this.update("colour",paint == null ? -1 : paint.getRGB()); }
         getOpacity() { return this.settings.opacity; }
@@ -904,7 +904,13 @@ globalThis.print = (...args) => __print(args.join(" "));
         layer.getDataSize = () => LayerDataSize.valueOf(layer.size);
         layer.toString = () => layer.name;
         layer.equals = other => other?.getId?.() === layer.getId();
-        if (layer.combined) {
+        if (layer.plants) {
+            Object.setPrototypeOf(layer,PlantLayer.prototype);
+            layer.config = layer.plants;
+            delete layer.plants;
+            layer.config.settings = layer.config.settings.map(v => v && Object.assign(new PlantSettings(),v));
+            for (const v of layer.config.settings) if (v) v.observe(layer);
+        } else if (layer.combined) {
             Object.setPrototypeOf(layer,CombinedLayer.prototype);
             combinedLayers.add(layer);
         } else if (layer.cover) {
@@ -1378,37 +1384,115 @@ globalThis.print = (...args) => __print(args.join(" "));
     MixedMaterial.Row = MaterialRow;
     MixedMaterial.Mode = MaterialMode;
     // Plants.ALL_PLANTS indices are persisted in PlantLayer.settings.
-    const plantNames = call("plantNames");
-    const Plants = {ALL_PLANTS: plantNames.map(name => ({name}))};
-    plantNames.forEach((name, i) => { Plants[name] = Plants.ALL_PLANTS[i]; });
+    const [categoryNames,...plantRows] = call("plantCatalog").trimEnd().split("\n");
+    const PlantCategory = enumType(categoryNames.split(","));
+    class Plant {
+        getName() { return this.name; }
+        toString() { return this.name; }
+        getCategories() { return this.categories.slice(); }
+        getDefaultGrowth() { return this.defaultGrowth; }
+        getMaxGrowth() { return this.maxGrowth; }
+        getDimensions() { return new Point3i(1,1,this.height); }
+        getOffset() { return new Point3i(0,0,0); }
+        getEntities() { return null; }
+        getTileEntities() { return null; }
+        getAttributes() { return null; }
+        getMask() { return true; }
+        prepareForExport() {}
+        clone() { return this; }
+        realise(growth,platform) {
+            const column = __realisePlant(this.index,growth|0,platform === platforms[0] || platform === platforms[1]);
+            if (!column) throw new RangeError("Invalid plant or growth");
+            const [height,stateAt] = column;
+            return Object.assign(Object.create(Plants.ALL_PLANTS[this.index]),{height,stateAt});
+        }
+        getMaterial(x,y,z) {
+            this.stateAt ??= __realisePlant(this.index,this.defaultGrowth,false)[1];
+            const state = this.stateAt(z);
+            return state == null ? Material.get(175,8) : stateMaterial(state);
+        }
+    }
+    const Plants = {ALL_PLANTS:[]};
+    plantRows.forEach((row,index) => {
+        const [symbol,name,max,def,height,categories] = row.split("\t");
+        Plants[symbol] = Object.assign(new Plant(),{index,name,maxGrowth:+max,defaultGrowth:+def,
+            height:+height,categories:categories.split(",").map(c => PlantCategory.valueOf(c))});
+        Plants.ALL_PLANTS.push(Plants[symbol]);
+    });
     class PlantSettings {
-        constructor() { this.occurrence = this.growthFrom = this.growthTo = 0; }
+        constructor() {
+            Object.defineProperty(this,"owners",{value:new Set()});
+            this.occurrence = this.growthFrom = this.growthTo = 0;
+        }
+        observe(layer) { this.owners.add(layer); }
+        clone() { return Object.assign(new PlantSettings(),this); }
     }
     PlantSettings.class = {getDeclaredField(name) {
         if (!["occurrence","growthFrom","growthTo"].includes(name)) throw new Error("Unknown plant field " + name);
-        return {setAccessible() {}, setShort(o,n) { o[name] = n << 16 >> 16; }, setInt(o,n) { o[name] = n | 0; }};
+        function write(o,n) {
+            o[name] = n;
+            for (const layer of o.owners) layer.sync();
+        }
+        return {setAccessible() {}, getShort:o => o[name], getInt:o => o[name],
+            setShort(o,n) { write(o,n << 16 >> 16); }, setInt(o,n) { write(o,n | 0); }};
     }};
-    class PlantLayer {
+    class PlantLayer extends CustomLayer {
         constructor(name,description,paint) {
-            this.config = {name, description, colour:paint?.getRGB(), onlyOnValidBlocks:true, generateFarmland:true, settings:[]};
-            this.sync();
+            super();
+            name = String(name);
+            const id = call("newLayerId",name);
+            const plants = {id,name,description:description ?? null,colour:paint?.getRGB() ?? -1,
+                biome:-1,opacity:1,hide:false,export:true,exportIndex:null,palette:"Custom Layers",paletteIndex:null,
+                onlyOnValidBlocks:true,generateFarmland:true,settings:Array(Plants.ALL_PLANTS.length).fill(null)};
+            const index = call("plantLayer",null,plants);
+            return wrapLayer({index,id,name,description,plants,priority:35,size:"BIT"});
         }
-        sync() { this.index = call("plantLayer", this.index, this.config); layerHandles.set(this.index,this); }
-        getName() { return this.config.name; }
-        getDataSize() { return DataSize.BIT; }
-        setOnlyOnValidBlocks(value) { this.config.onlyOnValidBlocks = value; this.sync(); }
+        sync() { call("plantLayer",this.index,this.config); }
+        update(key,value) { this.config[key] = value; this.sync(); }
+        getType() { return "Plants"; }
+        setName(name) { this.update("name",this.name = String(name)); }
+        setDescription(text) { this.update("description",this.description = text); }
+        setOnlyOnValidBlocks(value) { this.update("onlyOnValidBlocks",!!value); }
         isOnlyOnValidBlocks() { return this.config.onlyOnValidBlocks; }
-        setGenerateFarmland(value) { this.config.generateFarmland = value; this.sync(); }
+        setGenerateFarmland(value) { this.update("generateFarmland",!!value); }
         isGenerateFarmland() { return this.config.generateFarmland; }
-        setExportIndex(value) { this.config.exportIndex = value; this.sync(); }
-        getExportIndex() { return this.config.exportIndex ?? null; }
         setSettings(i,value) {
-            if (i < 0 || i >= plantNames.length) throw new RangeError("Invalid plant index");
+            const previous = this.getSettings(i);
             this.config.settings[i] = value;
+            if (previous && !this.config.settings.includes(previous)) previous.owners.delete(this);
+            value?.observe(this);
             this.sync();
         }
-        getSettings(i) { return this.config.settings[i] ?? null; }
+        getSettings(i) {
+            if (i < 0 || i >= this.config.settings.length) throw new RangeError("Invalid plant index");
+            return this.config.settings[i];
+        }
+        getConfiguredPlants() {
+            const configured = new HashMap();
+            this.config.settings.forEach((v,i) => { if (v?.occurrence > 0) configured.put(Plants.ALL_PLANTS[i],v); });
+            return configured;
+        }
+        getObjectProvider(platform) {
+            const lease = __lease(call("plantProvider",this.config.settings),3);
+            return {
+                getName: () => this.getName(),
+                setSeed: seed => call("seedPlant",lease(),String(seed)),
+                getObject() {
+                    const [i,growth] = call("pickPlant",lease());
+                    return Plants.ALL_PLANTS[i].realise(growth,platform);
+                },
+                getAllObjects() { throw new Error("UnsupportedOperationException"); },
+                clone() { throw new Error("UnsupportedOperationException"); }
+            };
+        }
+        clone() {
+            const id = call("newLayerId",this.name);
+            const plants = {...this.config,id};
+            const index = call("plantLayer",null,plants);
+            return wrapLayer({index,id,name:this.name,description:this.description,plants,priority:35,size:"BIT"});
+        }
     }
+    PlantLayer.PlantSettings = PlantSettings;
     class CaveSettings {
         constructor(data) { this.data = data; }
         clone() { return new CaveSettings({...this.data}); }
@@ -1789,6 +1873,8 @@ globalThis.print = (...args) => __print(args.join(" "));
         ["org.pepsoft.worldpainter.MixedMaterial$Row",MaterialRow],
         ["org.pepsoft.worldpainter.MixedMaterial", MixedMaterial],
         ["org.pepsoft.worldpainter.MixedMaterial$Mode", MaterialMode],
+        ["org.pepsoft.worldpainter.layers.plants.Plant", Plant],
+        ["org.pepsoft.worldpainter.layers.plants.Category", PlantCategory],
         ["org.pepsoft.worldpainter.layers.plants.Plants", Plants],
         ["org.pepsoft.worldpainter.layers.plants.PlantLayer", PlantLayer],
         ["org.pepsoft.worldpainter.layers.plants.PlantLayer$PlantSettings", PlantSettings],

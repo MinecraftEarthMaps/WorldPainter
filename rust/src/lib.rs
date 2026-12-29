@@ -69,7 +69,7 @@ mod numbered;
 pub mod object_stream;
 pub mod objects;
 pub mod perlin;
-mod plants;
+pub mod plants;
 mod pockets;
 pub mod post_process;
 pub mod resources;

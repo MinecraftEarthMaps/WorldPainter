@@ -149,8 +149,13 @@ impl Variant {
         z: i32,
     ) -> Result<MaterialId> {
         // DoubleHighPlant.getMaterial uses the generic upper block on numbered platforms.
-        if p.numbered()
-            && z == 1
+        if p.numbered() && Self::legacy_upper(name, z) {
+            return p.legacy_material(175, 8);
+        }
+        p.intern(&self.state(name, growth, z))
+    }
+    pub(super) fn legacy_upper(name: &str, z: i32) -> bool {
+        z == 1
             && matches!(
                 name,
                 "tall_grass"
@@ -164,12 +169,8 @@ impl Variant {
                     | "pitcher_crop"
                     | "pitcher_plant"
             )
-        {
-            return p.legacy_material(175, 8);
-        }
-        p.intern(&self.state(name, growth, z))
     }
-    fn state(&self, name: &str, growth: i32, z: i32) -> String {
+    pub(super) fn state(&self, name: &str, growth: i32, z: i32) -> String {
         let face = self.face;
         let len = height(name, growth);
         let age = growth - 1;

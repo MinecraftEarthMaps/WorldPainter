@@ -19,21 +19,21 @@ impl Material {
         }
     }
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlantSettings {
     pub occurrence: i16,
     pub growth_from: i32,
     pub growth_to: i32,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Plants {
-    pub colour: Option<i32>,
-    pub name: String,
+    pub id: Option<String>,
+    #[serde(flatten)]
+    pub custom: super::script_combined::CustomSettings,
     pub only_on_valid_blocks: bool,
     pub generate_farmland: bool,
-    pub export_index: Option<i32>,
     pub settings: Vec<Option<PlantSettings>>,
 }
 
@@ -169,17 +169,16 @@ impl World2 {
                 .copied()
                 .find(|(k, _)| *k == l)
                 .ok_or("unknown plant layer")?
+        } else if let Some(id) = &plants.id {
+            self.script_layer_with_id(crate::plants::CLASS, &plants.custom.name, "BIT", id)?
         } else {
-            self.script_layer(
-                "org.pepsoft.worldpainter.layers.plants.PlantLayer",
-                &plants.name,
-                "BIT",
-            )?
+            self.script_layer(crate::plants::CLASS, &plants.custom.name, "BIT")?
         };
         let s = &mut self.stream;
-        if let Some(c) = plants.colour {
-            s.set_field(h, "colour", Number(c.into()))?;
+        if s.class_name(h) != Some(crate::plants::CLASS) {
+            return Err("expected PlantLayer".into());
         }
+        s.write_custom_settings(h, &plants.custom)?;
         let settings = plants
             .settings
             .iter()
@@ -189,6 +188,8 @@ impl World2 {
                     "org.pepsoft.worldpainter.layers.plants.PlantLayer$PlantSettings",
                     &[
                         ("occurrence", Number(v.occurrence.into())),
+                        ("dataValueFrom", Number(-1)),
+                        ("dataValueTo", Number(-1)),
                         ("growthFrom", Number(v.growth_from.into())),
                         ("growthTo", Number(v.growth_to.into())),
                     ],
@@ -196,17 +197,13 @@ impl World2 {
             })
             .collect();
         let settings = s.append_node(Node::Objects(settings, Handle::default()));
-        let index = plants
-            .export_index
-            .map(|i| s.boxed_int(i))
-            .unwrap_or_default();
         s.set_field(
             h,
             "org.pepsoft.worldpainter.layers.plants.PlantLayer#version",
             Number(2),
         )?;
+        s.set_field(h, "version", Number(2))?;
         s.set_field(h, "settings", Ref(settings))?;
-        s.set_field(h, "index", Ref(index))?;
         s.set_field(
             h,
             "onlyOnValidBlocks",

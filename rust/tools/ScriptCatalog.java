@@ -6,6 +6,7 @@ import java.lang.reflect.Modifier;
 import java.util.*;
 import org.pepsoft.minecraft.Material;
 import org.pepsoft.worldpainter.Terrain;
+import org.pepsoft.worldpainter.layers.plants.*;
 import org.pepsoft.worldpainter.biomeschemes.StaticBiomeInfo;
 
 class ScriptCatalog {
@@ -25,6 +26,23 @@ class ScriptCatalog {
                 out.write(String.join("\t",field.getName(),material.name,properties.toString(),
                         Integer.toString(material.blockType), Integer.toString(material.data),
                         Integer.toString(material.colour),material.toString(),material.toLegacyString()) + "\n");
+            }
+        }
+        try (var out = Files.newBufferedWriter(dir.resolve("plants.tsv"))) {
+            var symbols = new IdentityHashMap<Plant,String>();
+            for (var field: Plants.class.getFields()) {
+                if (field.getType() == Plant.class && Modifier.isStatic(field.getModifiers()))
+                    symbols.put((Plant)field.get(null),field.getName());
+            }
+            var categories = new StringJoiner(",");
+            for (var c: Category.values()) categories.add(c.name());
+            out.write(categories.toString()+"\n");
+            for (var plant: Plants.ALL_PLANTS) {
+                var groups = new StringJoiner(",");
+                for (var c: plant.getCategories()) groups.add(c.name());
+                out.write(String.join("\t",Objects.requireNonNull(symbols.get(plant)),plant.getName(),
+                        Integer.toString(plant.getMaxGrowth()),Integer.toString(plant.getDefaultGrowth()),
+                        Integer.toString(plant.getDimensions().z),groups.toString())+"\n");
             }
         }
         var scheme = StaticBiomeInfo.INSTANCE;

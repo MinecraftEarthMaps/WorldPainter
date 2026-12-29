@@ -11,7 +11,7 @@ pub const CLASS: &str = "org.pepsoft.worldpainter.layers.CombinedLayer";
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Settings {
+pub struct CustomSettings {
     pub name: String,
     pub description: Option<String>,
     pub colour: i32,
@@ -22,15 +22,21 @@ pub struct Settings {
     pub export: bool,
     pub hide: bool,
     pub opacity: f32,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Settings {
+    #[serde(flatten)]
+    pub custom: CustomSettings,
     pub paint: bool,
     pub terrain: Option<String>,
 }
 impl Stream {
-    pub fn combined_settings(&self, h: Handle) -> Settings {
+    pub fn custom_settings(&self, h: Handle) -> CustomSettings {
         let v = self.custom_layer_version(h);
         let text = |k| self.string_field(h, k).map(str::to_owned);
         let index = |k| self.number(self.reference(h, k), "value").map(|n| n as i32);
-        Settings {
+        CustomSettings {
             name: text("name").unwrap_or_default(),
             description: text("description"),
             colour: self.int(h, "colour", -1),
@@ -49,8 +55,13 @@ impl Stream {
             } else {
                 self.real(h, "opacity", 1.) as f32
             },
+        }
+    }
+    pub fn combined_settings(&self, h: Handle) -> Settings {
+        Settings {
+            custom: self.custom_settings(h),
             paint: self.int(h, "applyTerrainAndBiomeOnExport", 0) != 0,
-            terrain: text("terrain"),
+            terrain: self.string_field(h, "terrain").map(str::to_owned),
         }
     }
 }
@@ -119,21 +130,29 @@ impl World2 {
         let s = &mut self.stream;
         let list = s.append_node(Node::Objects(members, Handle::default()));
         let map = s.map_node(entries);
+        s.set_field(h, "layers", Ref(list))?;
+        s.set_field(h, "factors", Ref(map))?;
+        s.set_field(h, "applyTerrainAndBiomeOnExport", Number(c.paint.into()))?;
+        s.set_field(h, "version", Number(4))?;
+        let terrain = c.terrain.map(|v| s.text_node(&v)).unwrap_or_default();
+        s.set_field(h, "terrain", Ref(terrain))?;
+        s.write_custom_settings(h, &c.custom)
+    }
+}
+impl Stream {
+    pub(super) fn write_custom_settings(&mut self, h: Handle, c: &CustomSettings) -> Result<()> {
+        let s = self;
         let previous = s.int(h, "colour", -1);
         if c.colour != previous {
             s.set_field(h, "storedPattern", Ref(Handle::default()))?;
             s.set_field(h, "storedIcon", Ref(Handle::default()))?;
         }
         for (name, value) in [
-            ("layers", Ref(list)),
-            ("factors", Ref(map)),
-            ("applyTerrainAndBiomeOnExport", Number(c.paint.into())),
             ("colour", Number(c.colour.into())),
             ("opacity", Float(c.opacity.into())),
             ("export", Number(c.export.into())),
             ("biome", Number(c.biome.into())),
             ("hide", Number(c.hide.into())),
-            ("version", Number(4)),
             (
                 "org.pepsoft.worldpainter.layers.CustomLayer#version",
                 Number(4),
@@ -142,12 +161,11 @@ impl World2 {
             s.set_field(h, name, value)?;
         }
         for (key, value) in [
-            ("name", Some(c.name)),
-            ("description", c.description),
-            ("palette", c.palette),
-            ("terrain", c.terrain),
+            ("name", Some(c.name.as_str())),
+            ("description", c.description.as_deref()),
+            ("palette", c.palette.as_deref()),
         ] {
-            let text = value.map(|v| s.text_node(&v)).unwrap_or_default();
+            let text = value.map(|v| s.text_node(v)).unwrap_or_default();
             s.set_field(h, key, Ref(text))?;
         }
         for (key, value) in [("index", c.export_index), ("paletteIndex", c.palette_index)] {

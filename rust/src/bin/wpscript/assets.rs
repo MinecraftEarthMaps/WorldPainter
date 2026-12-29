@@ -25,6 +25,7 @@ enum Source {
 pub struct LayerAsset {
     source: Source,
     bound: HashMap<usize, Layer>,
+    plant_override: Option<Box<Plants>>,
     edits: std::collections::BTreeMap<String, CoverChanges>,
 }
 impl LayerAsset {
@@ -43,6 +44,7 @@ impl LayerAsset {
         Ok(Self {
             source: Source::Objects(config, objects, order),
             bound: HashMap::new(),
+            plant_override: None,
             edits: Default::default(),
         })
     }
@@ -60,23 +62,32 @@ impl LayerAsset {
         Self {
             source: Source::Plants(config),
             bound: HashMap::new(),
+            plant_override: None,
             edits: Default::default(),
         }
     }
     pub fn update_plants(&mut self, worlds: &mut [World2], config: Plants) -> Result<()> {
-        if !matches!(self.source, Source::Plants(_)) {
+        if !matches!(
+            self.source,
+            Source::Plants(_) | Source::Project(..) | Source::File(_)
+        ) {
             return Err("expected a plant layer".into());
         }
         for (&i, &key) in &self.bound {
             worlds[i].plant_layer(&config, Some(key))?;
         }
-        self.source = Source::Plants(config);
+        match &mut self.source {
+            Source::Plants(v) => *v = config,
+            Source::File(_) => self.plant_override = Some(Box::new(config)),
+            _ => {}
+        }
         Ok(())
     }
     pub fn new_combined(id: String, name: String) -> Self {
         Self {
             source: Source::Combined(id, name),
             bound: HashMap::new(),
+            plant_override: None,
             edits: Default::default(),
         }
     }
@@ -102,6 +113,7 @@ impl LayerAsset {
             Self {
                 source: Source::File(data),
                 bound: HashMap::new(),
+                plant_override: None,
                 edits: Default::default(),
             },
             info,
@@ -130,6 +142,9 @@ impl LayerAsset {
             info["cover"] = super::host::cover_info(&s, h, Value::Null);
         }
 
+        if s.class_name(h) == Some(wp_slope::plants::CLASS) {
+            info["plants"] = json!(s.plant_settings(h));
+        }
         if s.class_name(h) == Some(wp_slope::world_io::script_combined::CLASS) {
             info["combined"] = json!(s.combined_settings(h));
         }
@@ -172,6 +187,7 @@ impl LayerAsset {
             Self {
                 source,
                 bound: HashMap::new(),
+                plant_override: None,
                 edits: Default::default(),
             },
             info,
@@ -221,6 +237,9 @@ impl LayerAsset {
             }
             Source::File(data) => world.import_layer(data)?,
         };
+        if let Some(config) = &asset.plant_override {
+            world.plant_layer(config, Some(layer))?;
+        }
         for edit in asset.edits.values() {
             world.update_cover(layer, edit)?;
         }
@@ -240,6 +259,7 @@ impl LayerAsset {
                 colour,
             },
             bound: HashMap::new(),
+            plant_override: None,
             edits: std::collections::BTreeMap::from([("material".into(), edit)]),
         }
     }
@@ -271,6 +291,7 @@ impl LayerAsset {
         assets.push(Self {
             source: Source::Builtin(key),
             bound: HashMap::new(),
+            plant_override: None,
             edits: Default::default(),
         });
         assets.len() - 1
@@ -289,6 +310,7 @@ impl LayerAsset {
         assets.push(Self {
             source: Source::Project(wi, key),
             bound: HashMap::from([(wi, key)]),
+            plant_override: None,
             edits: Default::default(),
         });
         assets.len() - 1

@@ -8,7 +8,7 @@ use crate::{
     dimension::Dimension,
     export::{Region, SecondPassLayerExporter, Stage},
     materials::NamedPalette,
-    object_stream::Handle,
+    object_stream::{Handle, Stream},
     objects::{
         render::{Placement, Renderer},
         transform::Transform,
@@ -16,7 +16,10 @@ use crate::{
     },
     random::Random,
     tile::Layer,
-    world_io::World2,
+    world_io::{
+        scripted::{PlantSettings, Plants},
+        World2,
+    },
 };
 use foundation::{foundation, Category};
 
@@ -63,19 +66,163 @@ pub(crate) fn surface(
         .collect()
 }
 
+pub const CLASS: &str = "org.pepsoft.worldpainter.layers.plants.PlantLayer";
+impl Stream {
+    /// PlantLayer.readObject migrates the old metadata ranges before
+    /// getSettings, getConfiguredPlants and the exporter see the layer.
+    pub fn plant_settings(&self, h: Handle) -> Plants {
+        let version = self.int(
+            h,
+            "org.pepsoft.worldpainter.layers.plants.PlantLayer#version",
+            0,
+        );
+        let mut settings = self
+            .elements(self.reference(h, "settings"))
+            .enumerate()
+            .map(|(i, setting)| {
+                if setting == Handle::default() {
+                    return None;
+                }
+                let growth = |field, legacy| {
+                    if version >= 1 {
+                        return self.int(setting, field, 1);
+                    }
+                    let data = self.int(setting, legacy, 0);
+                    match catalog::PLANTS.get(i).copied() {
+                        Some("carrots" | "potatoes") => {
+                            if data == 3 {
+                                8
+                            } else {
+                                data * 2 + 1
+                            }
+                        }
+                        Some("nether_wart") => {
+                            if data > 0 {
+                                data + 2
+                            } else {
+                                1
+                            }
+                        }
+                        _ => data + 1,
+                    }
+                };
+                Some(PlantSettings {
+                    occurrence: self.int(setting, "occurrence", 0) as i16,
+                    growth_from: growth("growthFrom", "dataValueFrom"),
+                    growth_to: growth("growthTo", "dataValueTo"),
+                })
+            })
+            .collect::<Vec<_>>();
+        settings.resize_with(settings.len().max(catalog::PLANTS.len()), || None);
+        Plants {
+            id: self.string_field(h, "id").map(str::to_owned),
+            custom: self.custom_settings(h),
+            only_on_valid_blocks: version < 2 || self.int(h, "onlyOnValidBlocks", 1) != 0,
+            generate_farmland: self.int(h, "generateTilledDirt", 1) != 0,
+            settings,
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Choice {
-    name: &'static str,
+    index: usize,
     end: i32,
     from: i32,
     to: i32,
 }
+/// Compact equivalent of PlantLayer.getObjectProvider's repeated indices.
+#[derive(Clone)]
+pub struct PlantPool {
+    choices: Vec<Choice>,
+    total: i32,
+}
+impl PlantPool {
+    pub fn new(settings: &[Option<PlantSettings>]) -> Result<Self> {
+        let mut choices = vec![];
+        let mut total = 0i32;
+        for (i, setting) in settings.iter().enumerate() {
+            let Some(setting) = setting else {
+                continue;
+            };
+            let weight = i32::from(setting.occurrence);
+            if weight <= 0 {
+                continue;
+            }
+            let name = catalog::PLANTS
+                .get(i)
+                .ok_or_else(|| format!("unknown PlantLayer plant index {i}"))?;
+            total = total
+                .checked_add(weight)
+                .ok_or("plant occurrence overflow")?;
+            let (from, to) = (setting.growth_from, setting.growth_to);
+            if from < 1 || to < from || to - from > 127 {
+                return Err(format!("invalid {name} growth range {from}..{to}").into());
+            }
+            choices.push(Choice {
+                index: i,
+                end: total,
+                from,
+                to,
+            });
+        }
+        Ok(Self { choices, total })
+    }
+    pub fn pick(&self, rng: &mut Random) -> Result<(usize, i32)> {
+        if self.total == 0 {
+            return Err("empty plant provider".into());
+        }
+        let n = rng.bounded(self.total);
+        let c = &self.choices[self.choices.partition_point(|c| c.end <= n)];
+        Ok((
+            c.index,
+            if c.from == c.to {
+                c.from
+            } else {
+                c.from + rng.bounded(c.to - c.from + 1)
+            },
+        ))
+    }
+}
+
+/// A script may inspect individual blocks in any order. Pick orientation
+/// once per object, independently of the provider's species-selection seed.
+pub struct RealisedPlant {
+    variant: catalog::Variant,
+    name: &'static str,
+    growth: i32,
+    legacy: bool,
+}
+impl RealisedPlant {
+    pub fn new(index: usize, growth: i32, legacy: bool) -> Option<Self> {
+        let name = *catalog::PLANTS.get(index)?;
+        if growth < 1 {
+            return None;
+        }
+        Some(Self {
+            variant: catalog::Variant::pick(name),
+            name,
+            growth,
+            legacy,
+        })
+    }
+    pub fn height(&self) -> i32 {
+        catalog::height(self.name, self.growth)
+    }
+    /// None denotes the numbered double-plant upper half (175:8).
+    pub fn state(&self, z: i32) -> Option<String> {
+        if self.legacy && catalog::Variant::legacy_upper(self.name, z) {
+            return None;
+        }
+        Some(self.variant.state(self.name, self.growth, z))
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct PlantLayer {
     layer: Layer,
     order: crate::layer_order::LayerOrder<String>,
-    choices: Vec<Choice>,
-    total: i32,
+    pool: PlantPool,
     check: bool,
     disable_block_rules: bool,
     farmland: bool,
@@ -110,78 +257,19 @@ impl PlantLayer {
     }
     pub(crate) fn read(w: &World2, layer: Layer, h: Handle) -> Result<Option<Self>> {
         let s = &w.stream;
-        let version = s.int(
-            h,
-            "org.pepsoft.worldpainter.layers.plants.PlantLayer#version",
-            0,
-        );
-        let mut choices = Vec::new();
-        let mut total = 0i32;
-        for (i, setting) in s.elements(s.reference(h, "settings")).enumerate() {
-            let weight = s.int(setting, "occurrence", 0);
-            if weight <= 0 {
-                continue;
-            }
-            let &name = catalog::PLANTS
-                .get(i)
-                .ok_or_else(|| format!("unknown PlantLayer plant index {i}"))?;
-            total = total
-                .checked_add(weight)
-                .ok_or("plant occurrence overflow")?;
-            let growth = |field, legacy| {
-                if version >= 1 {
-                    return s.int(setting, field, 1);
-                }
-                let data = s.int(setting, legacy, 0);
-                match name {
-                    "carrots" | "potatoes" => {
-                        if data == 3 {
-                            8
-                        } else {
-                            data * 2 + 1
-                        }
-                    }
-                    "nether_wart" if data > 0 => data + 2,
-                    _ => data + 1,
-                }
-            };
-            let from = growth("growthFrom", "dataValueFrom");
-            let to = growth("growthTo", "dataValueTo");
-            if from < 1 || to < from || to - from > 127 {
-                return Err(format!("invalid {name} growth range {from}..{to}").into());
-            }
-            choices.push(Choice {
-                name,
-                end: total,
-                from,
-                to,
-            });
-        }
-        if total == 0 {
+        let settings = s.plant_settings(h);
+        let pool = PlantPool::new(&settings.settings)?;
+        if pool.total == 0 {
             return Ok(None);
         }
         Ok(Some(Self {
             layer,
             order: crate::layer_order::LayerOrder::load(s, h, 35),
-
-            choices,
-            total,
+            pool,
             disable_block_rules: false,
-            check: version < 2 || s.int(h, "onlyOnValidBlocks", 1) != 0,
-            farmland: s.int(h, "generateTilledDirt", 1) != 0,
+            check: settings.only_on_valid_blocks,
+            farmland: settings.generate_farmland,
         }))
-    }
-    fn pick(&self, rng: &mut Random) -> (&'static str, i32) {
-        let n = rng.bounded(self.total);
-        let c = &self.choices[self.choices.partition_point(|c| c.end <= n)];
-        (
-            c.name,
-            if c.from == c.to {
-                c.from
-            } else {
-                c.from + rng.bounded(c.to - c.from + 1)
-            },
-        )
     }
     pub(crate) fn incidental(
         &mut self,
@@ -219,7 +307,8 @@ impl PlantLayer {
         water: Option<i32>,
         rng: &mut Random,
     ) -> Result<()> {
-        let (name, mut growth) = self.pick(rng);
+        let (index, mut growth) = self.pool.pick(rng)?;
+        let name = catalog::PLANTS[index];
         let variant = catalog::Variant::pick(name);
         let kind = foundation(name, w, [x, y, h], self.check);
         // Only addFeatures permits rejected plants when rules are disabled.

@@ -30,6 +30,7 @@ pub struct Host {
     configs: Vec<(Vec<u8>, usize)>,
     selected: Option<usize>,
     images: Vec<Option<super::canvas::Canvas>>,
+    plant_providers: Vec<Option<(wp_slope::plants::PlantPool, wp_slope::random::Random)>>,
     renderers: Vec<Option<super::preview::Renderer>>,
 }
 fn noise_info(s: &Stream, h: Handle) -> Value {
@@ -107,6 +108,9 @@ fn layer_info(
         "default":key.default, "priority":s.number(h,"priority").unwrap_or(key.script_priority().into()),
         "id":text("id").unwrap_or(name), "description":text("description")
     });
+    if s.class_name(h) == Some(wp_slope::plants::CLASS) {
+        info["plants"] = json!(s.plant_settings(h));
+    }
     if s.class_name(h) == Some(wp_slope::world_io::script_combined::CLASS) {
         info["combined"] = json!(s.combined_settings(h));
     }
@@ -189,6 +193,12 @@ impl Host {
         )
     }
     pub fn release(&mut self, id: usize, kind: u8) {
+        if kind == 3 {
+            if let Some(slot) = self.plant_providers.get_mut(id) {
+                *slot = None;
+            }
+            return;
+        }
         if kind == 1 {
             if let Some(image) = self.images.get_mut(id) {
                 *image = None;
@@ -508,7 +518,35 @@ impl Host {
                     Ok(json!(i))
                 }
             }
-            "plantNames" => Ok(json!(super::forest::names().collect::<Vec<_>>())),
+            "plantCatalog" => Ok(json!(include_str!("plants.tsv"))),
+            "newLayerId" => Ok(json!(format!(
+                "{}.{:x}",
+                string(&a[1])?,
+                wp_slope::random::Random::unseeded().next_long()
+            ))),
+            "plantProvider" => {
+                let settings: Vec<Option<wp_slope::world_io::scripted::PlantSettings>> =
+                    serde_json::from_value(a[1].clone())?;
+                let provider = (
+                    wp_slope::plants::PlantPool::new(&settings)?,
+                    wp_slope::random::Random::unseeded(),
+                );
+                self.plant_providers.push(Some(provider));
+                Ok(json!(self.plant_providers.len() - 1))
+            }
+            "pickPlant" | "seedPlant" => {
+                let (pool, rng) = self
+                    .plant_providers
+                    .get_mut(index(&a[1])?)
+                    .and_then(Option::as_mut)
+                    .ok_or("unknown plant provider")?;
+                if op == "seedPlant" {
+                    *rng = wp_slope::random::Random::new(string(&a[2])?.parse()?);
+                    Ok(Value::Null)
+                } else {
+                    Ok(json!(pool.pick(rng)?))
+                }
+            }
             "plantLayer" => {
                 let config = serde_json::from_value(a[2].clone())?;
                 let i = if a[1].is_null() {

@@ -128,6 +128,15 @@ fn run() -> Result<()> {
                 raster.borrow().samples(index, x, y, width).map(Samples)
             }),
         )?;
+        globals.set(
+            "__realisePlant",
+            Func::from(|index: usize, growth: i32, legacy: bool| {
+                wp_slope::plants::RealisedPlant::new(index, growth, legacy).map(|plant| {
+                    let height = plant.height();
+                    rquickjs::prelude::List((height, Func::from(move |z: i32| plant.state(z))))
+                })
+            }),
+        )?;
         let expired = Rc::new(RefCell::new(Vec::new()));
         let queue = expired.clone();
         globals.set(
