@@ -168,7 +168,7 @@ fn bo3(text: &str, path: &Path) -> Result<Model> {
     }
     Ok(model)
 }
-fn point(s: &mut Stream, [x, y, z]: Point) -> Handle {
+pub(super) fn point(s: &mut Stream, [x, y, z]: Point) -> Handle {
     s.object(
         "javax.vecmath.Point3i",
         &[
@@ -310,6 +310,7 @@ impl ScriptModel {
             source: s,
             root,
             bound: HashMap::new(),
+            structure_cells: None,
             decoded: None,
         };
         if obj.guess_connections()? {

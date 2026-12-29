@@ -2505,6 +2505,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     const attributeKeys = new Map();
     for (const [symbol,key,value] of [
         ["OFFSET","offset",new Point3i(0,0,0)],["FILE","file",null],
+        ["REPLACE_WITH_AIR","replaceWithAir",null],["REPLACE_WITH_AIR_MATERIAL","replaceWithAirMaterial",null],
         ["RANDOM_ROTATION","randomRotation",true],["NEEDS_FOUNDATION","needsFoundation",true],
         ["SPAWN_IN_WATER","spawnInWater",false],["SPAWN_IN_LAVA","spawnInLava",false],
         ["SPAWN_ON_LAND","spawnOnLand",true],["SPAWN_ON_WATER","spawnOnWater",false],
@@ -2538,7 +2539,9 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     class Model {
         constructor(file) { return Model.from(...call("loadModel",file.path)); }
         static from(index,info) {
-            const model = Object.assign(Object.create(Model.prototype),{index,name:info.name,size:info.size});
+            const type = info.className === Structure.getName() ? Structure :
+                info.className === Schem.getName() ? Schem : Model;
+            const model = Object.assign(Object.create(type.prototype),{index,name:info.name,size:info.size});
             const attrs = model.attrs = new ModelAttributes(model);
             for (const [key,value] of Object.entries(info.attributes)) {
                 const full = "WPObject."+key;
@@ -2546,6 +2549,9 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             }
             if (info.offset) Map.prototype.set.call(attrs,"WPObject.offset",new Point3i(...info.offset));
             if (info.file) Map.prototype.set.call(attrs,"WPObject.file",new File(info.file));
+            if (info.ignoreAir!=null) Map.prototype.set.call(attrs,"Structure.ignoreAir",info.ignoreAir);
+            if (info.replaceWithAir) Map.prototype.set.call(attrs,"WPObject.replaceWithAir",Int32Array.from(info.replaceWithAir));
+            if (info.replaceWithAirMaterial) Map.prototype.set.call(attrs,"WPObject.replaceWithAirMaterial",stateMaterial(info.replaceWithAirMaterial));
             return model;
         }
         getName() { return this.name; }
@@ -2592,16 +2598,41 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             let edit;
             if (key === WPObject.ATTRIBUTE_OFFSET) edit = {offset:value && [value.x,value.y,value.z]};
             else if (key === WPObject.ATTRIBUTE_FILE) edit = {file:value?.path ?? null};
+            else if (key.key === Structure.ATTRIBUTE_IGNORE_AIR.key) edit = {ignoreAir:value==null ? null : !!value};
+            else if (key.key === WPObject.ATTRIBUTE_REPLACE_WITH_AIR.key) {
+                if (value!=null && value.length!==2) throw new Error("Expected block ID and data");
+                edit = {replaceWithAir:value==null ? null : Array.from(value,n=>n|0)};
+            } else if (key.key === WPObject.ATTRIBUTE_REPLACE_WITH_AIR_MATERIAL.key) {
+                if (value!=null && !(value instanceof Material)) throw new TypeError("Expected Material");
+                edit = {replaceWithAirMaterial:value ?? null};
+            }
             else edit = {attribute:[name,value == null ? null : Number(value)|0]};
             call("editModel",this.index,edit);
             if (value == null) Map.prototype.delete.call(this.attrs,key.key);
             else Map.prototype.set.call(this.attrs,key.key,value);
         }
         clone() {
-            const copy = Object.assign(Object.create(Model.prototype),this,{index:call("cloneModel",this.index)});
+            const copy = Object.assign(Object.create(Object.getPrototypeOf(this)),this,{index:call("cloneModel",this.index)});
             copy.attrs = new ModelAttributes(copy);
             for (const [k,v] of this.attrs) Map.prototype.set.call(copy.attrs,k,v);
             return copy;
+        }
+    }
+    class Structure extends Model {
+        static load(file) { return new Model(file); }
+        static getName() { return "org.pepsoft.worldpainter.layers.bo2.Structure"; }
+        static getSimpleName() { return "Structure"; }
+        getClass() { return Structure; }
+    }
+    Structure.ATTRIBUTE_IGNORE_AIR=new AttributeKey("Structure.ignoreAir",true);
+    attributeKeys.set(Structure.ATTRIBUTE_IGNORE_AIR.key,Structure.ATTRIBUTE_IGNORE_AIR);
+    class Schem extends Model {
+        static load(file) { return new Model(file); }
+        static getName() { return "org.pepsoft.worldpainter.layers.bo2.Schem"; }
+        static getSimpleName() { return "Schem"; }
+        getClass() { return Schem; }
+        getAllMaterials() {
+            return new HashSet(call("schemPalette",this.index).map(m=>m==null ? null : stateMaterial(m)));
         }
     }
     // WPObject's default visitor is ordered by height, then x, then y.
@@ -3122,8 +3153,8 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         ["org.pepsoft.worldpainter.layers.bo2.Schematic", objectLoader()],
         ["org.pepsoft.worldpainter.layers.bo2.Bo2Object", objectLoader()],
         ["org.pepsoft.worldpainter.layers.bo2.Bo3Object", objectLoader()],
-        ["org.pepsoft.worldpainter.layers.bo2.Schem", {load:file => new Model(file)}],
-        ["org.pepsoft.worldpainter.layers.bo2.Structure", {load:file => new Model(file)}],
+        ["org.pepsoft.worldpainter.layers.bo2.Schem", Schem],
+        ["org.pepsoft.worldpainter.layers.bo2.Structure", Structure],
         ["org.pepsoft.worldpainter.plugins.CustomObjectManager", CustomObjectManager],
         ["org.pepsoft.worldpainter.Terrain", Terrain],
         ["org.pepsoft.worldpainter.Tile", Tile],

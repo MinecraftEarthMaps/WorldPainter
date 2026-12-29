@@ -32,7 +32,7 @@ class WorldSchemas {
             for (String name : ("themes.SimpleTheme themes.HeightFilter biomeschemes.CustomBiome World2 Dimension Tile NoiseSettings history.HistoryEntry MixedMaterial MixedMaterial$Row MixedMaterial$Mode "
                     + "layers.Layer$DataSize layers.CliffCarver layers.CustomAnnotationLayer layers.pockets.UndergroundPocketsLayer layers.CombinedLayer layers.plants.PlantLayer layers.plants.PlantLayer$PlantSettings "
                     + "layers.groundcover.GroundCoverLayer layers.groundcover.GroundCoverLayer$LayerAnchor "
-                    + "layers.groundcover.GroundCoverLayer$EdgeShape layers.Bo2Layer layers.bo2.Bo2ObjectTube layers.bo2.Schematic "
+                    + "layers.groundcover.GroundCoverLayer$EdgeShape layers.Bo2Layer layers.bo2.Bo2ObjectTube layers.bo2.Schematic layers.bo2.Structure layers.bo2.Schem "
                     + "layers.bo2.Bo2Object layers.bo2.Bo2BlockSpec layers.bo2.Bo3Object layers.bo2.Bo3BlockSpec "
                     + "layers.exporters.RiverExporter$RiverSettings layers.exporters.FrostExporter$FrostSettings layers.exporters.AnnotationsExporter$AnnotationsSettings layers.exporters.TreesExporter$TreeLayerSettings "
                     + "layers.exporters.CavesExporter$CavesSettings layers.exporters.CavernsExporter$CavernsSettings layers.exporters.ChasmsExporter$ChasmsSettings "

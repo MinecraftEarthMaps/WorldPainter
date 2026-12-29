@@ -2,6 +2,7 @@
 //! Bo2Layer and its script-visible object graph. Preserve the original
 //! WPObject class, entity tags and unknown attributes when copying models.
 mod bo;
+mod nbt;
 use super::{script_combined::CustomSettings, scripted::GenericObject, *};
 use crate::{
     materials::NamedPalette,
@@ -132,9 +133,16 @@ pub struct ScriptModel {
     root: Handle,
     bound: HashMap<usize, Handle>,
     decoded: Option<(Object, NamedPalette)>,
+    // Separate from the placement mask, which may omit explicit air.
+    structure_cells: Option<HashMap<[i32; 3], Handle>>,
 }
-#[derive(Serialize)]
+#[derive(Serialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct Info {
+    class_name: String,
+    ignore_air: Option<bool>,
+    replace_with_air: Option<[i32; 2]>,
+    replace_with_air_material: Option<String>,
     name: String,
     size: [i32; 3],
     offset: Option<[i32; 3]>,
@@ -149,6 +157,9 @@ pub enum Edit {
     File(Option<String>),
     Offset(Option<[i32; 3]>),
     Attribute(String, Option<i32>),
+    IgnoreAir(Option<bool>),
+    ReplaceWithAir(Option<[i32; 2]>),
+    ReplaceWithAirMaterial(Option<super::scripted::Material>),
 }
 impl Edit {
     fn apply(&self, s: &mut Stream, h: Handle) -> Result<()> {
@@ -177,6 +188,24 @@ impl Edit {
                     )
                 }),
             ),
+            Self::IgnoreAir(v) => (
+                "ignoreAir",
+                v.map(|flag| s.object("java.lang.Boolean", &[("value", Number(flag.into()))])),
+            ),
+            Self::ReplaceWithAir(v) => (
+                "replaceWithAir",
+                v.map(|ids| {
+                    s.append_node(Node::PrimitiveArray(
+                        b'I',
+                        ids.into_iter().flat_map(i32::to_be_bytes).collect(),
+                        Handle::default(),
+                    ))
+                }),
+            ),
+            Self::ReplaceWithAirMaterial(v) => (
+                "replaceWithAirMaterial",
+                v.as_ref().map(|m| s.material_node(m)),
+            ),
             Self::Attribute(k, v) => (
                 k.as_str(),
                 v.map(|n| match k.as_str() {
@@ -186,7 +215,11 @@ impl Edit {
                 }),
             ),
         };
-        let key = format!("WPObject.{key}");
+        let key = if matches!(self, Self::IgnoreAir(_)) {
+            "Structure.ignoreAir".to_owned()
+        } else {
+            format!("WPObject.{key}")
+        };
         let mut entries = s.entries(s.reference(h, "attributes"))?;
         entries.retain(|&(k, _)| s.text(k) != Some(&key));
         if let Some(v) = value {
@@ -210,12 +243,15 @@ impl ScriptModel {
             offset: (obj.offset != [0; 3]).then_some(obj.offset),
             attributes: obj.attributes.into_iter().collect(),
             file: Some(path),
+            class_name: "org.pepsoft.worldpainter.objects.GenericObject".into(),
+            ..Default::default()
         };
         Ok((
             Self {
                 source,
                 root,
                 bound: HashMap::new(),
+                structure_cells: None,
                 decoded: None,
             },
             info,
@@ -228,6 +264,7 @@ impl ScriptModel {
             source,
             root,
             bound: HashMap::new(),
+            structure_cells: None,
             decoded: None,
         })
     }
@@ -252,6 +289,29 @@ impl ScriptModel {
         let has_offset = attrs
             .iter()
             .any(|&(k, _)| s.text(k) == Some("WPObject.offset"));
+        let class_name = s.class_name(self.root).unwrap_or_default().to_owned();
+        let mut ignore_air = None;
+        let mut replace_with_air = None;
+        let mut replace_with_air_material = None;
+        for &(k, v) in &attrs {
+            match s.text(k) {
+                Some("Structure.ignoreAir") => ignore_air = Some(s.int(v, "value", 1) != 0),
+                Some("WPObject.replaceWithAirMaterial") => {
+                    replace_with_air_material = Some(s.material_key(v)?.0)
+                }
+                Some("WPObject.replaceWithAir") => {
+                    if let Node::PrimitiveArray(b'I', bytes, _) = s.node(v) {
+                        if bytes.len() == 8 {
+                            replace_with_air = Some([
+                                i32::from_be_bytes(bytes[..4].try_into()?),
+                                i32::from_be_bytes(bytes[4..].try_into()?),
+                            ]);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
         let file = attrs.into_iter().find_map(|(k, v)| {
             (s.text(k) == Some("WPObject.file"))
                 .then(|| s.string_field(v, "path").map(str::to_owned))
@@ -259,6 +319,10 @@ impl ScriptModel {
         });
         let (o, _) = self.decoded()?;
         Ok(Info {
+            class_name,
+            ignore_air,
+            replace_with_air,
+            replace_with_air_material,
             name,
             size: o.size,
             offset: (has_offset || o.offset != [0; 3]).then_some(o.offset),
@@ -275,9 +339,66 @@ impl ScriptModel {
     pub fn guestimate_offset(&mut self) -> Result<Option<[i32; 3]>> {
         Ok(self.decoded()?.0.guestimate_offset())
     }
+    pub fn schem_palette(&self) -> Result<Vec<Option<String>>> {
+        let s = &self.source;
+        s.elements(s.reference(self.root, "palette"))
+            .map(|entry| {
+                if entry == Handle::default() {
+                    Ok(None)
+                } else {
+                    Ok(Some(s.material_key(entry)?.0))
+                }
+            })
+            .collect()
+    }
     pub fn material(&mut self, pos: [i32; 3], mask: bool) -> Result<Option<BlockState>> {
         let s = &self.source;
         let h = self.root;
+        if !mask && s.class_name(h) == Some(nbt::STRUCTURE) {
+            if self.structure_cells.is_none() {
+                let mut cells = HashMap::new();
+                for (coord, mat) in s.entries(s.reference(h, "blocks"))? {
+                    cells.insert(["x", "y", "z"].map(|k| s.int(coord, k, 0)), mat);
+                }
+                self.structure_cells = Some(cells);
+            }
+            return self
+                .structure_cells
+                .as_ref()
+                .and_then(|c| c.get(&pos))
+                .filter(|&&m| m != Handle::default())
+                .map(|&m| Ok(BlockState::Named(s.material_key(m)?.0)))
+                .transpose();
+        }
+        if s.class_name(h) == Some(nbt::SCHEM) {
+            let [w, l, height] = ["width", "length", "height"].map(|k| s.int(h, k, 0));
+            if !pos
+                .into_iter()
+                .zip([w, l, height])
+                .all(|(v, n)| (0..n).contains(&v))
+            {
+                return Err("outside schematic".into());
+            }
+            if !mask {
+                let [x, y, z] = pos.map(|v| v as usize);
+                let i = 4 * (x + w as usize * (y + l as usize * z));
+                let data = s.array(h, "blocks", b'I')?;
+                let index = u32::from_be_bytes(
+                    data.get(i..i + 4)
+                        .ok_or("short Schem block array")?
+                        .try_into()?,
+                ) as usize;
+                let Node::Objects(entries, _) = s.node(s.reference(h, "palette")) else {
+                    return Err("invalid Schem palette".into());
+                };
+                let m = *entries.get(index).ok_or("invalid Schem palette index")?;
+                return if m == Handle::default() {
+                    Ok(None)
+                } else {
+                    Ok(Some(BlockState::Named(s.material_key(m)?.0)))
+                };
+            }
+        }
         if !mask && s.class_name(h) == Some("org.pepsoft.worldpainter.layers.bo2.Schematic") {
             let [x, y, z] = pos;
             let w = s.int(h, "width", 0);
@@ -474,6 +595,7 @@ impl ScriptModel {
             source: s,
             root,
             bound: HashMap::new(),
+            structure_cells: None,
             decoded: Some((object, palette)),
         };
         let info = model.info()?;

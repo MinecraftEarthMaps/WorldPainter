@@ -273,12 +273,6 @@ impl Graph {
             return Ok(h);
         }
         match self.s.node(h) {
-            Node::PrimitiveArray(kind, _, class) if class.0 == 0 => {
-                let desc = self.descriptor(&format!("[{}", *kind as char))?;
-                if let Node::PrimitiveArray(_, _, c) = &mut self.s.nodes[h.0] {
-                    *c = desc;
-                }
-            }
             Node::Objects(values, class) if class.0 == 0 => {
                 let sig = self
                     .s
@@ -335,6 +329,14 @@ impl Graph {
                 self.bind(h)?;
             }
             match self.s.node(h) {
+                // Primitive arrays also occur as untyped map values (e.g.
+                // WPObject.replaceWithAir), without a field signature.
+                Node::PrimitiveArray(kind, _, class) if class.0 == 0 => {
+                    let desc = self.descriptor(&format!("[{}", *kind as char))?;
+                    if let Node::PrimitiveArray(_, _, c) = &mut self.s.nodes[h.0] {
+                        *c = desc;
+                    }
+                }
                 Node::Objects(items, _) => pending.extend(items),
                 Node::Object {
                     class, annotations, ..
