@@ -44,6 +44,19 @@ impl Stream {
         self.number(h, name).map_or(default, |n| n as i32)
     }
     pub fn entries(&self, h: Handle) -> Result<Vec<(Handle, Handle)>> {
+        // Guava ImmutableMap.SerializedForm stores two parallel Object arrays.
+        if let (Node::Objects(keys), Node::Objects(values)) = (
+            self.node(self.reference(h, "keys")),
+            self.node(self.reference(h, "values")),
+        ) {
+            if keys.len() != values.len() {
+                return Err("unequal serialized map arrays".into());
+            }
+            return Ok(keys.iter().copied().zip(values.iter().copied()).collect());
+        }
+        if self.class_name(h) == Some("java.util.Collections$SingletonMap") {
+            return Ok(vec![(self.reference(h, "k"), self.reference(h, "v"))]);
+        }
         let items = self.elements(h).collect::<Vec<_>>();
         if items.len() % 2 != 0 {
             return Err("incomplete map entry".into());

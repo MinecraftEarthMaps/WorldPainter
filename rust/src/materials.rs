@@ -432,3 +432,49 @@ impl TerrainPalette for NamedPalette {
         Ok(vec![])
     }
 }
+
+/// Resolve the block identity stored in Material, including older block ID/data pairs.
+impl crate::object_stream::Stream {
+    pub fn material_state(&self, material: crate::object_stream::Handle) -> Result<String> {
+        let identity = self.reference(material, "identity");
+        if let Some(name) = self.string_field(identity, "name") {
+            let mut properties = Vec::new();
+            for (key, value) in self.entries(self.reference(identity, "properties"))? {
+                let key = self.text(key).ok_or("missing material property name")?;
+                let value = self.text(value).ok_or("missing material property value")?;
+                properties.push(format!("{key}={value}"));
+            }
+            return Ok(named_state(name, properties));
+        }
+        let block = self
+            .number(material, "blockType")
+            .ok_or("material has no identity or legacy ID")?;
+        let data = self.number(material, "data").unwrap_or(0);
+        Ok(legacy_state(block, data))
+    }
+}
+
+fn named_state(name: &str, mut properties: Vec<String>) -> String {
+    if properties.is_empty() {
+        return name.to_owned();
+    }
+    properties.sort_unstable();
+    format!("{name}[{}]", properties.join(","))
+}
+
+pub fn legacy_state(block: i64, data: i64) -> String {
+    use std::sync::OnceLock;
+    static TABLE: OnceLock<HashMap<(i64, i64), String>> = OnceLock::new();
+    let table=TABLE.get_or_init(||{
+        let rows:Vec<serde_json::Value>=serde_json::from_str(include_str!("../../WorldPainter/WPCore/src/main/resources/org/pepsoft/minecraft/legacy-mc-blocks.json")).expect("WPCore legacy block table");
+        rows.into_iter().map(|r|{
+            let key=(r["blockId"].as_i64().unwrap(),r["dataValue"].as_i64().unwrap());
+            let properties=r["properties"].as_object().into_iter().flatten().map(|(k,v)|format!("{k}={}",v.as_str().unwrap())).collect();
+            (key,named_state(r["name"].as_str().unwrap(),properties))
+        }).collect()
+    });
+    table
+        .get(&(block, data))
+        .cloned()
+        .unwrap_or_else(|| format!("legacy:block_{block}[data_value={data}]"))
+}
