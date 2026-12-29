@@ -41,7 +41,17 @@ fn name(v: &Value) -> &str {
 }
 fn soft(v: &Value) -> bool {
     let n = name(v);
-    n.ends_with("_leaves") || n.ends_with(":vine") || n.ends_with(":air")
+    n.ends_with("_leaves")
+        || matches!(
+            n,
+            "minecraft:vine"
+                | "minecraft:air"
+                | "minecraft:grass"
+                | "minecraft:fern"
+                | "minecraft:tall_grass"
+                | "minecraft:large_fern"
+                | "minecraft:water"
+        )
 }
 impl Map {
     fn register(&mut self, v: Value) -> Result<u16> {
@@ -109,7 +119,33 @@ impl Map {
             }
             [w, h, d]
         };
-        let [ax, ay, az] = anchor.unwrap_or([size[0] / 2, -1, size[2] / 2]);
+        // WPObject.guestimateOffset aligns the centre of the lowest occupied
+        // slice to the placement point. Custom roots already supply an anchor.
+        let [ax, ay, az] = if let Some(pos) = anchor {
+            pos
+        } else {
+            let mut low = size[1];
+            let (mut left, mut right, mut front, mut back) = (0, 0, 0, 0);
+            for &([x, y, z], idx) in &blocks {
+                let id = name(palette.get(&idx).ok_or("invalid palette")?);
+                if matches!(id, "minecraft:air" | "minecraft:structure_void") {
+                    continue;
+                }
+                if y < low {
+                    low = y;
+                    (left, right, front, back) = (x, x, z, z)
+                } else if y == low {
+                    left = left.min(x);
+                    right = right.max(x);
+                    front = front.min(z);
+                    back = back.max(z)
+                }
+            }
+            if low == size[1] {
+                return Err("empty model".into());
+            }
+            [(left + right) / 2, low - 1, (front + back) / 2]
+        };
         let mut index = HashMap::new();
         for (n, mut v) in palette {
             let original = self.register(v.clone())?;
@@ -175,10 +211,13 @@ impl Map {
                         z += (theta.cos() * distance).round() as i32;
                     }
                     let Some(idx) = location(x, z) else { continue };
+                    if self.habitat[idx] != biome {
+                        continue;
+                    }
                     let tree = &models
                         [(provider.bounded(models.len() as i32 * 100) - 1).max(0) as usize / 100];
                     let y = self.heights[idx];
-                    if !matches!(self.columns[idx][y], GRASS | DIRT | STONE | GRAVEL | SAND)
+                    if matches!(self.columns[idx][y], AIR | WATER)
                         || self.columns[idx][y + 1] == WATER
                     {
                         continue;
@@ -202,7 +241,8 @@ impl Map {
                     if tree.iter().any(|b| {
                         !b.soft
                             && transform(b).is_none_or(|(p, h)| {
-                                h > y && !soft(&self.palette[self.columns[p][h] as usize])
+                                h > self.heights[p]
+                                    && !soft(&self.palette[self.columns[p][h] as usize])
                             })
                     }) {
                         continue;
@@ -210,8 +250,8 @@ impl Map {
                     for b in tree {
                         if let Some((p, h)) = transform(b) {
                             let old = self.columns[p][h];
-                            if old == AIR
-                                || (!b.soft && (soft(&self.palette[old as usize]) || h <= y))
+                            if soft(&self.palette[old as usize])
+                                || (h <= self.heights[p] && !b.soft)
                             {
                                 self.columns[p][h] = b.ids[rotation as usize % 2];
                                 if self.columns[p][h - 1] == GRASS && !b.soft {
@@ -292,6 +332,7 @@ impl Map {
                 )?;
             }
         }
+        self.leaf_distances()?;
         eprintln!("Placed {total} objects");
         Ok(())
     }
@@ -301,5 +342,65 @@ fn location(x: i32, z: i32) -> Option<usize> {
         Some(z as usize * N + x as usize)
     } else {
         None
+    }
+}
+
+impl Map {
+    // Propagate distance from the final trunks across model and chunk borders.
+    fn leaf_distances(&mut self) -> Result<()> {
+        let mut variants = HashMap::new();
+        let mut trunks = vec![false; self.palette.len()];
+        for (id, wood) in trunks.iter_mut().enumerate() {
+            let source = &self.palette[id];
+            let n = name(source);
+            *wood = n.ends_with("_log") || n.ends_with("_wood");
+            if !n.ends_with("_leaves") {
+                continue;
+            }
+            let n = n.to_owned();
+            let persistent = matches!(source,Value::Compound(m) if matches!(m.get("Properties"),Some(Value::Compound(p)) if p.get("persistent")==Some(&Value::String("true".into()))));
+            let mut ids = [0; 7];
+            for (i, v) in ids.iter_mut().enumerate() {
+                *v = self.register(state(&format!(
+                    "{n}[persistent={persistent},distance={},waterlogged=false]",
+                    i + 1
+                )))?;
+            }
+            variants.insert(id as u16, ids);
+            variants.insert(ids[6], ids);
+        }
+        let mut front = vec![];
+        for (i, col) in self.columns.iter_mut().enumerate() {
+            for (h, id) in col
+                .iter_mut()
+                .enumerate()
+                .skip(self.heights[i].saturating_sub(16))
+            {
+                if *id < 12 {
+                    continue;
+                }
+                if trunks[*id as usize] {
+                    front.push((i, h))
+                } else if let Some(v) = variants.get(id) {
+                    *id = v[6]
+                }
+            }
+        }
+        for distance in 0..6 {
+            let mut next = vec![];
+            for (i, h) in front {
+                neighbors(i, h, |p, y| {
+                    let v = &mut self.columns[p][y];
+                    if let Some(ids) = variants.get(v) {
+                        if *v == ids[6] {
+                            *v = ids[distance];
+                            next.push((p, y))
+                        }
+                    }
+                });
+            }
+            front = next;
+        }
+        Ok(())
     }
 }

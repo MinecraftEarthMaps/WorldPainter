@@ -366,3 +366,48 @@ fn ties() {
     assert_eq!(prevalent([30; 8].into_iter().chain([12; 8])), 30);
     assert_eq!(prevalent([30, 12, 30, 12].into_iter()), 12)
 }
+
+fn neighbors(i: usize, h: usize, mut visit: impl FnMut(usize, usize)) {
+    if !i.is_multiple_of(N) {
+        visit(i - 1, h)
+    }
+    if i % N < N - 1 {
+        visit(i + 1, h)
+    }
+    if i >= N {
+        visit(i - N, h)
+    }
+    if i < N * N - N {
+        visit(i + N, h)
+    }
+    if h > 0 {
+        visit(i, h - 1)
+    }
+    if h < H - 1 {
+        visit(i, h + 1)
+    }
+}
+
+#[test]
+fn no_row_wrap_and_cross_chunk_neighbors() {
+    let mut seen = vec![];
+    neighbors(N - 1, 0, |i, y| seen.push((i, y)));
+    assert_eq!(seen, [(N - 2, 0), (2 * N - 1, 0), (N - 1, 1)]);
+    neighbors(15, H - 1, |i, y| seen.push((i, y)));
+    assert!(seen.contains(&(16, H - 1)));
+    assert!(!seen.contains(&(15, H)));
+}
+
+#[test]
+fn five_bit_indices_do_not_cross_words() {
+    let Value::Compound(p) = packed(0..17, 4, |v| Ok(Value::Int(v as i32))).unwrap() else {
+        panic!()
+    };
+    let Value::LongArray(data) = &p["data"] else {
+        panic!()
+    };
+    assert_eq!(data.len(), 2);
+    assert_eq!(data[0] >> 55, 11);
+    assert_eq!(data[1] & 31, 12);
+    assert_eq!(data[1] >> 20, 16);
+}

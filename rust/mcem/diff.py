@@ -51,11 +51,24 @@ def compare_worlds(left, right):
     blocks = {("minecraft:air", ()): 0}
     biomes = {}
     counts = Counter()
+    tree = []
     for (p, a), (q, b) in zip(*(world(Path(r)) for r in (left, right)), strict=True):
         assert p == q
         x, y = [unpack(s["block_states"], 4096, 4, blocks) for s in (a, b)]
         u, v = [unpack(s["biomes"], 64, 1, biomes) for s in (a, b)]
+        if len(tree) != len(blocks):
+            tree = np.array(
+                [name.endswith(("_log", "_wood", "_leaves")) for name, _ in blocks]
+            )
+        # Report canopy/trunk overlap separately so deep dirt cannot hide differences.
+        java_tree, rust_tree = tree[x], tree[y]
         counts.update(
+            java_tree_blocks=int(java_tree.sum()),
+            rust_tree_blocks=int(rust_tree.sum()),
+            tree_positions_shared=int(np.count_nonzero(java_tree & rust_tree)),
+            differences_involving_trees=int(
+                np.count_nonzero((x != y) & (java_tree | rust_tree))
+            ),
             states_different=int(np.count_nonzero(x != y)),
             non_air_union=int(np.count_nonzero(x | y)),
             biomes_different=int(np.count_nonzero(u != v)),
