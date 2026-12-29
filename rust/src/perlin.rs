@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! WorldPainter FastPerlin 3D noise with Java float rounding.
+//! WorldPainter FastPerlin and PerlinNoise with Java float rounding.
 use crate::random::Random;
 const SCALE: f32 = 16.411;
+const FACTOR_3D: f64 = 0.4824607142760952;
+fn normalized_cube(value: f32) -> f32 {
+    (f64::from(value) * FACTOR_3D) as f32
+}
 #[derive(Clone)]
 pub struct PerlinNoise([u8; 256]);
 fn fade(t: f32) -> f32 {
@@ -37,6 +41,47 @@ impl PerlinNoise {
             .flat_map(|i| [self.0[(i + 1) & 255], self.0[i]])
             .collect()
     }
+    /// FastPerlin.sampleResult is the unscaled interpolation. The public
+    /// PerlinNoise wrapper normalises only the two- and three-axis overloads.
+    pub fn sample_result(&self, coords: &[f64]) -> f32 {
+        match coords {
+            &[x] => self.at_1d(x),
+            &[x, y] => self.raw_square(x, y),
+            &[x, y, z] => self.raw_cube(x, y, z),
+            _ => f32::NAN,
+        }
+    }
+    pub fn get_perlin_noise(&self, coords: &[f64]) -> f32 {
+        let raw = self.sample_result(coords);
+        match coords.len() {
+            2 => raw * 0.5,
+            3 => normalized_cube(raw),
+            _ => raw,
+        }
+    }
+    /// NoiseHeightMap.getValue. Java promotes LARGE_BLOBS to double before
+    /// division. FastPerlin only narrows the fractional part after floor().
+    /// Share this path between scripted height maps and exporter variations.
+    #[inline]
+    pub(crate) fn height_value(
+        &self,
+        coords: &[f64],
+        height: f64,
+        scale: f64,
+        octaves: i32,
+    ) -> f64 {
+        let mut sum = 0.;
+        for i in 0..octaves {
+            let c = |v: f64| v / f64::from(65.537f32) / scale * f64::from(1 << i);
+            sum += f64::from(match coords {
+                &[x] => self.at_1d(c(x)),
+                &[x, y] => self.at_2d_double(c(x), c(y)),
+                &[x, y, z] => self.at_double(c(x), c(y), c(z)),
+                _ => return f64::NAN,
+            });
+        }
+        (sum / f64::from(octaves) + 0.5) * height
+    }
     pub fn sample(&self, x: i32, z: i32, y: i32) -> f32 {
         self.scaled(x, z, y, SCALE, SCALE)
     }
@@ -49,13 +94,16 @@ impl PerlinNoise {
         self.at(a, b, c)
     }
     pub fn at(&self, a: f32, b: f32, c: f32) -> f32 {
-        Self::sample_cube(
+        normalized_cube(Self::sample_cube(
             self,
             [a, b, c].map(|v| v.floor() as i32 & 255),
             [a, b, c].map(|v| v - v.floor()),
-        )
+        ))
     }
     pub(crate) fn at_double(&self, a: f64, b: f64, c: f64) -> f32 {
+        normalized_cube(self.raw_cube(a, b, c))
+    }
+    fn raw_cube(&self, a: f64, b: f64, c: f64) -> f32 {
         let [i, j, k] = [a, b, c].map(|v| v.floor() as i32 & 255);
         let [x, y, z] = [a, b, c].map(|v| (v - v.floor()) as f32);
         self.sample_cube([i, j, k], [x, y, z])
@@ -78,7 +126,7 @@ impl PerlinNoise {
             };
             mix(fade(y), row(0), row(1))
         };
-        (f64::from(mix(fade(x), plane(0), plane(1))) * 0.4824607142760952) as f32
+        mix(fade(x), plane(0), plane(1))
     }
 }
 
@@ -91,7 +139,7 @@ impl PerlinNoise {
             y.floor() as i32 & 255,
             x - x.floor(),
             y - y.floor(),
-        )
+        ) * 0.5
     }
     pub(crate) fn at_1d(&self, a: f64) -> f32 {
         let i = a.floor() as i32 & 255;
@@ -102,6 +150,9 @@ impl PerlinNoise {
     }
     // FastPerlin floors in double precision before narrowing the fraction.
     pub(crate) fn at_2d_double(&self, x: f64, y: f64) -> f32 {
+        self.raw_square(x, y) * 0.5
+    }
+    fn raw_square(&self, x: f64, y: f64) -> f32 {
         let (i, j) = (x.floor() as i32 & 255, y.floor() as i32 & 255);
         let (x, y) = ((x - x.floor()) as f32, (y - y.floor()) as f32);
         self.sample_square(i, j, x, y)
@@ -116,7 +167,7 @@ impl PerlinNoise {
             };
             mix(fade(y), row(0), row(1))
         };
-        mix(fade(x), column(0), column(1)) * 0.5
+        mix(fade(x), column(0), column(1))
     }
 }
 

@@ -14,7 +14,7 @@ struct Patch {
 }
 impl Patch {
     fn contains(&self, x: i32, y: i32, z: i32) -> bool {
-        enabled(&self.levels, z) && self.noise.value(x, y, (z * 2) as f32) >= self.threshold
+        enabled(&self.levels, z) && self.noise.value(x, y, z as f64 * 2.) >= self.threshold
     }
 }
 fn enabled(l: &Limits, z: i32) -> bool {

@@ -163,3 +163,48 @@ impl Maps {
         self.0.len() - 1
     }
 }
+
+// Retain an immutable sampler in each QuickJS function. Avoid a JSON
+// dispatch and a variable-length allocation on every coordinate lookup.
+pub fn install_noise(
+    globals: &rquickjs::Object<'_>,
+    host: std::rc::Rc<std::cell::RefCell<super::host::Host>>,
+) -> rquickjs::Result<()> {
+    use rquickjs::function::{Func, Opt};
+    fn reader(sample: impl Fn(&[f64]) -> f64 + 'static) -> impl Fn(f64, Opt<f64>, Opt<f64>) -> f64 {
+        move |x, y, z| {
+            let n = if z.0.is_some() {
+                3
+            } else if y.0.is_some() {
+                2
+            } else {
+                1
+            };
+            sample(&[x, y.0.unwrap_or_default(), z.0.unwrap_or_default()][..n])
+        }
+    }
+    globals.set(
+        "__perlin",
+        Func::from(|seed: String, raw: bool| {
+            let noise = PerlinNoise::new(seed.parse().ok()?);
+            Some(Func::from(reader(move |v| {
+                f64::from(if raw {
+                    noise.sample_result(v)
+                } else {
+                    noise.get_perlin_noise(v)
+                })
+            })))
+        }),
+    )?;
+    globals.set(
+        "__promillage",
+        Func::from(wp_slope::perlin::level_for_promillage),
+    )?;
+    globals.set(
+        "__noiseReader",
+        Func::from(move |id: usize| {
+            let map = host.borrow().height_maps.get(id).ok()?.clone();
+            Some(Func::from(reader(move |v| map.noise_value(v))))
+        }),
+    )
+}

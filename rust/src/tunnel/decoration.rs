@@ -235,8 +235,8 @@ impl Decorations {
                             continue;
                         }
                         let strength = if let Some(noise) = &item.variation {
-                            (item.level as f64 + noise.variation(x, y, z as f32) + 0.5)
-                                .floor()
+                            (item.level as f64 + noise.value(x, y, z as f64) - noise.height() / 2.)
+                                .round()
                                 .clamp(0., 100.) as i32
                         } else {
                             item.level

@@ -252,12 +252,41 @@ globalThis.__heightMaps = function(call,NoiseSettings,File,BufferedImage) {
         getOffsetY() { return this.node.offset[1]; }
         getRotation() { return this.node.rotation; }
     }
+    const perlin=__perlin, promillage=__promillage, noiseReader=__noiseReader;
+    delete globalThis.__perlin;
+    delete globalThis.__promillage;
+    delete globalThis.__noiseReader;
+    const longSeed=n=>BigInt.asIntN(64,BigInt(n));
+    class FastPerlin {
+        constructor(seed) { this.sampleResult=perlin(String(longSeed(seed)),true); }
+        getClass() { return FastPerlin; }
+    }
+    class PerlinNoise {
+        constructor(seed) { this.setSeed(seed); }
+        getClass() { return PerlinNoise; }
+        getSeed() { return this.seed; }
+        setSeed(seed) {
+            const n=longSeed(seed);
+            if (n!==this.seed) {
+                this.seed=n;
+                this.getPerlinNoise=perlin(String(n),false);
+            }
+        }
+        clone() { return Object.assign(Object.create(PerlinNoise.prototype),this); }
+        static ["getLevelForPromillage(int)"](value) { return PerlinNoise.getLevelForPromillage(value|0); }
+        static ["getLevelForPromillage(float)"](value) { return PerlinNoise.getLevelForPromillage(value); }
+        static getLevelForPromillage(value) {
+            const n=Math.fround(value);
+            if (n<0 || n>1000) throw new Error("IllegalArgumentException");
+            return promillage(n);
+        }
+    }
     class NoiseHeightMap extends AbstractHeightMap {
         constructor(...args) {
             const name = args[0] == null || typeof args[0] === "string" ? args.shift() : null;
             if (args[0] instanceof NoiseSettings) {
                 const settings = args.shift();
-                args.unshift(settings.getRange()*2, Math.fround(settings.getScale()/5),settings.getRoughness()+1);
+                args.unshift((settings.getRange()*2)|0, Math.fround(settings.getScale()/5),settings.getRoughness()+1);
             }
             const [height,scale,octaves,offset] = args;
             if (octaves > 10) throw new Error("More than 10 octaves not supported");
@@ -273,7 +302,23 @@ globalThis.__heightMaps = function(call,NoiseSettings,File,BufferedImage) {
             const key = String(BigInt.asIntN(64,this.seed+this.seedOffset));
             if (key !== this.node.seed) { this.node.seed = key; this.invalidate(); }
         }
-        getValue(...coords) { return call("noiseValue",this.nativeId(),coords); }
+        invalidate() {
+            this.valueLease=this.valueReader=null;
+            super.invalidate();
+        }
+        getValue(x,y,z) {
+            if (!this.lease || this.generation!==generation) this.nativeId();
+            if (this.valueLease!==this.lease) {
+                this.valueLease=this.lease;
+                this.valueReader=noiseReader(this.lease());
+            }
+            switch (arguments.length) {
+                case 1: return this.valueReader(x);
+                case 2: return this.valueReader(x,y);
+                case 3: return this.valueReader(x,y,z);
+                default: throw new TypeError("Expected one to three coordinates");
+            }
+        }
     }
     class BandedHeightMap extends AbstractHeightMap {
         constructor(...args) {
@@ -442,7 +487,14 @@ globalThis.__heightMaps = function(call,NoiseSettings,File,BufferedImage) {
         }
         return all ? maps : maps.at(-1);
     }
+    for (const [type,method] of [[FastPerlin,"sampleResult"],[PerlinNoise,"getPerlinNoise"],[NoiseHeightMap,"getValue"]]) {
+        for (const signature of ["double","double,double","double,double,double"]) {
+            type.prototype[method+"("+signature+")"]=function(...coords) { return this[method](...coords); };
+        }
+    }
     function register(types) {
+        types.set("org.pepsoft.util.FastPerlin",FastPerlin);
+        types.set("org.pepsoft.util.PerlinNoise",PerlinNoise);
         types.set("org.pepsoft.worldpainter.HeightTransform",HeightTransform);
         types.set("org.pepsoft.worldpainter.themes.Filter",ThemeFilter);
         types.set("org.pepsoft.worldpainter.themes.HeightFilter",HeightFilter);

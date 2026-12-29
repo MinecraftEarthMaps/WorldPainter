@@ -193,9 +193,11 @@ impl FirstPassLayerExporter for Pockets {
                     .subsurface(x, y, surface, |a, b| d.int_height_at(a, b))
                     .min(self.max)
                     .min(c.max - 1);
-                let coord = |v: i32| (v as f64 / self.scale) as f32;
+                let dx = f64::from(x) / self.scale;
+                let dy = f64::from(y) / self.scale;
                 for z in (min..=max).rev() {
-                    if threshold <= -0.5 || self.noise.at(coord(x), coord(y), coord(z)) >= threshold
+                    if threshold <= -0.5
+                        || self.noise.at_double(dx, dy, f64::from(z) / self.scale) >= threshold
                     {
                         let block = match &mut self.source {
                             Source::Mixed(m) => m.sample(x, y, z as f32),

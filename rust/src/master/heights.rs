@@ -454,17 +454,7 @@ impl Heights {
         let Self::Noise(noise, height, scale, n) = self else {
             return f64::NAN;
         };
-        let mut sum = 0.;
-        for i in 0..*n {
-            let c = |v: f64| v / f64::from(65.537f32) / scale * (1 << i) as f64;
-            sum += f64::from(match coords {
-                &[x] => noise.at_1d(c(x)),
-                &[x, y] => noise.at_2d_double(c(x), c(y)),
-                &[x, y, z] => noise.at_double(c(x), c(y), c(z)),
-                _ => return f64::NAN,
-            })
-        }
-        (sum / *n as f64 + 0.5) * height
+        noise.height_value(coords, *height, *scale, *n)
     }
     pub fn transformed(base: Arc<Self>, scale: [f32; 2], offsets: [i32; 2], rotation: f32) -> Self {
         if scale == [1.; 2] && rotation == 0. {

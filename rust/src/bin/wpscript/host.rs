@@ -1454,15 +1454,11 @@ impl Host {
                     &self.bitmaps
                 )?))
             }
-            "heightExtent" | "heightRange" | "heightColour" | "noiseValue" => {
+            "heightExtent" | "heightRange" | "heightColour" => {
                 let map = self.height_maps.get(index(&a[1])?)?;
                 match op {
                     "heightExtent" => Ok(json!(map.extent())),
                     "heightRange" => Ok(json!(map.range())),
-                    "noiseValue" => {
-                        let v: Vec<f64> = serde_json::from_value(a[2].clone())?;
-                        Ok(json!(map.noise_value(&v)))
-                    }
                     _ => {
                         let x = a[2].as_f64().ok_or("invalid x")?;
                         let y = a[3].as_f64().ok_or("invalid y")?;

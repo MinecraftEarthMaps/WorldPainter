@@ -18,8 +18,8 @@ pub struct NoiseHeightMap {
     seed: i64,
     noise: PerlinNoise,
     scale: f64,
-    octaves: u32,
-    range: f64,
+    octaves: i32,
+    range: i32,
 }
 impl Stream {
     pub fn real(&self, h: Handle, name: &str, default: f64) -> f64 {
@@ -125,39 +125,39 @@ impl NoiseHeightMap {
             seed,
             noise: PerlinNoise::new(seed),
             scale: scale as f64,
-            octaves: roughness as u32 + 1,
-            range: s.int(h, "range", 0) as f64,
+            octaves: roughness + 1,
+            range: s.int(h, "range", 0),
         })
     }
+    pub(crate) fn height(&self) -> f64 {
+        self.range.wrapping_mul(2) as f64
+    }
     fn height_2d(&self, x: i32, y: i32) -> f64 {
-        let mut sum = 0.;
-        for i in 0..self.octaves {
-            let scale =
-                |v: i32| (v as f64 / 65.537_f32 as f64 / self.scale * (1 << i) as f64) as f32;
-            sum += self.noise.at_2d(scale(x), scale(y)) as f64;
-        }
-        (sum / self.octaves as f64 + 0.5) * 2. * self.range
+        self.noise.height_value(
+            &[x as f64, y as f64],
+            self.height(),
+            self.scale,
+            self.octaves,
+        )
     }
     pub fn variation_2d(&self, x: i32, y: i32) -> f64 {
-        self.height_2d(x, y) - self.range
+        self.height_2d(x, y) - self.range as f64
     }
     /// TunnelLayerHelper casts the sampled height before removing the
     /// offset. Floating bottoms and ground cover retain fractional values.
     pub(crate) fn integer_variation_2d(&self, x: i32, y: i32) -> i32 {
-        (self.height_2d(x, y) as i32).wrapping_sub(self.range as i32)
+        (self.height_2d(x, y) as i32).wrapping_sub(self.range)
     }
     pub fn variation(&self, x: i32, y: i32, z: f32) -> f64 {
-        self.value(x, y, z) - self.range
+        self.value(x, y, z as f64) - self.range as f64
     }
-    pub(crate) fn value(&self, x: i32, y: i32, z: f32) -> f64 {
-        let mut sum = 0.;
-        for i in 0..self.octaves {
-            let scale = |v: f64| (v / 65.537_f32 as f64 / self.scale * (1 << i) as f64) as f32;
-            sum += self
-                .noise
-                .at(scale(x as f64), scale(y as f64), scale(z as f64)) as f64;
-        }
-        (sum / self.octaves as f64 + 0.5) * 2. * self.range
+    pub(crate) fn value(&self, x: i32, y: i32, z: f64) -> f64 {
+        self.noise.height_value(
+            &[x as f64, y as f64, z],
+            self.height(),
+            self.scale,
+            self.octaves,
+        )
     }
 }
 
@@ -384,9 +384,12 @@ impl MixedMaterial {
                 .unwrap_or_else(|e| e.into_inner())
                 .bounded(pattern.height)),
             Mode::Blobs(blobs, base, _) => {
+                // MixedMaterial computes the first division in float, stores
+                // it in double, then divides by the row scale in double.
+                let [xx, yy, zz] = [x as f32, y as f32, z].map(|v| f64::from(v / 4.099f32));
                 for blob in blobs {
-                    let scale = |v: f32| v / 4.099 / blob.scale;
-                    if blob.noise.at(scale(x as f32), scale(y as f32), scale(z)) >= blob.chance {
+                    let scale = f64::from(blob.scale);
+                    if blob.noise.at_double(xx / scale, yy / scale, zz / scale) >= blob.chance {
                         return blob.material;
                     }
                 }

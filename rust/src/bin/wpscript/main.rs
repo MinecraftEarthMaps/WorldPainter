@@ -224,6 +224,7 @@ fn run(args: Vec<String>, dir: String) -> Result<()> {
                 })
             }),
         )?;
+        heights::install_noise(&globals, host.clone())?;
         let maps = host.clone();
         globals.set(
             "__heightReader",
