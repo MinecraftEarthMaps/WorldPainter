@@ -43,6 +43,7 @@ pub(super) struct Decorations {
     floor: Vec<Item>,
     roof: Vec<Item>,
     flood: i32,
+    fixups: Vec<crate::objects::layer::ObjectFixup>,
 }
 impl Decorations {
     pub fn load(
@@ -209,7 +210,14 @@ impl Decorations {
                         Kind::Cover(l) => l.incidental(&view, r, p, pos),
                         Kind::Trees(l) => l.incidental(&view, r, p, pos, strength)?,
                         Kind::Plants(l) => l.incidental(&view, r, p, pos, strength, seed)?,
-                        Kind::Objects(l) => l.incidental(&view, r, p, pos, strength, seed)?,
+                        Kind::Objects(l) => {
+                            l.incidental(&view, r, p, pos, strength, seed)?;
+                            // AbstractTunnelLayerExporter appends each fixup immediately.
+                            // A later column may overlap an earlier object from another layer.
+                            if !roof {
+                                l.take_objects(&mut self.fixups);
+                            }
+                        }
                     }
                 }
             }
@@ -233,18 +241,10 @@ impl Decorations {
             .any(|i| matches!(i.kind, Kind::Objects(_)))
     }
     pub fn take_objects(&mut self, out: &mut Vec<crate::objects::layer::ObjectFixup>) {
-        for i in &mut self.floor {
-            if let Kind::Objects(o) = &mut i.kind {
-                o.take_objects(out);
-            }
-        }
+        out.append(&mut self.fixups);
     }
     pub fn discard(&mut self) {
-        for item in &mut self.floor {
-            if let Kind::Objects(o) = &mut item.kind {
-                o.discard_fixups();
-            }
-        }
+        self.fixups.clear();
     }
 }
 fn flip(r: &mut Region, p: &mut NamedPalette) -> Result<()> {
