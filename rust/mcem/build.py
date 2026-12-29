@@ -7,7 +7,7 @@ base = Path(__file__).resolve().parent.parent
 mc = Path(os.environ.get('MCEM', base.parents[1] / 'MCEarthMaps'))
 wp = mc / 'src/mc_earth_maps/resources/worldpainter'
 src = base.parent / 'WorldPainter/WPCore/src/main/java/org/pepsoft/worldpainter'
-out = base / 'target/mcem'
+out = Path(os.getenv('MCEM_BUILD',base / 'target/mcem')).resolve()
 out.mkdir(parents=True, exist_ok=True)
 
 
@@ -19,6 +19,22 @@ def patch(name, before, after):
     path.write_text(text.replace(before, after))
     return path
 
+
+start = '        final int tileX1 = extentInTiles.x;'
+importer = patch('importing/HeightMapImporter.java',start,"""
+        if (mayBeScaled || useVoidBelow || onlyRaise || extent.width%128!=0 || extent.height%128!=0)
+            throw new IllegalArgumentException("Expected aligned MCEM DEM");
+        int[] samples = new int[extent.width*extent.height];
+        for (int i=0;i<samples.length;i++)
+            samples[i]=(int)heightMap.getHeight(x1+i%extent.width,y1+i/extent.width);
+        float[] dem = org.pepsoft.worldpainter.panels.NativeMap.elevation(samples,
+            imageLowLevel+((oneOnOne && !highRes)?0.4375:0),levelScale,worldLowLevel,minHeight,maxZ);
+        System.out.println("Native DEM cells="+dem.length);
+""" + start)
+importer.write_text(importer.read_text().replace('final float height = calculateHeight(imageLevel);',
+    'final float height = dem[(imageY-y1)*extent.width+imageX-x1];').replace(
+    'final double imageLevel = heightMap.getHeight(imageX, imageY);',
+    'final double imageLevel = samples[(imageY-y1)*extent.width+imageX-x1];'))
 
 anchor = '        final int x1 = extent.x, y1 = extent.y;'
 mapping = patch('tools/scripts/MappingOp.java', anchor, '''
@@ -107,6 +123,6 @@ text = text[:a] + (base/'mcem/stamp.java.inc').read_text() + text[b:]
 a = text.index('        if ((placement == Placement.ON_LAND)')
 b = text.index('    private static boolean wouldConnect',a)
 voxels.write_text(text[:a] + (base/'mcem/collision.java.inc').read_text() + text[b:])
-subprocess.run(['cargo','build','--release','--lib'], cwd=base, check=True)
+subprocess.run(['cargo','build','--release','--lib','--locked'], cwd=base, check=True)
 subprocess.run([os.getenv('JAVAC','javac'),'--release','17','-cp',str(wp/'lib/*'),
-                '-d',out,mapping,support,floor,objects,voxels,base/'mcem/NativeObjects.java',base/'mcem/NativeMap.java'],check=True)
+                '-d',out,importer,mapping,support,floor,objects,voxels,base/'mcem/NativeObjects.java',base/'mcem/NativeMap.java'],check=True)

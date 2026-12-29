@@ -153,3 +153,35 @@ pub extern "system" fn Java_org_pepsoft_worldpainter_panels_NativeMap_route(
         std::ptr::null_mut()
     })
 }
+
+// MCEM delivers integer samples displaced by the lower build limit. The
+// importer also supports ranges whose image and world endpoints differ.
+#[no_mangle]
+pub extern "system" fn Java_org_pepsoft_worldpainter_panels_NativeMap_elevation(
+    mut env: JNIEnv,
+    _class: JClass,
+    samples: JIntArray,
+    low: f64,
+    scale: f64,
+    world_low: i32,
+    min: i32,
+    max: i32,
+) -> jni::sys::jfloatArray {
+    let converted = (|| -> jni::errors::Result<_> {
+        let samples = ints(&env, samples)?;
+        let values: Vec<_> = samples
+            .into_iter()
+            .map(|v| {
+                let height = (v as f64 - low) * scale + world_low as f64;
+                (height as f32).max(min as f32).min(max as f32)
+            })
+            .collect();
+        let arr = env.new_float_array(values.len() as i32)?;
+        env.set_float_array_region(&arr, 0, &values)?;
+        Ok(arr.into_raw())
+    })();
+    converted.unwrap_or_else(|e| {
+        let _ = env.throw_new("java/lang/IllegalStateException", e.to_string());
+        std::ptr::null_mut()
+    })
+}

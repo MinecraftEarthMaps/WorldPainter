@@ -13,6 +13,7 @@ public final class NativeMap {
     static { System.loadLibrary("wp_slope"); }
     private static native int[] compose(int width, int count, int[] samples, int[] table, int constant,
         int[] selector, int match, boolean invert, float[] heights, int below, float slope, int[] allowed);
+    public static native float[] elevation(int[] samples,double low,double scale,int worldLow,int min,int max);
     public static native int[] route(int mode, int[] a, int[] b, int[] c, int[] ground);
     private static final int[] EMPTY = {};
     private static final class SlopeMask implements Filter {
