@@ -47,7 +47,79 @@ impl<'a> Preset<'a> {
                 s.int(layer, "thickness", 1),
             ));
         }
+        if version <= 2230 {
+            // SuperflatPreset.readObject converts Set<Structure> to a map
+            // with an empty parameter compound for each entry.
+            let legacy = s.reference(p, "structures");
+            let entries = if legacy != Handle::default() {
+                s.set_elements(legacy)?
+                    .into_iter()
+                    .map(|k| (k, Handle::default()))
+                    .collect()
+            } else {
+                s.entries(s.reference(p, "structuresMap"))?
+            };
+            for (key, map) in entries {
+                let name = s
+                    .text(key)
+                    .ok_or("invalid structure name")?
+                    .to_ascii_lowercase();
+                let params = preset.structures.entry(name).or_default();
+                for (k, v) in s.entries(map)? {
+                    params.insert(
+                        s.text(k).ok_or("invalid structure key")?,
+                        s.text(v).ok_or("invalid structure value")?,
+                    );
+                }
+            }
+        }
         Ok(preset)
+    }
+
+    // SuperflatPreset.toMinecraft1_12_2
+    pub fn legacy_string(&self) -> String {
+        let layers = self
+            .layers
+            .iter()
+            .map(|&(block, n)| {
+                if n == 1 {
+                    block.to_owned()
+                } else {
+                    format!("{n}*{block}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let structures = self
+            .structures
+            .iter()
+            .map(|(key, params)| {
+                if params.is_empty() {
+                    return key.clone();
+                }
+                let attrs = params
+                    .iter()
+                    .map(|(k, v)| format!("{k}={v}"))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                format!("{key}({attrs})")
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        format!("3;{layers};{};{structures}", self.biome)
+    }
+
+    // SuperflatPreset.toMinecraft1_15_2 alone narrows thickness to a short.
+    pub fn compound(&self) -> Value {
+        let biome = self
+            .name
+            .unwrap_or_else(|| crate::mc115::biome_name(self.biome));
+        let layers = self
+            .layers
+            .iter()
+            .map(|&(block, n)| nbt!({"block":block,"height":(n as i16)}))
+            .collect::<Vec<_>>();
+        nbt!({"biome":biome,"layers":layers,"structures":(&self.structures)})
     }
 
     pub fn dimension(&self, key: &str) -> Value {

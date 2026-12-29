@@ -122,7 +122,7 @@ pub(crate) fn dimension(key: &str, settings: &str, seed: i64) -> Value {
 
 // SuperflatPreset.toMinecraft1_15_2 uses Minecraft1_17Biomes.BIOME_NAMES,
 // including names which were subsequently merged or renamed in 1.18.
-fn biome_name(id: i32) -> &'static str {
+pub(crate) fn biome_name(id: i32) -> &'static str {
     match id {
         0 => "minecraft:ocean",
         1 => "minecraft:plains",
@@ -210,94 +210,9 @@ fn biome_name(id: i32) -> &'static str {
 }
 
 use crate::{
-    object_stream::{Handle, Stream},
+    object_stream::Handle,
     world_io::{ProjectDimension, World2},
 };
-
-fn flat_options(
-    s: &Stream,
-    preset: Handle,
-    flat: Value,
-    endless: bool,
-    version: i32,
-) -> Result<Value> {
-    // Reuse the border layer calculation and the common Superflat default.
-    let Value::Compound(mut dim) = flat else {
-        return Err("invalid flat dimension".into());
-    };
-    let Some(Value::Compound(mut generator)) = dim.remove("generator") else {
-        return Err("invalid flat generator".into());
-    };
-    let Some(Value::Compound(mut options)) = generator.remove("settings") else {
-        return Err("missing flat settings".into());
-    };
-    let mut structures = HashMap::new();
-    if endless {
-        if version == 0
-            && matches!(options.get("biome"),Some(Value::String(name)) if name=="minecraft:the_void")
-        {
-            options.insert("biome".into(), Value::String("minecraft:plains".into()));
-        }
-        if options.get("features") == Some(&Value::Byte(1)) {
-            for name in [
-                "mineshaft",
-                "biome_1",
-                "dungeon",
-                "decoration",
-                "oceanmonument",
-            ] {
-                structures.insert(name.to_owned(), Value::Compound(HashMap::new()));
-            }
-        }
-    } else {
-        let biome = s
-            .string_field(preset, "biomeName")
-            .unwrap_or_else(|| biome_name(s.int(preset, "biome", 1)));
-        options.insert("biome".into(), Value::String(biome.to_owned()));
-        // SuperflatPreset.readObject converts the old Set<Structure>
-        // into a map with an empty parameter compound for every entry.
-        let legacy = s.reference(preset, "structures");
-        let entries = if legacy != Handle::default() {
-            s.set_elements(legacy)?
-                .into_iter()
-                .map(|key| (key, Handle::default()))
-                .collect()
-        } else {
-            s.entries(s.reference(preset, "structuresMap"))?
-        };
-        for (key, map) in entries {
-            let name = s
-                .text(key)
-                .ok_or("invalid structure name")?
-                .to_ascii_lowercase();
-            let mut params = HashMap::new();
-            for (k, v) in s.entries(map)? {
-                params.insert(
-                    s.text(k).ok_or("invalid structure key")?.to_owned(),
-                    Value::String(s.text(v).ok_or("invalid structure value")?.to_owned()),
-                );
-            }
-            structures.insert(name, Value::Compound(params));
-        }
-    }
-    options.remove("features");
-    options.remove("lakes");
-    options.insert("structures".into(), Value::Compound(structures));
-    // Only the 1.15 compound serializer narrows thickness to a short.
-    if version <= 1343 {
-        return Ok(Value::Compound(options));
-    }
-    if let Some(Value::List(layers)) = options.get_mut("layers") {
-        for layer in layers {
-            if let Value::Compound(fields) = layer {
-                if let Some(Value::Int(n)) = fields.remove("height") {
-                    fields.insert("height".into(), Value::Short(n as i16));
-                }
-            }
-        }
-    }
-    Ok(Value::Compound(options))
-}
 
 // Java115Level stores one overworld generator in the root Data compound.
 pub(crate) fn level_settings(
@@ -309,7 +224,6 @@ pub(crate) fn level_settings(
     let s = &w.stream;
     let generator = s.reference(surface.source, "generator");
     let settings = s.reference(generator, "settings");
-    let key = "minecraft:overworld";
     let border = surface
         .dimension
         .border
@@ -334,22 +248,18 @@ pub(crate) fn level_settings(
         "LARGE_BIOMES" => ("largeBiomes", Some(0)),
         "AMPLIFIED" => ("amplified", Some(0)),
         "FLAT" => {
-            let endless = border.is_some();
-            let flat = match border {
+            let border_is_void = border.as_ref().is_some_and(|p| p.biome == 127);
+            let mut flat = match border {
                 Some(value) => value,
                 None => crate::superflat::Preset::load(s, generator, platform_version)?,
             };
-            let options =
-                flat_options(s, settings, flat.dimension(key), endless, platform_version)?;
+            if platform_version == 0 && border_is_void {
+                flat.biome = 1;
+            }
             let options = if platform_version <= 1343 {
-                let biome = if endless {
-                    None
-                } else {
-                    Some(s.int(settings, "biome", 1))
-                };
-                flat_string(options, biome, settings == Handle::default() && !endless)?
+                Value::String(flat.legacy_string())
             } else {
-                options
+                flat.compound()
             };
             data.insert("generatorOptions".into(), options);
             (
@@ -380,66 +290,4 @@ pub(crate) fn level_settings(
         data.insert("generatorVersion".into(), Value::Int(n));
     }
     Ok(())
-}
-
-// SuperflatPreset.toMinecraft1_12_2, version 3 generatorOptions string.
-fn flat_string(options: Value, biome: Option<i32>, default_preset: bool) -> Result<Value> {
-    let Value::Compound(opts) = options else {
-        return Err("invalid flat preset".into());
-    };
-    let biome = biome.unwrap_or_else(|| match opts.get("biome") {
-        Some(Value::String(name)) if name == "minecraft:the_void" => 127,
-        Some(Value::String(name)) if name == "minecraft:ocean" => 0,
-        _ => 1,
-    });
-    let mut layers = Vec::new();
-    if let Some(Value::List(list)) = opts.get("layers") {
-        for layer in list {
-            let Value::Compound(fields) = layer else {
-                return Err("invalid flat layer".into());
-            };
-            let (Some(Value::Int(n)), Some(Value::String(block))) =
-                (fields.get("height"), fields.get("block"))
-            else {
-                return Err("missing flat layer data".into());
-            };
-            let name = if default_preset && block == "minecraft:grass_block" {
-                "minecraft:grass"
-            } else {
-                block
-            };
-            layers.push(if *n == 1 {
-                name.to_owned()
-            } else {
-                format!("{n}*{name}")
-            });
-        }
-    }
-    let mut structures = Vec::new();
-    if let Some(Value::Compound(map)) = opts.get("structures") {
-        for (key, params) in map {
-            let Value::Compound(params) = params else {
-                return Err("invalid structure parameters".into());
-            };
-            let mut values = Vec::new();
-            for (k, v) in params {
-                let Value::String(v) = v else {
-                    return Err("invalid structure parameter".into());
-                };
-                values.push(format!("{k}={v}"));
-            }
-            values.sort();
-            structures.push(if values.is_empty() {
-                key.clone()
-            } else {
-                format!("{key}({})", values.join(" "))
-            });
-        }
-    }
-    structures.sort();
-    Ok(Value::String(format!(
-        "3;{};{biome};{}",
-        layers.join(","),
-        structures.join(",")
-    )))
 }
