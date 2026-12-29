@@ -377,6 +377,9 @@ impl Host {
                 let layer = if matches!(
                     method,
                     "clearLayer"
+                        | "tileHasLayer"
+                        | "tileClearLayer"
+                        | "tileFillBits"
                         | "getBitLayerValueAt"
                         | "setBitLayerValueAt"
                         | "getLayerValueAt"
@@ -454,6 +457,9 @@ impl Host {
                     "getSeed" => return Ok(json!(d.seed().to_string())),
                     "getMinecraftSeed" => return Ok(json!(project.minecraft_seed.to_string())),
                     "setMinecraftSeed" => project.minecraft_seed = string(&a[4])?.parse()?,
+                    "tileCoords" => {
+                        return Ok(json!(d.tiles().map(|t| [t.x, t.y]).collect::<Vec<_>>()))
+                    }
                     "extent" => return Ok(super::dimension::extent(d)),
                     "ranges" => return Ok(super::dimension::ranges(d)),
                     "getCeilingHeight" => return Ok(json!(project.ceiling_height)),

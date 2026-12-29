@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use wp_slope::{
     anvil::Result,
     dimension::Dimension,
-    tile::{DataSize, Layer},
+    tile::{DataSize, Layer, Tile},
     world_io::World2,
 };
 
@@ -54,10 +54,13 @@ pub fn extent(d: &Dimension) -> Value {
     json!({"lowestX":lx,"highestX":hx,"lowestY":ly,"highestY":hy,"width":if count==0 {0}else{hx-lx+1},"height":if count==0 {0}else{hy-ly+1},"tileCount":count})
 }
 pub fn ranges(d: &Dimension) -> Value {
-    let (min, max) = d.build_limits();
+    height_ranges(d.tiles(), d.build_limits())
+}
+
+fn height_ranges<'a>(tiles: impl Iterator<Item = &'a Tile>, (min, max): (i32, i32)) -> Value {
     let max_raw = (max - min - 1) * 256;
     let (mut lo, mut hi) = (i32::MAX, i32::MIN);
-    'all: for tile in d.tiles() {
+    'all: for tile in tiles {
         for y in 0..128 {
             for x in 0..128 {
                 let n = tile.raw_height(x, y);
@@ -89,6 +92,16 @@ pub fn cell(d: &mut Dimension, method: &str, a: &Value) -> Result<Value> {
             json!(if b == 255 { int(arg)? } else { i32::from(b) })
         }
         "getFloodedCount" => json!(d.flooded_count(x, y, int(arg)?, flag(&a[7])?)),
+        "tileRanges" => {
+            let tile = d.tile(x, y).ok_or("missing tile")?;
+            height_ranges(std::iter::once(tile), tile.build_limits())
+        }
+        "tileHighestWater" => {
+            let tile = d.tile(x, y).ok_or("missing tile")?;
+            json!((0..128 * 128)
+                .map(|i| tile.water_level(i & 127, i >> 7))
+                .max())
+        }
         "isTilePresent" => json!(d.tile(x, y).is_some()),
         "setHeightAt" | "setRawHeightAt" | "setTerrainAt" => {
             if let Some((t, u, v)) = d.at_mut(x, y) {
@@ -115,10 +128,36 @@ pub fn layer(d: &mut Dimension, l: Layer, method: &str, a: &Value) -> Result<Val
     let arg = &a[7];
     let bit = matches!(l.size, DataSize::Bit | DataSize::BitPerChunk);
     Ok(match method {
+        "tileHasLayer" => json!(d
+            .tile(x, y)
+            .is_some_and(|t| t.layers().any(|item| item == l))),
+        "tileClearLayer" | "tileFillBits" => {
+            if d.tile(x, y).is_none() {
+                return Err("missing tile".into());
+            }
+            let tile = d.ensure_tile(x, y);
+            if method == "tileClearLayer" {
+                tile.clear_layer(l);
+            } else if bit {
+                let step = if l.size == DataSize::BitPerChunk {
+                    16
+                } else {
+                    1
+                };
+                for v in (0..128).step_by(step) {
+                    for u in (0..128).step_by(step) {
+                        tile.set_value(l, u, v, 1);
+                    }
+                }
+            } else {
+                return Err("Layer is not bit sized".into());
+            }
+            Value::Null
+        }
         "getBitLayerValueAt" => json!(bit && d.value(l, x, y) != 0),
         "getLayerValueAt" => json!(if bit { l.default } else { d.value(l, x, y) }),
-        "getBitLayerCount" => json!(d.bit_count(l, x, y, int(arg)?)),
-        "getDistanceToEdge" => json!(f64::from(d.distance_to_edge(l, x, y, real(arg)?))),
+        "getBitLayerCount" if bit => json!(d.bit_count(l, x, y, int(arg)?)),
+        "getDistanceToEdge" if bit => json!(f64::from(d.distance_to_edge(l, x, y, real(arg)?))),
         "setBitLayerValueAt" if bit => {
             d.set_value(l, x, y, flag(arg)?.into());
             Value::Null

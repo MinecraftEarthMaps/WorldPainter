@@ -69,10 +69,60 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
         constructor(x=0,y=0) { this.x=Number(x); this.y=Number(y); }
         getX() { return this.x; }
         getY() { return this.y; }
+        equals(other) { return other instanceof Point && other.x === this.x && other.y === this.y; }
         translate(dx,dy) { this.x+=dx; this.y+=dy; }
     }
     const coordinates = (x,y) => typeof x === "object" ? [Number(x.x),Number(x.y)] : [Number(x),Number(y)];
     const populate = wrapLayer(call("getLayer", null, "Populate", null));
+    function readOnlyList(values) {
+        return Object.freeze(ArrayList.from(values));
+    }
+    function local(n) {
+        const i = Number(n);
+        if (!Number.isInteger(i) || i < 0 || i >= 128) throw new RangeError("Invalid tile coordinate " + n);
+        return i;
+    }
+    function checkArea(x,y,r) {
+        if (Math.ceil(r) > Math.min(x,y,127-x,127-y))
+            throw new RangeError("Requested area not contained entirely on tile");
+    }
+    class Tile {
+        constructor(d,invoke,x,y) { Object.assign(this,{d,invoke,x,y}); }
+        getX() { return this.x; }
+        getY() { return this.y; }
+        getMinHeight() { return this.d.getMinHeight(); }
+        getMaxHeight() { return this.d.getMaxHeight(); }
+        getHighestWaterLevel() { return this.invoke("tileHighestWater",this.x,this.y); }
+        hasLayer(l) { return this.invoke("tileHasLayer",l.index,this.x,this.y); }
+        containsOneOf(...layers) { return layers.flat().some(l => this.hasLayer(l)); }
+        clearLayerData(l) { this.invoke("tileClearLayer",l.index,this.x,this.y); }
+        setBitLayerValue(l,x,y,v) {
+            if (arguments.length === 1) this.invoke("tileFillBits",l.index,this.x,this.y);
+            else this.d.setBitLayerValueAt(l,this.x*128+local(x),this.y*128+local(y),v);
+        }
+    }
+    for (const method of ["getHeight","getIntHeight","getRawHeight","getWaterLevel","getTerrain",
+        "setHeight","setRawHeight","setWaterLevel","setTerrain","getSlope","getFloodedCount"]) {
+        const target = ["getSlope","getFloodedCount"].includes(method) ? method : method+"At";
+        Tile.prototype[method] = function(x,y,...args) {
+            if (method === "getSlope") checkArea(x,y,1);
+            if (method === "getFloodedCount") checkArea(x,y,args[0]);
+            return this.d[target](this.x*128+local(x),this.y*128+local(y),...args);
+        };
+    }
+    for (const method of ["getLayerValue","getBitLayerValue","setLayerValue","getBitLayerCount","getDistanceToEdge"]) {
+        const target = method.endsWith("Value") ? method+"At" : method;
+        Tile.prototype[method] = function(layer,x,y,...args) {
+            if (method === "getBitLayerCount" || method === "getDistanceToEdge") checkArea(x,y,args[0]);
+            return this.d[target](layer,this.x*128+local(x),this.y*128+local(y),...args);
+        };
+    }
+    for (const [prefix,key] of [["Raw","raw"],["","height"],["Int","integer"]]) {
+        const range = "get"+prefix+"HeightRange";
+        Tile.prototype[range] = function() { return this.invoke("tileRanges",this.x,this.y)[key]; };
+        Tile.prototype["getLowest"+prefix+"Height"] = function() { return this[range]()[0]; };
+        Tile.prototype["getHighest"+prefix+"Height"] = function() { return this[range]()[1]; };
+    }
     const dimensionIds = new WeakMap();
     function dimension(world, id) {
         const finish = (dir,x,y,sediment) => invoke("finish", String(dir), [x,y,Number(sediment)]);
@@ -145,6 +195,18 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
             api["getLowest"+prefix+"Height"] = () => invoke("ranges")[key][0];
             api["getHighest"+prefix+"Height"] = () => invoke("ranges")[key][1];
         }
+        const tiles = new Map();
+        function tile(x,y) {
+            const key = x+","+y;
+            if (!tiles.has(key)) tiles.set(key,new Tile(api,invoke,x,y));
+            return tiles.get(key);
+        }
+        api.getTile = api.getTileForEditing = (x,y) => {
+            const [tx,ty] = coordinates(x,y);
+            return api.isTilePresent(tx,ty) ? tile(tx,ty) : null;
+        };
+        api.getTiles = () => readOnlyList(invoke("tileCoords").map(([x,y]) => tile(x,y)));
+        api.getTileCoords = () => readOnlyList(invoke("tileCoords").map(([x,y]) => new Point(x,y)));
         dimensionIds.set(api,[world,id]);
         return api;
     }
@@ -186,16 +248,7 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
     class CombinedFilter extends Filter {
         constructor(children) { super(); this.children = Array.from(children); }
         and(other) { return new CombinedFilter([...this.children,other]); }
-        getFilters() {
-            const list = this.children.slice();
-            list.size = () => list.length;
-            list.get = i => list[i];
-            list.iterator = () => {
-                let i = 0;
-                return {hasNext: () => i < list.length, next: () => list[i++]};
-            };
-            return Object.freeze(list);
-        }
+        getFilters() { return readOnlyList(this.children); }
         specs() { return this.children.flatMap(f => f.specs()); }
     }
     class MaskFilter extends Filter {
@@ -562,6 +615,15 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
         JavaExportSettings.prototype["is"+name] = function() { return this.flags[i]; };
     });
     class ArrayList extends Array {
+        iterator() {
+            let i = 0;
+            return {hasNext: () => i < this.length, next: () => {
+                if (i >= this.length) throw new Error("No such element");
+                return this[i++];
+            }};
+        }
+        contains(value) { return this.some(item => item === value || item?.equals?.(value)); }
+        toArray() { return Array.from(this); }
         add(value) { this.push(value); return true; }
         get(i) { return this[i]; }
         isEmpty() { return this.length === 0; }
@@ -637,6 +699,7 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
         ["org.pepsoft.worldpainter.layers.bo2.Bo2ObjectTube", Bo2ObjectTube],
         ["org.pepsoft.worldpainter.plugins.CustomObjectManager", {getInstance: () => ({loadObject: file => new Model(file)})}],
         ["org.pepsoft.worldpainter.Terrain", Terrain],
+        ["org.pepsoft.worldpainter.Tile", Tile],
         ["java.awt.Point",Point],
         ["org.mcearthmaps.ForestFloor", {apply(d, ...args) { d.forestFloor(...args); }}],
         ["java.awt.Color", Color],
