@@ -156,3 +156,82 @@ impl Layer {
         }
     }
 }
+
+impl crate::world_io::World2 {
+    // Dimension.readObject restores missing painted layers once, before a
+    // script can edit the palette independently of the tile data.
+    pub fn restore_script_palettes(&mut self) -> crate::anvil::Result<()> {
+        for project in self.dimensions.values() {
+            let h = project.source;
+            let s = &self.stream;
+            let mut handles = Vec::new();
+            let mut seen = std::collections::BTreeSet::new();
+            for handle in s.list(s.reference(h, "customLayers"))? {
+                let key = crate::world_io::layer(s, handle, &mut self.layers)?;
+                if seen.insert(key) {
+                    handles.push(self.script_layer_handle(key));
+                }
+            }
+            for key in project.dimension.tiles().flat_map(|t| t.layers()) {
+                if matches!(key.id, LayerId::Project(_)) && seen.insert(key) {
+                    handles.push(self.script_layer_handle(key));
+                }
+            }
+            Self::replace_palette(&mut self.stream, h, handles)?;
+        }
+        crate::combined::register_children(&self.stream, &mut self.layers)
+    }
+
+    pub fn set_script_palette(
+        &mut self,
+        source: Handle,
+        keys: &[Layer],
+    ) -> crate::anvil::Result<()> {
+        let mut handles = Vec::with_capacity(keys.len());
+        for &key in keys {
+            let h = self.script_layer_handle(key);
+            if !matches!(key.id, LayerId::Project(_)) || h == Handle::default() {
+                return Err("expected a custom layer".into());
+            }
+            handles.push(h);
+        }
+        Self::replace_palette(&mut self.stream, source, handles)?;
+        self.stream.set_field(
+            source,
+            "scriptPalette",
+            crate::object_stream::Field::Number(1),
+        )
+    }
+
+    fn replace_palette(
+        stream: &mut Stream,
+        source: Handle,
+        handles: Vec<Handle>,
+    ) -> crate::anvil::Result<()> {
+        use crate::object_stream::{Field, Node};
+        let list = stream.append_node(Node::Objects(handles, Handle::default()));
+        stream.set_field(source, "customLayers", Field::Ref(list))
+    }
+
+    pub fn script_palette(&self, source: Handle, expand: bool) -> crate::anvil::Result<Vec<Layer>> {
+        let s = &self.stream;
+        let mut keys = Vec::new();
+        for handle in s.list(s.reference(source, "customLayers"))? {
+            let id = s.layer_id(handle)?;
+            keys.push(self.layers.get(id).ok_or("missing custom layer")?.0);
+        }
+        if !expand {
+            return Ok(keys);
+        }
+        // Keep non-container entries in list order. Append unique members
+        // after them, excluding built-ins from the custom layer list.
+        let members = self.script_layers(keys.iter().copied(), true)?;
+        keys.retain(|k| members.contains(k));
+        for key in members {
+            if matches!(key.id, LayerId::Project(_)) && !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+        Ok(keys)
+    }
+}

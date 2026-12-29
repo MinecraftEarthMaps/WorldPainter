@@ -231,11 +231,13 @@ impl Graph {
             .set_field(h, "bottomless", Number(d.bottomless.into()))?;
         self.s.set_field(h, "populate", Number(d.populate.into()))?;
         let mut custom = self.s.list(self.s.reference(h, "customLayers"))?;
-        for key in used {
-            if let LayerId::Project(_) = key.id {
-                let layer = layers[&key];
-                if !custom.contains(&layer) {
-                    custom.push(layer);
+        if self.s.int(h, "scriptPalette", 0) == 0 {
+            for key in used {
+                if let LayerId::Project(_) = key.id {
+                    let layer = layers[&key];
+                    if !custom.contains(&layer) {
+                        custom.push(layer);
+                    }
                 }
             }
         }

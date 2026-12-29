@@ -278,6 +278,15 @@ globalThis.print = (...args) => __print(args.join(" "));
                 const entries = invoke("getLayersAt",...coordinates(x,y));
                 return entries && new HashMap(entries.map(e => [wrapLayer(e),e.value]));
             },
+            getCustomLayers(expand=false) {
+                syncCombined(world);
+                return new ArrayList(invoke("getCustomLayers",!!expand).map(wrapLayer));
+            },
+            setCustomLayers(layers) {
+                const ids=Array.from(layers,layer=>layer.index);
+                invoke("setCustomLayers",ids);
+                syncCombined(world);
+            },
             getAllLayers(expand) {
                 syncCombined(world);
                 return new HashSet(invoke("getAllLayers",!!expand).map(wrapLayer));

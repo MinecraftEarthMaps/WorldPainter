@@ -1015,7 +1015,8 @@ impl Host {
                 Ok(result)
             }
             "getWorld" => {
-                let world = World2::load_file(reader(string(&a[1])?)?)?;
+                let mut world = World2::load_file(reader(string(&a[1])?)?)?;
+                world.restore_script_palettes()?;
                 let result = json!({"index":self.worlds.len(),"name":world.name});
                 self.worlds.push(world);
                 Ok(result)
@@ -1118,8 +1119,9 @@ impl Host {
                     None
                 };
                 let mut additional = vec![];
-                if method == "tileLayers" {
-                    for item in a[6].as_array().into_iter().flatten() {
+                if matches!(method, "tileLayers" | "setCustomLayers") {
+                    let slot = if method == "tileLayers" { 6 } else { 4 };
+                    for item in a[slot].as_array().into_iter().flatten() {
                         additional.push(self.bind_layer(wi, index(item)?)?);
                     }
                 }
@@ -1138,14 +1140,28 @@ impl Host {
                             map => json!({"index":self.height_maps.store(map)}),
                         });
                     }
-                    "getLayersAt" | "tileLayers" | "getAllLayers" => {
+                    "setCustomLayers" => {
+                        let source = world
+                            .dimensions
+                            .get(&anchor)
+                            .ok_or("unknown dimension")?
+                            .source;
+                        world.set_script_palette(source, &additional)?;
+                        return Ok(Value::Null);
+                    }
+                    "getLayersAt" | "tileLayers" | "getAllLayers" | "getCustomLayers" => {
                         let d = &world
                             .dimensions
                             .get(&anchor)
                             .ok_or("unknown dimension")?
                             .dimension;
                         let mut point = None;
-                        let keys = if method == "getAllLayers" {
+                        let keys = if method == "getCustomLayers" {
+                            world.script_palette(
+                                world.dimensions[&anchor].source,
+                                a[4].as_bool().unwrap_or(false),
+                            )?
+                        } else if method == "getAllLayers" {
                             world.script_layers(
                                 d.tiles().flat_map(|t| t.layers()),
                                 a[4].as_bool().unwrap_or(false),
