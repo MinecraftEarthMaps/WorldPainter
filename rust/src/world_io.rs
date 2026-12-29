@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! WorldIO.load, World2 dimension anchors and Tile's persistent buffers.
 pub mod configuration;
+pub mod custom_biomes;
 mod history;
 pub mod import;
 mod layer_settings;
@@ -373,8 +374,11 @@ fn read_dimension(
         Terrain::from_enum_name(sub).ok_or_else(|| format!("unknown subsurface material {sub}"))?;
     let mut custom_biomes = HashMap::new();
     for b in s.list(s.reference(h, "customBiomes"))? {
+        let Ok(id) = u8::try_from(s.int(b, "id", -1)) else {
+            continue;
+        };
         custom_biomes.insert(
-            s.int(b, "id", -1).try_into()?,
+            id,
             s.string_field(b, "name")
                 .ok_or("missing custom biome name")?
                 .into(),

@@ -105,6 +105,7 @@ globalThis.print = (...args) => __print(args.join(" "));
         getY() { return this.y; }
         getMinHeight() { return this.d.getMinHeight(); }
         getMaxHeight() { return this.d.getMaxHeight(); }
+        getAllTerrains() { return terrainSet(this.invoke("tileTerrains",this.x,this.y)); }
         getHighestWaterLevel() { return this.invoke("tileHighestWater",this.x,this.y); }
         getLayersAt(x,y) { return this.d.getLayersAt(this.x*128+local(x),this.y*128+local(y)); }
         getLayers(extra) {
@@ -173,6 +174,29 @@ globalThis.print = (...args) => __print(args.join(" "));
         }
     }));
     const GameType = enumType(["SURVIVAL","CREATIVE","ADVENTURE","HARDCORE"]);
+    const DimensionBorder=enumType(["VOID","WATER","LAVA","ENDLESS_VOID","ENDLESS_WATER","ENDLESS_LAVA","BARRIER","ENDLESS_BARRIER"],
+        name=>({isEndless:()=>name.startsWith("ENDLESS_")}));
+    const DimensionLayerAnchor=enumType(["BEDROCK","TERRAIN"]);
+    // BARIER is the spelling used by Java's serialized Dimension.WallType.
+    const WallType=enumType(["BEDROCK","BARIER"]);
+    function terrainSet(ordinals) { return new HashSet(ordinals.map(i=>terrainValues[i])); }
+    function dimensionEnums(target,read,write,includeAnchors) {
+        const fields={border:DimensionBorder,wallType:WallType,roofType:WallType};
+        if (includeAnchors) {
+            fields.topLayerAnchor=DimensionLayerAnchor;
+            fields.subsurfaceLayerAnchor=DimensionLayerAnchor;
+        }
+        for (const [key,type] of Object.entries(fields)) {
+            const suffix=key[0].toUpperCase()+key.slice(1);
+            target["get"+suffix]=()=>{
+                const name=read(key);
+                return name==null ? null : type.valueOf(name);
+            };
+            target["set"+suffix]=value=>{
+                write(key,value==null && type!==DimensionLayerAnchor ? null : type.valueOf(value).name());
+            };
+        }
+    }
     const Role = enumType(["DETAIL","MASTER","CAVE_FLOOR","FLOATING_FLOOR"]);
     class Anchor {
         constructor(dim,role,invert,id) {
@@ -293,7 +317,28 @@ globalThis.print = (...args) => __print(args.join(" "));
             forestFloor: (dir,x,y) => invoke("forestFloor", String(dir), [x,y]),
             getCeilingHeight: () => invoke("getCeilingHeight"),
             getIntHeightAt: (x,y,missing=-2147483648) => invoke("getIntHeightAt",...coordinates(x,y),Number(missing)),
-            getAutoBiome: (x,y,missing=-1) => invoke("getAutoBiome",...coordinates(x,y),Number(missing)),
+            getAutoBiome(x,y,missing=-1,defaultBiome=-1) {
+                if (x instanceof Tile) return x.d.getAutoBiome(x.x*128+local(y),x.y*128+local(missing),defaultBiome);
+                return invoke("getAutoBiome",...coordinates(x,y),Number(missing));
+            },
+            getMostPrevalentBiome: (x,y,missing)=>invoke("getMostPrevalentBiome",Number(x),Number(y),Number(missing)),
+            getDistancesToEdge: (layer,r)=>heightMaps.tileCache(invoke("getDistancesToEdge",layer.index,Math.fround(r))),
+            getEdgeHeights: (layer,r)=>heightMaps.tileCache(invoke("getEdgeHeights",layer.index,Math.fround(r))),
+            getTopLayerDepth: (x,y,z)=>invoke("getTopLayerDepth",Number(x),Number(y),Number(z)),
+            getAllTerrains: ()=>terrainSet(invoke("getAllTerrains")),
+            getExtent() {
+                const r=invoke("extent");
+                return new heightMaps.Rectangle(r.lowestX,r.lowestY,r.width,r.height);
+            },
+            getSubsurfaceMaterial: ()=>terrainValues[invoke("getProperty","subsurfaceMaterial")],
+            setSubsurfaceMaterial: terrain=>invoke("setProperty","subsurfaceMaterial",terrain.name()),
+            getUndergroundBiome: ()=>invoke("getProperty","undergroundBiome"),
+            setUndergroundBiome: id=>invoke("setProperty","undergroundBiome",id==null ? null : Number(id)|0),
+            getLastViewPosition() {
+                const [x,y]=invoke("getProperty","lastViewPosition");
+                return new Point(x,y);
+            },
+            setLastViewPosition: point=>invoke("setProperty","lastViewPosition",coordinates(point)),
             getTerrainAt(x,y) {
                 const ordinal = invoke("getTerrainAt",...coordinates(x,y));
                 return ordinal == null ? null : terrainValues[ordinal];
@@ -309,7 +354,17 @@ globalThis.print = (...args) => __print(args.join(" "));
                 else invoke("clearLayer", layer.index);
             }
         };
-        for (const method of ["getHeightAt","getRawHeightAt","getWaterLevelAt","getSlope","isTilePresent"]) {
+        const read=key=>invoke("getProperty",key);
+        const write=(key,value)=>invoke("setProperty",key,value);
+        dimensionEnums(api,read,write,true);
+        for (const key of ["topLayerMinDepth","topLayerVariation","borderSize","borderLevel","gridSize",
+                "contourSeparation","gridEnabled","contoursEnabled","coverSteepTerrain"]) {
+            const suffix=key[0].toUpperCase()+key.slice(1);
+            const flag=key.endsWith("Enabled") || key==="coverSteepTerrain";
+            api[(flag?"is":"get")+suffix]=()=>read(key);
+            api["set"+suffix]=v=>write(key,flag ? Boolean(v) : Number(v)|0);
+        }
+        for (const method of ["getHeightAt","getRawHeightAt","getWaterLevelAt","getSlope","isTilePresent","isBorderTile"]) {
             api[method] = (x,y) => invoke(method,...coordinates(x,y));
         }
         for (const method of ["setHeightAt","setRawHeightAt","setTerrainAt"]) {
@@ -342,9 +397,7 @@ globalThis.print = (...args) => __print(args.join(" "));
             const [tx,ty] = coordinates(x,y);
             return api.isTilePresent(tx,ty) ? tile(tx,ty) : null;
         };
-        api.getCustomBiomes = () => readOnlyList(invoke("customBiomes").map(([id,name]) => ({
-            getId: () => id, getName: () => name
-        })));
+        bindBiomes(api,invoke);
         api.getTiles = () => readOnlyList(invoke("tileCoords").map(([x,y]) => tile(x,y)));
         api.getTileCoords = () => readOnlyList(invoke("tileCoords").map(([x,y]) => new Point(x,y)));
         dimensionIds.set(api,[world,id]);
@@ -464,6 +517,7 @@ globalThis.print = (...args) => __print(args.join(" "));
         });
     }
     function syncWorld(world) {
+        worldBiomeSync.get(world)?.();
         syncCombined(worlds.get(world));
         const packs = packState.get(world);
         if (packs) {
@@ -723,6 +777,9 @@ globalThis.print = (...args) => __print(args.join(" "));
         world.getMixedMaterial = i => { checkSlot(Number(i)); return materials[Number(i)]; };
         world.setMixedMaterial = (i,m) => { checkSlot(Number(i)); install(world,m ?? null,Number(i)+1); };
         worlds.set(world, index);
+        worldBiomeSync.set(world,()=>{
+            for (const d of dimensions.values()) biomeSync.get(d)?.();
+        });
         worldObjects.set(index, world);
         return world;
     }
@@ -1111,8 +1168,10 @@ globalThis.print = (...args) => __print(args.join(" "));
         // line process uses normal OS signal termination.
         isInterrupted: () => false,
         checkForInterrupt() { if (this.isInterrupted()) throw new Error("Interrupted"); },
-        getBiomeId: () => operation("getBiomeId", ["fromWorld","withName"], o =>
-            call("biomeId",worlds.get(o.fromWorld),o.withName)),
+        getBiomeId: () => operation("getBiomeId", ["fromWorld","withName"], o => {
+            worldBiomeSync.get(o.fromWorld)?.();
+            return call("biomeId",worlds.get(o.fromWorld),o.withName);
+        }),
         mergeWorld: () => operation("mergeWorld", [], () => {
             throw new Error("WorldPainter MergeWorldOp has no implemented merge operation");
         }),
@@ -1224,6 +1283,7 @@ globalThis.print = (...args) => __print(args.join(" "));
                 getSubsurfaceMaterial:()=>Terrain.valueOf(defaults.subsurfaceMaterial),
                 setSubsurfaceMaterial:terrain=>{ defaults.subsurfaceMaterial=terrain.name(); }
             };
+            dimensionEnums(this.terrainSettings,key=>defaults[key],(key,value)=>{defaults[key]=value;},false);
             for (const key of ["topLayerMinDepth","topLayerVariation","bottomless","populate","borderSize"])
                 configField(this.terrainSettings,defaults,key,"");
             for (const key of ["maxHeight","allowCheats","createGoodiesChest","mapFeatures","resourcesMinimumLevel",
@@ -2090,6 +2150,7 @@ globalThis.print = (...args) => __print(args.join(" "));
             return this.bitmap;
         }
         changed() {
+            this.revision=(this.revision ?? 0)+1;
             if (this.bitmap) { this.bitmap = null; heightMaps.changed(); }
         }
         getWidth() { return this.width; }
@@ -2146,6 +2207,7 @@ globalThis.print = (...args) => __print(args.join(" "));
                         if (error) throw new Error(error);
                     }
                     b.revision = (b.revision ?? 0)+1;
+                    image.revision=(image.revision ?? 0)+1;
                     image.canvas = null;
                     heightMaps.changed();
                 },
@@ -2194,14 +2256,131 @@ globalThis.print = (...args) => __print(args.join(" "));
         if (String(format).toLowerCase() !== "png") return false;
         return image.bitmap ? call("writeBitmap",image.bitmap.handle(),String(file)) : call("writePng",image.handle(),String(file));
     }};
+    class CustomBiome {
+        constructor(name,id,colour=CustomBiome.pickColour(id)) {
+            this.setName(name);
+            this.setId(id);
+            this.setColour(colour);
+            this.pattern=null;
+        }
+        static pickColour(id) {
+            const component=[0,128,192,255];
+            return component[id&3]<<16 | component[(id>>2)&3]<<8 | component[(id>>4)&3];
+        }
+        getName() { return this.name; }
+        setName(name) {
+            if (name==null) throw new TypeError("name");
+            this.name=String(name);
+        }
+        getId() { return this.id; }
+        setId(id) {
+            id=Number(id)|0;
+            if (id<40) throw new RangeError("Invalid custom biome ID");
+            this.id=id;
+        }
+        getColour() { return this.colour; }
+        setColour(colour) { this.colour=Number(colour)|0; }
+        getPattern() { return this.pattern; }
+        setPattern(pattern) {
+            if (pattern!=null && !(pattern instanceof BufferedImage)) throw new TypeError("Expected BufferedImage");
+            this.pattern=pattern ?? null;
+        }
+        static restore([name,id,colour,pattern]) {
+            // Deserialization does not run the public constructor's ID check.
+            const biome=Object.assign(Object.create(CustomBiome.prototype),{name,id,colour,pattern:null});
+            if (pattern) {
+                const [width,height,index]=pattern;
+                biome.pattern=Object.assign(Object.create(BufferedImage.prototype),{width,height,canvas:__lease(index,1)});
+            }
+            return biome;
+        }
+    }
+    // Java copies the list on get and set, but its elements remain shared.
+    // Compare canvas revisions as well as IDs to catch in-place pattern edits.
+    const biomeSync=new WeakMap();
+    function biomeSnapshot(biomes) {
+        if (biomes==null) return {rows:null,key:"null"};
+        const rows=Array.from(biomes,b=>[b.getId(),b.getName(),b.getColour(),b.getPattern()?.handle() ?? null]);
+        const key=JSON.stringify([rows,Array.from(biomes,b=>b.getPattern()?.revision ?? 0)]);
+        return {rows,key};
+    }
+    function bindBiomes(api,invoke) {
+        let list,previous;
+        function sync() {
+            if (list===undefined) return;
+            const {rows,key}=biomeSnapshot(list);
+            if (key!==previous) {
+                invoke("setCustomBiomes",rows);
+                previous=key;
+            }
+        }
+        biomeSync.set(api,sync);
+        api.getCustomBiomes=()=>{
+            if (list===undefined) {
+                list=invoke("customBiomes")?.map(CustomBiome.restore) ?? null;
+                previous=biomeSnapshot(list).key;
+            }
+            return list==null ? null : new ArrayList(list);
+        };
+        api.setCustomBiomes=values=>{
+            list=values==null ? null : Array.from(values);
+            sync();
+        };
+    }
+    const worldBiomeSync=new WeakMap();
     class CustomBiomeManager {
-        constructor() { this.biomes = new Map(); }
+        constructor() {
+            this.biomes=new ArrayList();
+            this.listeners=new ArrayList();
+        }
+        getCustomBiomes() { return this.biomes; }
+        setCustomBiomes(values) {
+            const old=Array.from(this.biomes);
+            this.biomes.clear();
+            this.biomes.addAll(values);
+            for (const b of old) this.notify("customBiomeRemoved",b);
+            for (const b of this.biomes) this.notify("customBiomeAdded",b);
+        }
+        clearCustomBiomes() { this.setCustomBiomes([]); }
+        getNextId() {
+            for (let id=40;id<256;id++) if (this.available(id)) return id;
+            return -1;
+        }
+        available(id) {
+            return !platformBindings.reservedBiomeIds.has(id) && !this.biomes.some(b=>b.getId()===id);
+        }
         addCustomBiome(parent,biome) {
-            if (this.biomes.has(biome.getId())) return false;
-            this.biomes.set(biome.getId(),biome);
+            if (!this.available(biome.getId())) return false;
+            this.biomes.add(biome);
+            this.notify("customBiomeAdded",biome);
             return true;
         }
-        getCustomBiomes() { return readOnlyList(this.biomes.values()); }
+        index(biome) {
+            const i=this.biomes.findIndex(b=>b.getId()===biome.getId());
+            if (i<0) throw new Error("There is no custom biome installed with ID "+biome.getId());
+            return i;
+        }
+        editCustomBiome(biome) {
+            this.index(biome);
+            this.notify("customBiomeChanged",biome);
+        }
+        removeCustomBiome(biome) {
+            this.biomes.remove(this.index(biome));
+            this.notify("customBiomeRemoved",biome);
+        }
+        notify(event,b) { for (const listener of this.listeners) listener[event](b); }
+        addListener(listener) {
+            if (listener==null) throw new TypeError("listener");
+            this.listeners.add(listener);
+        }
+        removeListener(listener) {
+            if (listener==null) throw new TypeError("listener");
+            this.listeners.remove(listener);
+        }
+        renderState() {
+            const {rows,key}=biomeSnapshot(this.biomes);
+            return {rows:rows.map(([id,,colour,image])=>[id,colour,image]),key};
+        }
     }
     class HardcodedColourScheme {
         getColour(material) { return call("materialColour",material.name); }
@@ -2235,7 +2414,10 @@ globalThis.print = (...args) => __print(args.join(" "));
             this.scheme = scheme;
             this.ramp = ramp;
             this.options = {zoom,transparent,contours:true,separation:10,hide:false,origin:"NORTHWEST"};
-            this.handle = __lease(call("newRenderer",dimensionIds.get(d),manager ? Array.from(manager.biomes.keys()) : [],customMaterials),2);
+            this.manager=manager;
+            const state=manager?.renderState();
+            this.biomeKey=state?.key;
+            this.handle=__lease(call("newRenderer",dimensionIds.get(d),state?.rows ?? [],customMaterials),2);
         }
         getPlatform() { return this.dimension.getWorld().getPlatform(); }
         getColourScheme() { return this.scheme; }
@@ -2248,7 +2430,10 @@ globalThis.print = (...args) => __print(args.join(" "));
         getLightOrigin() { return this.options.origin; }
         setLightOrigin(origin) { this.options.origin = String(origin); }
         renderTile(tile,image,x,y) {
-            call("renderTile",this.handle(),image.handle(),[tile.getX(),tile.getY(),x,y],this.options);
+            const state=this.manager?.renderState();
+            const changes=state?.key===this.biomeKey ? null : state.rows;
+            call("renderTile",this.handle(),image.handle(),[tile.getX(),tile.getY(),x,y],this.options,changes);
+            this.biomeKey=state?.key;
             image.changed();
         }
     }
@@ -2265,7 +2450,10 @@ globalThis.print = (...args) => __print(args.join(" "));
         ["org.pepsoft.worldpainter.GameType", GameType],
         ["org.pepsoft.worldpainter.World2", {BorderSettings}],
         ["org.pepsoft.worldpainter.World2$BorderSettings", BorderSettings],
-        ["org.pepsoft.worldpainter.Dimension", {Anchor,Role}],
+        ["org.pepsoft.worldpainter.Dimension", {Anchor,Role,Border:DimensionBorder,LayerAnchor:DimensionLayerAnchor,WallType}],
+        ["org.pepsoft.worldpainter.Dimension$Border",DimensionBorder],
+        ["org.pepsoft.worldpainter.Dimension$WallType",WallType],
+        ["org.pepsoft.worldpainter.Dimension$LayerAnchor",DimensionLayerAnchor],
         ["org.pepsoft.worldpainter.Dimension$Anchor", Anchor],
         ["org.pepsoft.worldpainter.Dimension$Role", Role],
         ["java.awt.image.BufferedImage", BufferedImage],
@@ -2275,6 +2463,7 @@ globalThis.print = (...args) => __print(args.join(" "));
         ["org.pepsoft.worldpainter.TileRenderer$LightOrigin",TileRenderer.LightOrigin],
         ["org.pepsoft.worldpainter.colourschemes.HardcodedColourScheme",HardcodedColourScheme],
         ["org.pepsoft.worldpainter.ramps.DefaultColourRamp",DefaultColourRamp],
+        ["org.pepsoft.worldpainter.biomeschemes.CustomBiome",CustomBiome],
         ["org.pepsoft.worldpainter.biomeschemes.CustomBiomeManager",CustomBiomeManager],
         ["org.pepsoft.worldpainter.operations.Filter", Filter],
         ["org.pepsoft.worldpainter.panels.CombinedFilter", CombinedFilter],

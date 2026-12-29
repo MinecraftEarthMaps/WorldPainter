@@ -9,7 +9,7 @@ use wp_slope::{
     world_io::World2,
 };
 
-pub fn biome(name: &str, world: Option<&World2>) -> Result<u8> {
+pub fn biome(name: &str, world: Option<&World2>) -> Result<i32> {
     for line in include_str!("biomes.tsv").lines() {
         let mut parts = line.split('\t');
         let id = parts.next().unwrap();
@@ -19,12 +19,13 @@ pub fn biome(name: &str, world: Option<&World2>) -> Result<u8> {
     }
     if let Some(w) = world {
         for d in w.dimensions.values() {
-            if let Some((&id, _)) = d
-                .custom_biomes
-                .iter()
-                .find(|(_, v)| v.to_lowercase() == name.to_lowercase())
-            {
-                return Ok(id);
+            let s = &w.stream;
+            for h in s.list(s.reference(d.source, "customBiomes"))? {
+                if s.text(s.reference(h, "name"))
+                    .is_some_and(|v| v.to_lowercase() == name.to_lowercase())
+                {
+                    return Ok(s.number(h, "id").ok_or("missing biome id")?.try_into()?);
+                }
             }
         }
     }
@@ -77,6 +78,20 @@ fn height_ranges<'a>(tiles: impl Iterator<Item = &'a Tile>, (min, max): (i32, i3
     json!({"raw":[lo,hi],"height":heights.map(f64::from),"integer":heights.map(|z|(f64::from(z)+0.5).floor() as i32)})
 }
 
+pub fn terrain_set<'a>(tiles: impl Iterator<Item = &'a Tile>) -> Value {
+    let mut seen = [false; 256];
+    for tile in tiles {
+        for &ordinal in tile.terrain_ordinals() {
+            seen[ordinal as usize] = true;
+        }
+    }
+    json!(seen
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &present)| present.then_some(i))
+        .collect::<Vec<_>>())
+}
+
 pub fn cell(d: &mut Dimension, method: &str, a: &Value) -> Result<Value> {
     let (x, y) = (int(&a[4])?, int(&a[5])?);
     let arg = &a[6];
@@ -87,6 +102,18 @@ pub fn cell(d: &mut Dimension, method: &str, a: &Value) -> Result<Value> {
         "getWaterLevelAt" => json!(d.water_at(x, y).unwrap_or(i32::MIN)),
         "getTerrainAt" => json!(d.terrain_at(x, y).map(|v| v.0)),
         "getSlope" => json!(f64::from(d.slope(x, y))),
+        "getTopLayerDepth" => json!(d.top_layer.depth(x, y, int(arg)?)),
+        "isBorderTile" => json!(d.border.is_border_tile(d, x, y)),
+        "tileTerrains" => terrain_set(d.tile(x, y).into_iter()),
+        "getMostPrevalentBiome" => {
+            let missing = int(arg)?;
+            if d.tile(x >> 5, y >> 5).is_none() {
+                json!(missing)
+            } else {
+                let b = d.most_prevalent_biome(x, y, u8::try_from(missing).unwrap_or(255));
+                json!(if b == 255 { missing } else { i32::from(b) })
+            }
+        }
         "getAutoBiome" => {
             let b = d.auto_biome(x, y, 255);
             json!(if b == 255 { int(arg)? } else { i32::from(b) })

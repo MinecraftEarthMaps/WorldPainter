@@ -89,6 +89,18 @@ globalThis.__heightMaps = function(call,NoiseSettings,File,BufferedImage) {
         isConstant() { return true; }
         getConstantValue() { return this.node.height; }
     }
+    class TileCacheHeightMap extends AbstractHeightMap {
+        constructor(index) {
+            super(null,{});
+            this.lease=__lease(index,4);
+            this.reader=__heightReader(index);
+            this.generation=generation;
+        }
+        getIcon() { return null; }
+    }
+    function tileCache(data) {
+        return data.index==null ? new ConstantHeightMap(data.constant) : new TileCacheHeightMap(data.index);
+    }
     class BitmapHeightMapBuilder {
         constructor() { this.channel = 0; this.repeat = false; }
         withName(name) { this.name = name; return this; }
@@ -317,5 +329,5 @@ globalThis.__heightMaps = function(call,NoiseSettings,File,BufferedImage) {
         types.set(prefix+"BitmapHeightMap$BitmapHeightMapBuilder",BitmapHeightMapBuilder);
         types.set(prefix+"TransformingHeightMap$TransformingHeightMapBuilder",TransformingHeightMapBuilder);
     }
-    return {register,BitmapHeightMap,changed() { generation++; }};
+    return {register,Rectangle,BitmapHeightMap,tileCache,changed() { generation++; }};
 };

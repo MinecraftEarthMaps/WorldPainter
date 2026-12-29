@@ -202,7 +202,10 @@ impl Maps {
                 )
             }
         };
+        Ok(self.store(map))
+    }
+    pub fn store(&mut self, map: Heights) -> usize {
         self.0.push(Some(Arc::new(map)));
-        Ok(self.0.len() - 1)
+        self.0.len() - 1
     }
 }

@@ -20,6 +20,12 @@ class ScriptCatalog {
         Path dir = Path.of(args[0]);
         var catalog = new LinkedHashMap<String,Object>();
         catalog.put("build", org.pepsoft.worldpainter.Version.BUILD);
+        var reserved = new ArrayList<Integer>();
+        var names = org.pepsoft.worldpainter.biomeschemes.Minecraft1_17Biomes.BIOME_NAMES;
+        for (int i=0; i<=org.pepsoft.worldpainter.biomeschemes.Minecraft1_17Biomes.HIGHEST_BIOME_ID; i++) {
+            if (names[i] != null) reserved.add(i);
+        }
+        catalog.put("reservedBiomeIds",reserved);
         catalog.put("capabilities", Platform.Capability.values());
         var generators = new LinkedHashMap<String,String>();
         for (var generator : Generator.values()) generators.put(generator.name(), generator.getDisplayName());

@@ -145,8 +145,15 @@ impl World2 {
             ("borderSize", Number(config.border_size.into())),
             ("subsurfaceMaterial", Ref(subsurface)),
         ];
-        for key in ["layerSettings", "border", "wallType", "roofType"] {
-            fields.push((key, Ref(s.reference(defaults, key))));
+        fields.push(("layerSettings", Ref(s.reference(defaults, "layerSettings"))));
+        for (key, value) in [
+            ("border", config.border),
+            ("wallType", config.wall_type),
+            ("roofType", config.roof_type),
+        ] {
+            if let Some(name) = value {
+                fields.push((key, Ref(s.text_node(&name))));
+            }
         }
         let dim = s.object("org.pepsoft.worldpainter.Dimension", &fields);
         let mut layers = Layers::new();
@@ -192,6 +199,14 @@ impl World2 {
             .checked_add(height - 1)
             .ok_or("image exceeds coordinate range")?;
         world.spawn = [x0 + width / 2, y0 + height / 2];
+        let view = world.stream.object(
+            "java.awt.Point",
+            &[
+                ("x", Number(world.spawn[0].into())),
+                ("y", Number(world.spawn[1].into())),
+            ],
+        );
+        world.stream.set_field(dim, "lastViewPosition", Ref(view))?;
         let from = options.from_levels.unwrap_or([0, 255]);
         let ratio = (levels[1] as f64 - levels[0] as f64) / (from[1] as f64 - from[0] as f64);
 

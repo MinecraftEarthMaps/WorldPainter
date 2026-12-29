@@ -473,8 +473,8 @@ impl Host {
             "newRenderer" => {
                 let (id, dim) = serde_json::from_value(a[1].clone())?;
                 let world = self.worlds.get(id).ok_or("missing world")?;
-                let biomes: Vec<u8> = serde_json::from_value(a[2].clone())?;
-                let mut renderer = super::preview::Renderer::new(id, dim, world, &biomes)?;
+                let mut renderer = super::preview::Renderer::new(id, dim, world)?;
+                renderer.update_biomes(serde_json::from_value(a[2].clone())?, &self.images)?;
                 for (i, m) in a[3]
                     .as_array()
                     .ok_or("missing terrain registry")?
@@ -492,6 +492,9 @@ impl Host {
                     .get_mut(index(&a[1])?)
                     .and_then(Option::as_mut)
                     .ok_or("missing renderer")?;
+                if !a[5].is_null() {
+                    renderer.update_biomes(serde_json::from_value(a[5].clone())?, &self.images)?;
+                }
                 let image = self
                     .images
                     .get_mut(index(&a[2])?)
@@ -1087,6 +1090,8 @@ impl Host {
                         | "setLayerValueAt"
                         | "getBitLayerCount"
                         | "getDistanceToEdge"
+                        | "getDistancesToEdge"
+                        | "getEdgeHeights"
                 ) {
                     Some(self.bind_layer(wi, index(&a[4])?)?)
                 } else {
@@ -1109,6 +1114,18 @@ impl Host {
                 let world = self.worlds.get_mut(wi).ok_or("unknown world")?;
                 let anchor: Anchor = serde_json::from_value(a[2].clone())?;
                 match method {
+                    "getDistancesToEdge" | "getEdgeHeights" => {
+                        let map = world.script_edge_map(
+                            &anchor,
+                            layer.ok_or("missing layer")?,
+                            serde_json::from_value(a[5].clone())?,
+                            method == "getEdgeHeights",
+                        )?;
+                        return Ok(match map {
+                            wp_slope::Heights::Constant(height) => json!({"constant":height}),
+                            map => json!({"index":self.height_maps.store(map)}),
+                        });
+                    }
                     "getLayersAt" | "tileLayers" | "getAllLayers" => {
                         let d = &world
                             .dimensions
@@ -1157,6 +1174,39 @@ impl Host {
                             Ok(Value::Array(entries))
                         };
                     }
+                    "setCustomBiomes" => {
+                        let values: Option<Vec<(i32, String, i32, Option<usize>)>> =
+                            serde_json::from_value(a[4].clone())?;
+                        let biomes = values
+                            .map(|entries| {
+                                entries
+                                    .into_iter()
+                                    .map(|(id, name, colour, image)| {
+                                        let pattern = image
+                                            .map(|i| -> Result<_> {
+                                                let mut bytes = Vec::new();
+                                                self.images
+                                                    .get(i)
+                                                    .and_then(Option::as_ref)
+                                                    .ok_or("missing biome pattern")?
+                                                    .encode_png(&mut bytes)?;
+                                                Ok(bytes)
+                                            })
+                                            .transpose()?;
+                                        Ok(wp_slope::world_io::custom_biomes::CustomBiome {
+                                            id,
+                                            name,
+                                            colour,
+                                            pattern,
+                                        })
+                                    })
+                                    .collect::<Result<Vec<_>>>()
+                            })
+                            .transpose()?;
+                        world.set_custom_biomes(&anchor, biomes)?;
+                        return Ok(Value::Null);
+                    }
+                    "getProperty" => return world.dimension_property(&anchor, string(&a[4])?),
                     "setProperty" => {
                         world.set_dimension_property(&anchor, string(&a[4])?, &a[5])?;
                         return Ok(Value::Null);
@@ -1230,12 +1280,30 @@ impl Host {
                     "getMinecraftSeed" => return Ok(json!(project.minecraft_seed.to_string())),
                     "setMinecraftSeed" => project.minecraft_seed = string(&a[4])?.parse()?,
                     "customBiomes" => {
-                        return Ok(json!(project
-                            .custom_biomes
-                            .iter()
-                            .map(|(&id, name)| (id, name))
-                            .collect::<Vec<_>>()))
+                        let s = &world.stream;
+                        let list = s.reference(project.source, "customBiomes");
+                        if list == Handle::default() {
+                            return Ok(Value::Null);
+                        }
+                        let mut values = Vec::new();
+                        for h in s.list(list)? {
+                            let pattern = if let Some(image) = super::preview::pattern(s, h)? {
+                                self.images
+                                    .push(Some(super::canvas::Canvas::from_rgba(&image)?));
+                                Some((image.width(), image.height(), self.images.len() - 1))
+                            } else {
+                                None
+                            };
+                            values.push(json!([
+                                s.text(s.reference(h, "name")),
+                                s.number(h, "id"),
+                                s.number(h, "colour"),
+                                pattern
+                            ]));
+                        }
+                        return Ok(Value::Array(values));
                     }
+                    "getAllTerrains" => return Ok(super::dimension::terrain_set(d.tiles())),
                     "tileCoords" => {
                         return Ok(json!(d.tiles().map(|t| [t.x, t.y]).collect::<Vec<_>>()))
                     }

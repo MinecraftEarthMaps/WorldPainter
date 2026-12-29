@@ -33,6 +33,42 @@ impl Border {
     pub(crate) fn export_radius(&self) -> i32 {
         self.size + i32::from(!self.endless && self.wall.is_some())
     }
+    pub(crate) fn configured_size(s: &Stream, h: Handle) -> i32 {
+        match s.int(h, "borderSize", 0) {
+            0 if s.int(h, "wpVersion", 0) < 1 => 2,
+            n => n,
+        }
+    }
+    pub(crate) fn wall_type(s: &Stream, h: Handle) -> Option<&str> {
+        if s.int(h, "wpVersion", 0) < 5 && s.int(h, "bedrockWall", 0) != 0 {
+            Some("BEDROCK")
+        } else {
+            match s.string_field(h, "wallType") {
+                Some("BARRIER") => Some("BARIER"),
+                name => name,
+            }
+        }
+    }
+    pub(crate) fn level(&self) -> i32 {
+        self.level
+    }
+    pub fn is_border_tile(&self, d: &Dimension, x: i32, y: i32) -> bool {
+        if self.kind.is_none() || d.tile(x, y).is_some() {
+            return false;
+        }
+        if self.endless {
+            return true;
+        }
+        // The Java ring search is a square in tile coordinates. Query the
+        // ordered tile index directly, including holes within the dimension.
+        let r = self.size;
+        d.tiles_in(
+            [x.saturating_sub(r), y.saturating_sub(r)],
+            [x.saturating_add(r), y.saturating_add(r)],
+        )
+        .next()
+        .is_some()
+    }
     pub(crate) fn load(s: &Stream, h: Handle) -> Result<Self> {
         let name = s.string_field(h, "border").unwrap_or("");
         let endless = name.starts_with("ENDLESS_");
@@ -45,15 +81,11 @@ impl Border {
             _ => return Err("unknown border type".into()),
         };
         let size = if kind.is_some() && !endless {
-            match s.int(h, "borderSize", 0) {
-                0 if s.int(h, "wpVersion", 0) < 1 => 2,
-                n => n.max(0),
-            }
+            Self::configured_size(s, h).max(0)
         } else {
             0
         };
-        let wall = match s.string_field(h, "wallType") {
-            _ if s.int(h, "wpVersion", 0) < 5 && s.int(h, "bedrockWall", 0) != 0 => Some("bedrock"),
+        let wall = match Self::wall_type(s, h) {
             Some("BEDROCK") => Some("bedrock"),
             Some("BARIER" | "BARRIER") => Some("barrier"),
             _ => None,

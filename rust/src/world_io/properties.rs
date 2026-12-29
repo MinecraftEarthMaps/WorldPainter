@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! World2 and BorderSettings fields shared by the script host, WorldIO and export.
 use super::*;
+use crate::border::Border;
 use crate::object_stream::Field::{Float, Number, Ref};
 use serde_json::{json, Value};
 
@@ -136,23 +137,123 @@ impl World2 {
         }
         Ok(())
     }
+    pub fn dimension_property(&self, a: &Anchor, key: &str) -> Result<Value> {
+        let p = self.dimensions.get(a).ok_or("missing dimension")?;
+        let (s, h, d) = (&self.stream, p.source, &p.dimension);
+        let anchor = |relative| if relative { "TERRAIN" } else { "BEDROCK" };
+        Ok(match key {
+            "lastViewPosition" => {
+                let point = s.reference(h, key);
+                json!([s.int(point, "x", 0), s.int(point, "y", 0)])
+            }
+            "subsurfaceMaterial" => json!(d.subsurface.0),
+            "topLayerMinDepth" => json!(d.top_layer.minimum),
+            "topLayerVariation" => json!(d.top_layer.variation),
+            "coverSteepTerrain" => json!(d.top_layer.cover_steep_terrain),
+            "topLayerAnchor" => json!(anchor(d.top_relative)),
+            "subsurfaceLayerAnchor" => json!(anchor(d.subsurface_relative)),
+            "undergroundBiome" => json!(d.underground_biome),
+            "border" => json!(s.string_field(h, key)),
+            "borderLevel" => json!(d.border.level()),
+            "borderSize" => json!(Border::configured_size(s, h)),
+            "wallType" => json!(Border::wall_type(s, h)),
+            "roofType" => json!(s.roof_type(h)),
+            "gridSize" => json!(s.int(h, key, 128)),
+            "contourSeparation" => json!(s.int(h, key, 10)),
+            "gridEnabled" | "contoursEnabled" => {
+                json!(s.int(h, key, i32::from(key == "contoursEnabled")) != 0)
+            }
+            _ => return Err("unknown dimension property".into()),
+        })
+    }
     pub fn set_dimension_property(&mut self, a: &Anchor, key: &str, value: &Value) -> Result<()> {
         let p = self.dimensions.get_mut(a).ok_or("missing dimension")?;
-        match key {
-            "name" => {
-                let name = self
-                    .stream
-                    .append_node(Node::Text(value.as_str().ok_or("name required")?.into()));
-                self.stream.set_field(p.source, key, Ref(name))?;
+        let (s, h, d) = (&mut self.stream, p.source, &mut p.dimension);
+        let integer = || serde_json::from_value::<i32>(value.clone());
+        let flag = || value.as_bool().ok_or("boolean required");
+        let text = || value.as_str().ok_or("string required");
+        // Dimension fields have a serialized representation and an editable
+        // export representation. Keep both current for save and export.
+        let field = match key {
+            "lastViewPosition" => {
+                let [x, y]: [i32; 2] = serde_json::from_value(value.clone())?;
+                Ref(s.object(
+                    "java.awt.Point",
+                    &[("x", Number(x.into())), ("y", Number(y.into()))],
+                ))
             }
-            "scale" => self.stream.set_field(
-                p.source,
-                key,
-                Float(value.as_f64().ok_or("scale required")? as f32 as f64),
-            )?,
-            "bottomless" => p.dimension.bottomless = value.as_bool().ok_or("boolean required")?,
-            "ceilingHeight" => p.ceiling_height = serde_json::from_value(value.clone())?,
+            "name" => Ref(s.text_node(text()?)),
+            "scale" => Float(value.as_f64().ok_or("scale required")? as f32 as f64),
+            "bottomless" => {
+                d.bottomless = flag()?;
+                Number(d.bottomless.into())
+            }
+            "ceilingHeight" => {
+                p.ceiling_height = integer()?;
+                Number(p.ceiling_height.into())
+            }
+            "subsurfaceMaterial" => {
+                let name = text()?;
+                d.subsurface = Terrain::from_enum_name(name).ok_or("unknown terrain")?;
+                Ref(s.text_node(name))
+            }
+            "topLayerMinDepth" | "topLayerVariation" => {
+                let n = integer()?;
+                if key == "topLayerMinDepth" {
+                    d.top_layer.minimum = n
+                } else {
+                    d.top_layer.variation = n
+                }
+                Number(n.into())
+            }
+            "coverSteepTerrain" => {
+                d.top_layer.cover_steep_terrain = flag()?;
+                Number(d.top_layer.cover_steep_terrain.into())
+            }
+            "topLayerAnchor" | "subsurfaceLayerAnchor" => {
+                let relative = match text()? {
+                    "TERRAIN" => true,
+                    "BEDROCK" => false,
+                    _ => return Err("invalid layer anchor".into()),
+                };
+                if key == "topLayerAnchor" {
+                    d.top_relative = relative
+                } else {
+                    d.subsurface_relative = relative
+                }
+                Ref(s.text_node(text()?))
+            }
+            "undergroundBiome" => {
+                d.underground_biome = serde_json::from_value(value.clone())?;
+                Ref(d
+                    .underground_biome
+                    .map(|id| s.boxed_int(id.into()))
+                    .unwrap_or_default())
+            }
+            "gridSize" | "contourSeparation" | "borderLevel" | "borderSize" => {
+                Number(integer()?.into())
+            }
+            "gridEnabled" | "contoursEnabled" => Number(flag()?.into()),
+            "wallType" | "roofType" | "border" => {
+                if key != "border" {
+                    let legacy = if key == "wallType" {
+                        "bedrockWall"
+                    } else {
+                        "darkLevel"
+                    };
+                    s.set_field(h, legacy, Number(0))?;
+                }
+                Ref(if value.is_null() {
+                    Handle::default()
+                } else {
+                    s.text_node(text()?)
+                })
+            }
             _ => return Err("unknown dimension property".into()),
+        };
+        s.set_field(h, key, field)?;
+        if matches!(key, "border" | "wallType" | "borderLevel" | "borderSize") {
+            d.border = Border::load(s, h)?;
         }
         Ok(())
     }

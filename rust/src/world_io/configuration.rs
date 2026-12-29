@@ -24,6 +24,9 @@ pub struct ImportDefaults {
     pub bottomless: bool,
     pub populate: bool,
     pub border_size: i32,
+    pub border: Option<String>,
+    pub wall_type: Option<String>,
+    pub roof_type: Option<String>,
 }
 
 impl ImportDefaults {
@@ -78,7 +81,10 @@ impl ImportDefaults {
             top_layer_variation: s.int(d, "topLayerVariation", 4),
             bottomless: s.int(d, "bottomless", 0) != 0,
             populate: s.int(d, "populate", 0) != 0,
-            border_size: s.int(d, "borderSize", 2),
+            border_size: crate::border::Border::configured_size(s, d),
+            border: s.string_field(d, "border").map(str::to_owned),
+            wall_type: crate::border::Border::wall_type(s, d).map(str::to_owned),
+            roof_type: s.roof_type(d).map(str::to_owned),
         }
     }
 }

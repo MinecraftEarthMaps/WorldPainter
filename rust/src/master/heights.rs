@@ -11,6 +11,12 @@ use std::sync::Arc;
 
 pub trait HeightRaster: Send + Sync {
     fn dimensions(&self) -> Option<[i32; 2]>;
+    fn extent(&self) -> Option<[i32; 4]> {
+        self.dimensions().map(|[w, h]| [0, 0, w, h])
+    }
+    fn sample_scaled(&self, x: f32, y: f32) -> f64 {
+        self.sample(x as i32, y as i32)
+    }
     fn sample(&self, x: i32, y: i32) -> f64;
     fn colour(&self, x: i32, y: i32) -> crate::anvil::Result<u32>;
     fn range(&self) -> [f64; 2];
@@ -241,6 +247,7 @@ impl Heights {
         let eval = |map: &Self| map.at(x, y, integer);
         let point = |map: &Self, a: f32, b: f32| map.at(a as f64, b as f64, false);
         match self {
+            Self::Raster(b) if !integer => b.sample_scaled(x as f32, y as f32),
             Self::Raster(b) => b.sample(x as i32, y as i32),
             Self::Constant(h) => *h,
             Self::Binary(op, a, b) => op(eval(a), eval(b)),
@@ -472,10 +479,7 @@ impl Heights {
     /// WorldPainter's finite extent, or None for a map defined everywhere.
     pub fn extent(&self) -> Option<[i32; 4]> {
         match self {
-            Self::Raster(b) => {
-                let [w, h] = b.dimensions()?;
-                Some([0, 0, w, h])
-            }
+            Self::Raster(b) => b.extent(),
             Self::Slope(base, _) | Self::Displacement(base, ..) => base.extent(),
             Self::Bicubic(_, [w, h], _) if *w >= 0 => Some([0, 0, *w, *h]),
             Self::Binary(_, a, b) | Self::Product(a, b) => match (a.extent(), b.extent()) {

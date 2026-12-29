@@ -125,7 +125,25 @@ impl Canvas {
         [c(0), c(1), c(2), a as u8]
     }
     pub fn write(&self, path: &str) -> Result<()> {
-        let mut out = BufWriter::new(File::create(path)?);
+        self.encode_png(BufWriter::new(File::create(path)?))
+    }
+    pub fn from_rgba(image: &image::RgbaImage) -> Result<Self> {
+        let mut canvas = Self::new(image.width() as usize, image.height() as usize)?;
+        canvas
+            .pixels
+            .as_flattened_mut()
+            .copy_from_slice(image.as_raw());
+        Ok(canvas)
+    }
+    pub fn rgba(&self) -> image::RgbaImage {
+        image::RgbaImage::from_raw(
+            self.width as u32,
+            self.height as u32,
+            self.pixels.as_flattened().to_vec(),
+        )
+        .unwrap()
+    }
+    pub fn encode_png(&self, mut out: impl Write) -> Result<()> {
         let mut enc = png::Encoder::new(&mut out, self.width as u32, self.height as u32);
         enc.set_color(png::ColorType::Rgba);
         enc.set_depth(png::BitDepth::Eight);

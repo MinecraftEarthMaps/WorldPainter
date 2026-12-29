@@ -36,7 +36,7 @@ fn light(rgb: u32, [west, east, north, south]: [i32; 4], origin: &str) -> u32 {
     let amount = (delta * 32 + 256).max(0) as u32;
     channels(|s| ((rgb >> s & 255) * amount >> 8).min(255))
 }
-fn pattern(s: &Stream, h: Handle) -> Result<Option<image::RgbaImage>> {
+pub(super) fn pattern(s: &Stream, h: Handle) -> Result<Option<image::RgbaImage>> {
     if let Node::PrimitiveArray(b'B', bytes, _) = s.node(s.reference(h, "storedPattern")) {
         return Ok(Some(
             image::load_from_memory_with_format(bytes, image::ImageFormat::Png)?.into_rgba8(),
@@ -116,14 +116,14 @@ pub struct Renderer {
     materials: HashMap<&'static str, u32>,
     fixed: HashMap<Terrain, u32>,
     biomes: Vec<Option<(u32, [u16; 16])>>,
-    custom_biomes: HashMap<u8, Paint>,
+    custom_biomes: HashMap<u8, (u32, Option<image::RgbaImage>)>,
     annotations: [u32; 16],
     trees: Vec<(u64, u32)>,
     paints: BTreeMap<Layer, Paint>,
     absent: Option<Layer>,
 }
 impl Renderer {
-    pub fn new(world: usize, anchor: Anchor, w: &World2, custom: &[u8]) -> Result<Self> {
+    pub fn new(world: usize, anchor: Anchor, w: &World2) -> Result<Self> {
         let project = w.dimensions.get(&anchor).ok_or("missing dimension")?;
         let palette = NamedPalette::new(project.dimension.seed());
         let mut r = Self {
@@ -163,15 +163,6 @@ impl Renderer {
             }
         }
         let s = &w.stream;
-        for h in s.list(s.reference(project.source, "customBiomes"))? {
-            if let Some(id) = s
-                .number(h, "id")
-                .map(|v| v as u8)
-                .filter(|i| custom.contains(i))
-            {
-                r.custom_biomes.insert(id, Paint::load(s, h)?);
-            }
-        }
         for &(layer, h) in w.layers.values() {
             if s.class_name(h)
                 .is_some_and(|n| n.ends_with(".NotPresentBlock"))
@@ -182,6 +173,27 @@ impl Renderer {
             }
         }
         Ok(r)
+    }
+    pub fn update_biomes(
+        &mut self,
+        biomes: Vec<(i32, i32, Option<usize>)>,
+        images: &[Option<Canvas>],
+    ) -> Result<()> {
+        self.custom_biomes.clear();
+        for (id, colour, pattern) in biomes {
+            let Ok(id) = u8::try_from(id) else { continue };
+            let image = pattern
+                .map(|i| {
+                    images
+                        .get(i)
+                        .and_then(Option::as_ref)
+                        .map(Canvas::rgba)
+                        .ok_or("missing biome image")
+                })
+                .transpose()?;
+            self.custom_biomes.insert(id, (colour as u32, image));
+        }
+        Ok(())
     }
     pub fn register(
         &mut self,
@@ -233,11 +245,8 @@ impl Renderer {
                     },
                 );
             }
-            if let Some(b) = self.custom_biomes.get(&v) {
-                let (c, a) = b
-                    .pattern
-                    .as_ref()
-                    .map_or((b.colour, 255), |p| pixel(p, x, y));
+            if let Some((colour, pattern)) = self.custom_biomes.get(&v) {
+                let (c, a) = pattern.as_ref().map_or((*colour, 255), |p| pixel(p, x, y));
                 if a != 0 {
                     return half(rgb, c);
                 }

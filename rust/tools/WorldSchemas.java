@@ -20,6 +20,7 @@ class WorldSchemas {
             out = stream;
             for (Class<?> c : new Class<?>[] {HashMap.class, LinkedHashMap.class, LinkedHashSet.class, TreeMap.class, ArrayList.class, BitSet.class, Date.class,
                     WorldExportSettings.class, World2.BorderSettings.class, GameType.class, Dimension.Anchor.class, Dimension.Role.class,
+                    Dimension.Border.class, Dimension.WallType.class, Dimension.LayerAnchor.class,
                     UUID.class, File.class, Serializable[].class, Integer.class, Float.class, Terrain.class, Boolean.class, java.awt.Point.class, javax.vecmath.Point3i.class,
                     byte[].class, short[].class, int[].class, long[].class, double[].class, Object[].class,
                     MixedMaterial[].class, MixedMaterial.Row[].class, Terrain[].class,
@@ -27,7 +28,7 @@ class WorldSchemas {
                     org.pepsoft.worldpainter.layers.plants.PlantLayer.PlantSettings[].class}) {
                 emit(c.getName(), c);
             }
-            for (String name : ("World2 Dimension Tile NoiseSettings history.HistoryEntry MixedMaterial MixedMaterial$Row MixedMaterial$Mode "
+            for (String name : ("biomeschemes.CustomBiome World2 Dimension Tile NoiseSettings history.HistoryEntry MixedMaterial MixedMaterial$Row MixedMaterial$Mode "
                     + "layers.Layer$DataSize layers.CombinedLayer layers.plants.PlantLayer layers.plants.PlantLayer$PlantSettings "
                     + "layers.groundcover.GroundCoverLayer layers.groundcover.GroundCoverLayer$LayerAnchor "
                     + "layers.groundcover.GroundCoverLayer$EdgeShape layers.Bo2Layer layers.bo2.Bo2ObjectTube layers.bo2.Schematic "
@@ -71,6 +72,7 @@ class WorldSchemas {
             for (var step : WorldExportSettings.Step.values()) emit("step." + step.name(), step);
             emit("surface",Dimension.Anchor.NORMAL_DETAIL);
             emit("bedrock",Dimension.LayerAnchor.BEDROCK);
+            emit("terrainAnchor",Dimension.LayerAnchor.TERRAIN);
             emit("subsurface",Terrain.STONE_MIX);
             emit("factory",TileFactoryFactory.createNoiseTileFactory(0L,Terrain.GRASS,-64,320,58,62,false,true,20,1.0));
             emit("generator",new org.pepsoft.minecraft.SeededGenerator(Generator.DEFAULT,0L));

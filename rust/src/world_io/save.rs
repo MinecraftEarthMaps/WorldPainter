@@ -250,17 +250,23 @@ impl Graph {
             }
             let attributes = self.map(vec![])?;
             let overlays = self.list(vec![])?;
+            if self.s.reference(h, "lastViewPosition") == Handle::default() {
+                self.s.set_field(h, "lastViewPosition", Ref(spawn))?;
+            }
             let anchor = self.get("surface")?;
-            let bedrock = self.get("bedrock")?;
+            for (key, relative) in [
+                ("topLayerAnchor", d.top_relative),
+                ("subsurfaceLayerAnchor", d.subsurface_relative),
+            ] {
+                let anchor = self.get(if relative { "terrainAnchor" } else { "bedrock" })?;
+                self.s.set_field(h, key, Ref(anchor))?;
+            }
             for (k, v) in [
                 ("tileFactory", factory),
                 ("name", name),
                 ("managedAttributes", attributes),
                 ("overlays", overlays),
                 ("anchor", anchor),
-                ("topLayerAnchor", bedrock),
-                ("subsurfaceLayerAnchor", bedrock),
-                ("lastViewPosition", spawn),
             ] {
                 self.s.set_field(h, k, Ref(v))?;
             }

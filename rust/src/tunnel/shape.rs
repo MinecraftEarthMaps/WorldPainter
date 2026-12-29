@@ -264,21 +264,45 @@ struct WallTile {
 impl WallTile {
     fn bake(shape: &Shape, d: &Dimension, tx: i32, ty: i32) -> Self {
         let r = shape.floor.wall.max(shape.roof.wall);
-        let (ox, oy) = (tx * 128, ty * 128);
-        let mut distance = vec![r as f32; 128 * 128];
-        let floor = shape.custom.as_ref().filter(|_| {
+        let floor = shape.custom.as_deref().filter(|_| {
             shape.floating && shape.roof.mode == Mode::Fixed && !matches!(shape.edge, Edge::Sheer)
         });
+        Self::bake_layer(d, shape.layer, (tx, ty), r as f32, floor, true)
+    }
+    fn bake_layer(
+        d: &Dimension,
+        layer: Layer,
+        (tx, ty): (i32, i32),
+        limit: f32,
+        floor: Option<&Dimension>,
+        distances: bool,
+    ) -> Self {
+        let r = limit.ceil() as i32;
+        let (ox, oy) = (tx << 7, ty << 7);
+        let mut distance = if distances {
+            vec![limit; 128 * 128]
+        } else {
+            vec![]
+        };
         let mut height = floor.map(|_| vec![d.build_limits().0 as f32; 128 * 128]);
-        if r == 0 {
+        if r == 0 && distances {
             return Self { distance, height };
         }
-        let painted =
-            |i: i32, j: i32| d.value(shape.layer, ox.wrapping_add(i), oy.wrapping_add(j)) != 0;
+        // Most probes stay on the current tile. Resolve it once, retaining
+        // dimension lookup for seam pixels and lazily generated tiles.
+        let centre = d.tile(tx, ty);
+        let painted = |i: i32, j: i32| {
+            if let Some(tile) = centre {
+                if (0..128).contains(&i) && (0..128).contains(&j) {
+                    return tile.value(layer, i as usize, j as usize) != 0;
+                }
+            }
+            d.value(layer, ox.wrapping_add(i), oy.wrapping_add(j)) != 0
+        };
         for i in -r..=127i32.saturating_add(r) {
             for j in -r..=127i32.saturating_add(r) {
                 let inside = painted(i, j);
-                if inside && floor.is_none() {
+                if (inside && floor.is_none()) || (!inside && !distances) {
                     continue;
                 }
                 if ![
@@ -334,5 +358,120 @@ impl Walls {
             .or_insert_with(|| WallTile::bake(shape, d, key.0, key.1));
         let i = ((x & 127) + 128 * (y & 127)) as usize;
         (tile.distance[i], tile.height.as_ref().map_or(0., |h| h[i]))
+    }
+}
+
+// TileCacheHeightMap has a finite, potentially negative origin and no data
+// for holes in the tile grid. Retain only the tiles which contain the layer.
+struct TileCache {
+    tiles: BTreeMap<(i32, i32), Vec<f32>>,
+    extent: [i32; 4],
+    limit: f32,
+}
+impl crate::HeightRaster for TileCache {
+    fn dimensions(&self) -> Option<[i32; 2]> {
+        Some([self.extent[2], self.extent[3]])
+    }
+    fn extent(&self) -> Option<[i32; 4]> {
+        Some(self.extent)
+    }
+    fn range(&self) -> [f64; 2] {
+        [0., self.limit.into()]
+    }
+    fn sample(&self, x: i32, y: i32) -> f64 {
+        self.tiles
+            .get(&(x >> 7, y >> 7))
+            .map_or(0., |v| v[((x & 127) + 128 * (y & 127)) as usize] as f64)
+    }
+    fn sample_scaled(&self, x: f32, y: f32) -> f64 {
+        let round = |n: f32| (f64::from(n) + 0.5).floor() as i32;
+        self.sample(round(x), round(y))
+    }
+    fn colour(&self, x: i32, y: i32) -> Result<u32> {
+        Ok((self.sample(x, y).round().clamp(0., 255.) as u32) * 0x010101)
+    }
+}
+
+impl World2 {
+    pub fn script_edge_map(
+        &self,
+        anchor: &Anchor,
+        layer: Layer,
+        limit: f32,
+        heights: bool,
+    ) -> Result<crate::Heights> {
+        use crate::{tile::DataSize, Heights};
+        if !limit.is_finite() || limit < 0. || limit.ceil() >= i32::MAX as f32 {
+            return Err("invalid edge distance".into());
+        }
+        let d = &self
+            .dimensions
+            .get(anchor)
+            .ok_or("missing dimension")?
+            .dimension;
+        let mut tiles = BTreeMap::new();
+        let (mut lx, mut hx, mut ly, mut hy) = (i32::MAX, i32::MIN, i32::MAX, i32::MIN);
+        for tile in d.tiles().filter(|t| t.layers().any(|l| l == layer)) {
+            lx = lx.min(tile.x);
+            hx = hx.max(tile.x);
+            ly = ly.min(tile.y);
+            hy = hy.max(tile.y);
+            tiles.insert((tile.x, tile.y), vec![]);
+        }
+        if tiles.is_empty() {
+            return Ok(Heights::Constant(if heights {
+                d.build_limits().0 as f64
+            } else {
+                0.
+            }));
+        }
+        if !matches!(layer.size, DataSize::Bit | DataSize::BitPerChunk) {
+            return Err("Layer is not bit sized".into());
+        }
+        let floor = if heights {
+            let s = &self.stream;
+            let (_, h) = self
+                .layers
+                .values()
+                .copied()
+                .find(|(key, _)| *key == layer)
+                .ok_or("missing tunnel layer")?;
+            let floating =
+                s.int(h, "wpVersion", 0) >= 4 && s.string_field(h, "mode") == Some("FLOATING");
+            let a = Anchor {
+                role: if floating {
+                    "FLOATING_FLOOR"
+                } else {
+                    "CAVE_FLOOR"
+                }
+                .into(),
+                id: s.int(s.reference(h, "floorDimensionId"), "value", -1),
+                ..anchor.clone()
+            };
+            Some(
+                &self
+                    .dimensions
+                    .get(&a)
+                    .ok_or("missing tunnel floor dimension")?
+                    .dimension,
+            )
+        } else {
+            None
+        };
+        for (&coords, values) in &mut tiles {
+            let cache = WallTile::bake_layer(d, layer, coords, limit, floor, !heights);
+            *values = cache.height.unwrap_or(cache.distance);
+        }
+        let extent = [
+            lx << 7,
+            ly << 7,
+            hx.wrapping_sub(lx).wrapping_add(1) << 7,
+            hy.wrapping_sub(ly).wrapping_add(1) << 7,
+        ];
+        Ok(Heights::Raster(Arc::new(TileCache {
+            tiles,
+            extent,
+            limit,
+        })))
     }
 }

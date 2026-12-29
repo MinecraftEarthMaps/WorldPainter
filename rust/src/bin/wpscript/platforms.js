@@ -123,5 +123,5 @@ globalThis.__platformBindings = function(call,enumType,GameType,Role,AttributeKe
                 "Platform$Capability":Capability,"plugins.PlatformManager":{getInstance:()=>manager}}))
             types.set("org.pepsoft.worldpainter."+name,type);
     }
-    return {register,platforms,Platform,DefaultPlugin,Capability,Constants};
+    return {register,platforms,Platform,DefaultPlugin,Capability,Constants,reservedBiomeIds:new Set(catalog.reservedBiomeIds)};
 };

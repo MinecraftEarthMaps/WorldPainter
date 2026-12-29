@@ -181,7 +181,7 @@ impl Tile {
             Elevations::Tall { water, .. } => water[i] = raw as u16,
         }
     }
-    pub(crate) fn terrain_ordinals(&self) -> &[u8] {
+    pub fn terrain_ordinals(&self) -> &[u8] {
         &self.terrain
     }
     pub fn terrain(&self, x: usize, y: usize) -> u8 {
