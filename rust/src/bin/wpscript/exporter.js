@@ -174,6 +174,7 @@ globalThis.__exporterBindings=function({call,types,enumType,HashMap,fixedSet,wra
     }
     types.set("org.pepsoft.worldpainter.platforms.JavaPlatformProvider",JavaPlatformProvider);
     const provider=new JavaPlatformProvider();
+    manager.createChunk=(platform,x,z,min,max)=>manager.getPlatformProvider(platform).createChunk(platform,x,z,min,max);
     manager.getPlatformProvider=platform=>manager.getAllPlatforms().contains(platform)?provider:null;
     manager.getExporter=(world,settings)=>provider.getExporter(world,settings);
     return (world,dir)=>{

@@ -306,6 +306,19 @@ per-block `NotPresentBlock` mask and preserve the chunk-level `NotPresent`
 flags. The helper follows WPCore's unsupported-operation behavior for the
 `SMOOTH` floating bottom shape.
 
+For direct chunk generation, scripts can call either overload of
+`WorldPainterChunkFactory.createChunk`, `BorderChunkFactory.create` or
+`WallChunk.create`. Each generated chunk comes with area statistics and
+stage timings. The terrain factory returns `null` for missing tiles and
+chunks marked read-only or not present. The platform determines the
+chunk format and whether biome writes use 2D IDs, 3D IDs or names.
+
+`BiomeUtils` exposes the platform biome list, custom names and column or
+volume writes. Static biome names, colour sources and pattern masks are
+embedded in the executable from `src/bin/wpscript/biome_info.tsv`.
+`tools/BiomeCatalog.java` regenerates this file offline from WPCore.
+The static schemes only supply metadata and do not generate biome maps.
+
 Scripts can use `org.pepsoft.worldpainter.WorldIO` directly with file,
 buffered and byte-array input and output streams. `load` and `save` use
 the gzip Java object stream. `saveCompartmentalised` writes a ZIP with

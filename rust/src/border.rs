@@ -13,6 +13,67 @@ use crate::{
 };
 use std::collections::BTreeSet;
 
+/// BorderChunkFactory uses the same noise for material placement and the
+/// virtual tile passed to exporters with an apply-everywhere setting.
+#[derive(Clone, Copy)]
+pub struct BorderFloor {
+    level: i32,
+    base: f32,
+    variation: f32,
+}
+
+impl BorderFloor {
+    pub fn new(level: i32) -> Self {
+        let base = level.wrapping_sub(20).max(0);
+        Self {
+            level,
+            base: base as f32,
+            variation: (level.wrapping_sub(base) / 2).min(15) as f32,
+        }
+    }
+
+    pub fn height(self, noise: &PerlinNoise, x: i32, y: i32) -> f32 {
+        self.base + (noise.at_2d(x as f32 / 32.771, y as f32 / 32.771) + 0.5) * self.variation
+    }
+
+    pub fn surface(self, noise: &PerlinNoise, x: i32, y: i32) -> i32 {
+        crate::tile::round_height(self.height(noise, x, y))
+    }
+
+    pub fn blocks(
+        self,
+        min: i32,
+        max: i32,
+        bottomless: bool,
+        surface: i32,
+        depth: i32,
+    ) -> impl Iterator<Item = (i32, BorderBlock)> {
+        let sub = surface.wrapping_sub(depth);
+        let end = self.level.max(surface).max(sub).max(min).min(max - 1);
+        (min..=end).filter_map(move |z| {
+            let block = if z == min && !bottomless {
+                BorderBlock::Bedrock
+            } else if z <= sub {
+                BorderBlock::Subsurface
+            } else if z <= surface {
+                BorderBlock::Beaches
+            } else if z <= self.level {
+                BorderBlock::Fluid
+            } else {
+                return None;
+            };
+            Some((z, block))
+        })
+    }
+}
+
+pub enum BorderBlock {
+    Bedrock,
+    Subsurface,
+    Beaches,
+    Fluid,
+}
+
 #[derive(Clone, Copy)]
 enum Kind {
     Water,
@@ -219,6 +280,8 @@ impl Edges {
             (Realm::End, _) => 9,
             (_, Some(Kind::Water)) => 0,
             (_, Some(Kind::Lava)) => 1,
+            // Minecraft1_12BiomeInfo uses the 1.7 table, where 127 is absent.
+            _ if f.numbered_biomes => 1,
             _ => 127,
         };
         let fill = match kind {
@@ -250,8 +313,7 @@ impl Edges {
             return Ok(Some(c));
         }
         if wet {
-            let floor = b.level.saturating_sub(20).max(0);
-            let variation = ((b.level - floor) / 2).min(15) as f32;
+            let floor = BorderFloor::new(b.level);
             let fluid = if matches!(kind, Some(Kind::Water)) {
                 ids.water
             } else {
@@ -265,40 +327,35 @@ impl Edges {
             for dx in 0..16 {
                 for dz in 0..16 {
                     let (wx, wz) = (x * 16 + dx, z * 16 + dz);
-                    let h = floor as f32
-                        + (self.noise.at_2d(wx as f32 / 32.771, wz as f32 / 32.771) + 0.5)
-                            * variation;
-                    let surface = crate::tile::round_height(h);
+                    let surface = floor.surface(&self.noise, wx, wz);
                     if let Some(t) = tile.as_mut() {
                         let (u, v) = ((wx & 127) as usize, (wz & 127) as usize);
                         t.set_height(u, v, surface.clamp(min, max - 1) as f32);
                         t.set_water_level(u, v, b.level.clamp(min, max - 1));
                     }
-                    let sub = surface - d.top_layer.depth(wx, wz, surface);
+                    let depth = d.top_layer.depth(wx, wz, surface);
                     let col = c.column_mut(dx as usize, dz as usize);
-                    for y in min..=b.level.max(surface).max(min).min(max - 1) {
-                        col[(y - min) as usize] = if y == min && !d.bottomless {
-                            ids.bedrock
-                        } else if y <= surface {
-                            let id = p.material_at_seed(
-                                d.seed(),
-                                Sample {
-                                    terrain: if y <= sub {
-                                        d.subsurface
-                                    } else {
-                                        Terrain::BEACHES
+                    for (y, block) in floor.blocks(min, max, d.bottomless, surface, depth) {
+                        col[(y - min) as usize] = match block {
+                            BorderBlock::Bedrock => ids.bedrock,
+                            BorderBlock::Fluid => fluid,
+                            BorderBlock::Subsurface | BorderBlock::Beaches => {
+                                let id = p.material_at_seed(
+                                    d.seed(),
+                                    Sample {
+                                        terrain: if matches!(block, BorderBlock::Subsurface) {
+                                            d.subsurface
+                                        } else {
+                                            Terrain::BEACHES
+                                        },
+                                        x: wx,
+                                        y: wz,
+                                        z: y as f32,
+                                        surface,
                                     },
-                                    x: wx,
-                                    y: wz,
-                                    z: y as f32,
-                                    surface,
-                                },
-                            )?;
-                            p.stored(id)
-                        } else if y <= b.level {
-                            fluid
-                        } else {
-                            ids.air
+                                )?;
+                                p.stored(id)
+                            }
                         };
                     }
                 }

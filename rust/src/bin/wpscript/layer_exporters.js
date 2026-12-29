@@ -215,9 +215,10 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
     const Pockets=bind(types.get(layers+"pockets.UndergroundPocketsLayer"),"pockets.UndergroundPocketsLayerExporter",
         AbstractLayerExporter,first,null,true,initPockets);
     const cave=bind(null,"tunnel.TunnelLayerExporter",tunnelBase,second,both,true);
-    const tunnelColumn=globalThis.__tunnelColumn,modernBiome=globalThis.__modernBiome;
+    const BiomeUtils=__borderBindings({types,register,platformBindings,First,Material});
+    delete globalThis.__borderBindings;
+    const tunnelColumn=globalThis.__tunnelColumn;
     delete globalThis.__tunnelColumn;
-    delete globalThis.__modernBiome;
     const createTerrain=globalThis.__createTerrain;
     delete globalThis.__createTerrain;
     const terrainColumn=globalThis.__terrainColumn;
@@ -275,7 +276,7 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
             const populate=caps.contains(Capability.POPULATE) && (d.isPopulate() || tile.getBitLayerValue(builtins.get("Populate"),ox,oy));
             const copy=!d.getAnchor().invert,columns=copy && caps.contains(Capability.BIOMES);
             const volume=copy && (caps.contains(Capability.BIOMES_3D) || caps.contains(Capability.NAMED_BIOMES));
-            const fallback=[1,8,9][d.getAnchor().dim],writeBiome=volumeWriter(d);
+            const fallback=[1,8,9][d.getAnchor().dim],biomes=new BiomeUtils(d);
             const provider=types.get(root+"plugins.PlatformManager").getInstance().getPlatformProvider(platform);
             const start=clock(),chunk=provider.createChunk(platform,cx,cy,min,max);
             result.chunk=chunk;
@@ -287,7 +288,7 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
                     return (h-d.getTopLayerDepth(x,y,h))|0;
                 },
                 prevalent:(x,y)=>d.getMostPrevalentBiome(x,y,fallback),
-                biome:(i,j,z,id)=>writeBiome(chunk,i,j,z,id),
+                biome:(i,j,z,id)=>biomes.set3DBiome(chunk,i>>2,z>>2,j>>2,id),
                 sample:(i,j,u,v,x,y)=>{
                     if (columns) {
                         let id=d.getLayerValueAt(builtins.get("Biome"),x,y);
@@ -295,8 +296,7 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
                             id=d.getAutoBiome(tile,u,v);
                             if (id<0 || id>255) id=fallback;
                         }
-                        if (chunk.isBiomesSupported()) chunk.setBiome(i,j,id);
-                        else for (let z=min;z<max;z+=4) writeBiome(chunk,i,j,z,id);
+                        biomes.set2DBiome(chunk,i,j,id);
                     }
                     const h=tile.getIntHeight(u,v),water=tile.getWaterLevel(u,v);
                     if (tile.getBitLayerValue(builtins.get("Void"),u,v)) return null;
@@ -623,20 +623,8 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
     };
     const floating=bind(null,"tunnel.FloatingLayerExporter",tunnelBase,["first","second"],features,true,initFloating);
     function volumeWriter(source) {
-        const names=new Map();
-        return (chunk,x,y,z,biome)=>{
-            const a=(x&15)>>2,b=(y&15)>>2;
-            if (chunk.is3DBiomesSupported()) chunk.set3DBiome(a,z>>2,b,biome);
-            else if (chunk.isNamedBiomesSupported()) {
-                let name=names.get(biome);
-                if (name==null) {
-                    name=modernBiome(biome) ?? Array.from(source.getCustomBiomes() ?? []).find(v=>v.getId()===biome)?.getName();
-                    if (name==null) throw new Error("Unregistered biome "+biome);
-                    names.set(biome,name);
-                }
-                chunk.setNamedBiome(a,z>>2,b,name);
-            } else throw new Error("Chunk does not support 3D biomes");
-        };
+        const biomes=new BiomeUtils(source);
+        return (chunk,x,y,z,id)=>biomes.set3DBiome(chunk,(x&15)>>2,z>>2,(y&15)>>2,id);
     }
     const caneField=globalThis.__caneField;
     delete globalThis.__caneField;

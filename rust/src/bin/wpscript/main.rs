@@ -36,6 +36,7 @@ mod trees;
 mod caves;
 mod tunnel;
 mod terrain_column;
+mod border;
 mod fixup;
 mod volume;
 
@@ -254,6 +255,7 @@ fn run(args: Vec<String>, dir: String) -> Result<()> {
         caves::install(&globals)?;
         tunnel::install(&globals)?;
         terrain_column::install(&globals)?;
+        border::install(&globals)?;
         fixup::install(&globals)?;
         heights::install_noise(&globals, host.clone())?;
         let maps = host.clone();
@@ -376,6 +378,7 @@ fn run(args: Vec<String>, dir: String) -> Result<()> {
             ctx.eval::<(), _>(include_str!("importer.js"))?;
             ctx.eval::<(), _>(include_str!("materials.js"))?;
             ctx.eval::<(), _>(include_str!("object_exporter.js"))?;
+            ctx.eval::<(), _>(include_str!("border.js"))?;
             ctx.eval::<(), _>(include_str!("layer_exporters.js"))?;
             ctx.eval::<(), _>(include_str!("chunks.js"))?;
             ctx.eval::<(), _>(include_str!("volume.js"))?;
