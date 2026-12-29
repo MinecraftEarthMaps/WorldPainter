@@ -101,20 +101,24 @@ impl Properties {
             })
             .unwrap_or_else(|| {
                 let receives_light = simple.ends_with("_slab") || simple.ends_with("_stairs");
+                // Material.guessOpacity and guessResource inspect the full
+                // namespaced id, but log, wood and stem checks are suffixes.
                 let opaque = receives_light
-                    || ["block", "_log", "_wood", "_stem", "_hyphea", "bricks"]
+                    || name.contains("block")
+                    || name.contains("bricks")
+                    || ["_log", "_wood", "_stem", "_hyphea"]
                         .iter()
-                        .any(|s| simple.contains(s));
+                        .any(|s| name.ends_with(s));
                 Self {
                     opacity: if opaque {
                         15
-                    } else if simple.contains("leaves") {
+                    } else if name.contains("leaves") {
                         1
                     } else {
                         0
                     },
                     receives_light,
-                    resource: simple.contains("ore"),
+                    resource: name.contains("ore"),
                     tree_related: ["_log", "_wood", "_stem", "_hyphea", "_leaves", "_sapling"]
                         .iter()
                         .any(|s| simple.ends_with(s)),
