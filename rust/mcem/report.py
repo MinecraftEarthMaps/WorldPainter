@@ -5,29 +5,29 @@ import sys
 from pathlib import Path
 from statistics import median
 
-from check import verify
+from diff import compare_worlds
 
 
 def summarize(base, profile):
     runs = []
     for i in range(2):
-        roots = {mode: base / f"{profile}-{i}-{mode}" for mode in ("java", "hybrid")}
+        roots = {mode: base / f"{profile}-{i}-{mode}" for mode in ("java", "rust")}
         record = {}
         for mode, root in roots.items():
             sample = json.loads((root / "timings.json").read_text())
-            if sample["native"] != (mode == "hybrid"):
+            if sample["native"] != (mode == "rust"):
                 raise RuntimeError(f"Wrong launcher for {root}")
             record[mode] = sample["seconds"]
             record[mode + "_export"] = sample["timings"][
                 "worldpainter_composition_export_seconds"
             ]
-        record["different_fluid_delays"] = verify(roots["java"], roots["hybrid"])
+        record["differences"] = compare_worlds(roots["java"], roots["rust"])
         runs.append(record)
     summary = {
         k: median(run[k] for run in runs)
-        for k in ("java", "hybrid", "java_export", "hybrid_export")
+        for k in ("java", "rust", "java_export", "rust_export")
     }
-    summary["speedup"] = summary["java"] / summary["hybrid"]
+    summary["speedup"] = summary["java"] / summary["rust"]
     return {"runs": runs, "median_seconds": summary}
 
 

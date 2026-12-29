@@ -2,8 +2,7 @@
 
 import argparse
 import json
-import os
-import shutil
+from native_backend import NativeBackend
 import time
 from pathlib import Path
 
@@ -11,7 +10,7 @@ from mc_earth_maps.engine import EarthGenerator
 from mc_earth_maps.models import MapBounds, MapProject
 
 
-def generate(args):
+def generate(args, backend):
     root = args.root.resolve()
     root.mkdir(parents=True, exist_ok=True)
     if any(
@@ -27,7 +26,7 @@ def generate(args):
     project.world.trees = True
     project.world.climate_snow = True
     project.world.tree_pack = "bundled"
-    project.world.biome_mode = args.mode
+    project.world.biome_mode = "vanilla"
     if args.custom:
         project.world.tree_pack = "flnb"
         project.world.avoid_steep_slope_trees = True
@@ -38,50 +37,31 @@ def generate(args):
     project.output.keep_datasets = True
     (root / "project.json").write_text(json.dumps(project.to_dict(), indent=2))
     engine = EarthGenerator(
-        args.cache or root / "cache", batch_regions=1, offline=args.offline
+        args.cache or root / "cache",
+        batch_regions=1,
+        offline=args.offline,
+        use_worldpainter=False,
     )
-    backend = engine.worldpainter
+    engine.worldpainter = backend
     backend.export_worker_limit = 1
-    if args.native:
-        os.environ["MCEM_JAVA"] = str(backend.java)
-        backend.java = Path(__file__).resolve().with_name("native-java")
-    original = backend._run
-
-    def capture(arguments, **kwargs):
-        folder = root / "inputs"
-        if not folder.exists():
-            shutil.copytree(arguments[1], folder)
-            (root / "recipe.json").write_text(
-                json.dumps(
-                    {
-                        "args": arguments,
-                        "env": kwargs["extra_env"],
-                        "cwd": str(kwargs["cwd"]),
-                    },
-                    indent=2,
-                )
-            )
-        return original(arguments, **kwargs)
-
-    backend._run = capture
     start = time.perf_counter()
     engine.generate(project, log=print)
     report = {
         "seconds": time.perf_counter() - start,
-        "native": args.native,
+        "native": isinstance(backend, NativeBackend),
         "timings": backend.last_timings,
     }
     (root / "timings.json").write_text(json.dumps(report, indent=2))
 
 
-if __name__ == "__main__":
+def parser():
     parser = argparse.ArgumentParser()
     parser.add_argument("root", type=Path)
     parser.add_argument("--cache", type=Path)
-    parser.add_argument(
-        "--mode", choices=("vanilla", "terralith", "biomesoplenty"), default="vanilla"
-    )
     parser.add_argument("--custom", action="store_true")
-    parser.add_argument("--native", action="store_true")
     parser.add_argument("--offline", action="store_true")
-    generate(parser.parse_args())
+    return parser
+
+
+if __name__ == "__main__":
+    generate(parser().parse_args(), NativeBackend())

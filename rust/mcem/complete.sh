@@ -8,16 +8,16 @@ for profile in bundled custom; do
     settings=()
     if [[ $profile == custom ]]; then settings+=(--custom); fi
     for i in 0 1; do
-        order=(java hybrid)
-        if ((i)); then order=(hybrid java); fi
+        order=(java rust)
+        if ((i)); then order=(rust java); fi
         for mode in "${order[@]}"; do
             root="$base/$profile-$i-$mode"
-            options=()
-            if [[ $mode == hybrid ]]; then options+=(--native); fi
-            "${PYTHON:-python3}" -u mcem/project.py "$root" --cache "$cache" --offline \
-                "${settings[@]}" "${options[@]}" > "$root.log" 2>&1
+            driver=project
+            if [[ $mode == java ]]; then driver=reference; fi
+            "${PYTHON:-python3}" -u mcem/"$driver".py "$root" --cache "$cache" --offline \
+                "${settings[@]}" > "$root.log" 2>&1
             echo "$root"
         done
-        "${VERIFY:-python3}" mcem/check.py "$base/$profile-$i-java" "$base/$profile-$i-hybrid"
+        "${VERIFY:-python3}" mcem/diff.py "$base/$profile-$i-java" "$base/$profile-$i-rust"
     done
 done

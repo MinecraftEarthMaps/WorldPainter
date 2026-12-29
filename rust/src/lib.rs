@@ -40,8 +40,4 @@ fn diagonal() {
 }
 
 pub mod anvil;
-#[cfg(feature = "hybrid")]
-mod compositor;
-#[cfg(feature = "hybrid")]
-mod objects;
 pub mod random;

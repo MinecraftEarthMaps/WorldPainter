@@ -16,7 +16,7 @@ def export(root, dest, native):
     args[1] = str(root / "inputs")
     wp = Path(args[13]).parent
     jars = sorted((wp / "lib").glob("*.jar"))
-    if not jars:
+    if not native and not jars:
         raise FileNotFoundError(wp)
     dest.mkdir(parents=True)
     env = dict(os.environ, **recipe["env"])
@@ -24,36 +24,32 @@ def export(root, dest, native):
         WP_CONFIG_FILE=str(root / "inputs/worldpainter.config"),
         MCEM_EXPORT_DIRECTORY=str(dest),
     )
-    classes = (
-        [Path(os.getenv("MCEM_BUILD", here / "target/mcem")).resolve()]
-        if native
-        else []
-    )
-    if native:
-        args[0] = str(classes[0] / "combined.js")
-        env["MCEM_NATIVE_P6"] = str(classes[0] / (Path(recipe["cwd"]).name + ".js"))
-    lib = Path(os.getenv("CARGO_TARGET_DIR", here / "target")).resolve() / "release"
     cmd = [
         "java",
         "-Xmx4G",
         "-XX:ActiveProcessorCount=1",
         "-Djava.awt.headless=true",
         "-Dorg.pepsoft.worldpainter.threads=1",
-        f"-Djava.library.path={lib}",
         f"-Duser.home={dest}/home",
         "-cp",
-        os.pathsep.join(map(str, classes + jars)),
+        os.pathsep.join(map(str, jars)),
         "org.pepsoft.worldpainter.tools.ScriptingTool",
         *args,
     ]
     if native:
-        cmd.insert(1, "-Dmcem.native=true")
+        cmd = [
+            here / "target/release/mcem-native",
+            args[1],
+            dest / "dem_modified",
+            args[33],
+            args[34],
+        ]
     cmd = ["/usr/bin/time", "-f", "%M", "-o", str(dest / "rss"), *cmd]
     with (dest / "export.log").open("w") as log:
         start = time.perf_counter()
         subprocess.run(
             cmd,
-            cwd=recipe["cwd"],
+            cwd=here if native else recipe["cwd"],
             env=env,
             stdout=log,
             stderr=subprocess.STDOUT,

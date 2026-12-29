@@ -1,6 +1,6 @@
 # Rust headless WorldPainter
 
-For real projects, see the [Rust/Java MC Earth Maps backend and benchmarks](mcem/README.md). It runs the production MCEM scripts with Rust terrain and object processing.
+For Sogndal see the [native MC Earth Maps exporter](mcem/README.md).
 
 This page covers the independent Rust exporter for one Minecraft Java 1.18 terrain profile, a Java reference driver, and a comparison harness. The Rust executable takes a raw heightmap and writes a complete save. It runs without a JVM or a WorldPainter installation.
 

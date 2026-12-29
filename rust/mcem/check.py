@@ -15,9 +15,9 @@ def verify(left, right):
 
         def extras(root):
             return {
-                str(p.relative_to(root)): normalized(nbt.load(p))
-                if p.suffix == ".dat"
-                else p.read_bytes()
+                str(p.relative_to(root)): (
+                    normalized(nbt.load(p)) if p.suffix == ".dat" else p.read_bytes()
+                )
                 for d in ("data", "datapacks")
                 for p in (root / d).rglob("*")
                 if p.is_file()

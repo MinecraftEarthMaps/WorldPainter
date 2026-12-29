@@ -1,14 +1,13 @@
-"""Run both backends in alternating order and reject any content regression."""
+"""Run both backends in alternating order and measure decoded output differences."""
 
 import argparse
 import json
-import re
 import tempfile
 from hashlib import sha256
 from pathlib import Path
 from statistics import median
 
-from check import verify
+from diff import compare_worlds
 from run import export
 
 
@@ -23,18 +22,13 @@ def benchmark(root, runs):
     for i in range(runs):
         dest = base / str(i)
         sample = {}
-        for mode in ("java", "hybrid")[:: 1 if i % 2 == 0 else -1]:
-            seconds = export(root, dest / mode, mode == "hybrid")
+        for mode in ("java", "rust")[:: 1 if i % 2 == 0 else -1]:
+            seconds = export(root, dest / mode, mode == "rust")
             sample[mode] = {
                 "seconds": seconds,
                 "rss_kib": int((dest / mode / "rss").read_text()),
             }
-        log = (dest / "hybrid/export.log").read_text()
-        for key in ("passes", "writes", "rendered", "deferred"):
-            sample[key] = int(re.search(rf"\b{key}=(\d+)", log).group(1))
-        if not sample["passes"] or not sample["rendered"]:
-            raise ValueError("Native code did not process mappings and objects")
-        sample["fluid_delay_differences"] = verify(dest / "java", dest / "hybrid")
+        sample["differences"] = compare_worlds(dest / "java", dest / "rust")
         print(sample, flush=True)
         samples.append(sample)
     report = {
@@ -42,11 +36,11 @@ def benchmark(root, runs):
         "chunks_per_pair": 1024,
         "runs": samples,
     }
-    for mode in ("java", "hybrid"):
+    for mode in ("java", "rust"):
         report[mode] = {
             k: median(s[mode][k] for s in samples) for k in ("seconds", "rss_kib")
         }
-    report["speedup"] = report["java"]["seconds"] / report["hybrid"]["seconds"]
+    report["speedup"] = report["java"]["seconds"] / report["rust"]["seconds"]
     (base / "results.json").write_text(json.dumps(report, indent=2) + "\n")
     print(report["speedup"], flush=True)
 

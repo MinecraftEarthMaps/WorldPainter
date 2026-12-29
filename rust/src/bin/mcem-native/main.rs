@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Single-region vanilla MC Earth Maps raster exporter. All y indices start at -64.
+mod trees;
 use fastnbt::{nbt, LongArray, Value};
 use flate2::{
     write::{GzEncoder, ZlibEncoder},
@@ -164,7 +165,6 @@ impl Map {
         let ocean = read("base_ocean_mask")?;
         let temperature = read("sea_temperature_classes")?;
         let river = read("landmask_waterpland_water1")?;
-        let basin = read("waterbasins_osm_mask")?;
         let beach = read("beaches_osm_mask")?;
         let meadow = read("meadow_osm_mask")?;
         let bare = read("biomes/bare_biome_shrub")?;
@@ -185,8 +185,7 @@ impl Map {
                 (meadow[i], 252),
                 (wood[i], 132),
                 (beach[i], 16),
-                (river[i], 7),
-                (basin[i], 0),
+                (river[i], if h <= SEA { 0 } else { 7 }),
                 (ocean[i], 0),
                 (expanded[i], expanded[i]),
             ] {
@@ -355,10 +354,11 @@ fn packed(
 }
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    if args.len() != 2 {
-        return Err("usage: mcem-native INPUTS WORLD".into());
+    if args.len() != 4 {
+        return Err("usage: mcem-native INPUTS WORLD TREE_ROOT SPECS".into());
     }
-    let map = Map::load(Path::new(&args[0]))?;
+    let mut map = Map::load(Path::new(&args[0]))?;
+    map.trees(Path::new(&args[0]), Path::new(&args[2]), &args[3])?;
     map.save(Path::new(&args[1]))
 }
 #[test]
