@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Material.findSpec and derived flags. Resolve once per palette entry.
+use std::{collections::HashMap, sync::OnceLock};
+#[derive(Clone, Copy, Default)]
+pub struct Properties {
+    pub air: bool,
+    pub empty: bool,
+    pub leaf: bool,
+    pub sustains_leaves: bool,
+    pub opacity: u8,
+    pub receives_light: bool,
+    pub terrain: bool,
+    pub insubstantial: bool,
+    pub very_insubstantial: bool,
+    pub resource: bool,
+    pub tile_entity: bool,
+    pub tree_related: bool,
+    pub vegetation: bool,
+    pub block_light: u8,
+    pub natural: bool,
+    pub watery: bool,
+}
+type Specs = HashMap<&'static str, Vec<(&'static str, Properties)>>;
+fn specs() -> &'static Specs {
+    static SPECS: OnceLock<Specs> = OnceLock::new();
+    SPECS.get_or_init(|| {
+        let mut map = Specs::new();
+        for row in include_str!(
+            "../../WorldPainter/WPCore/src/main/resources/org/pepsoft/minecraft/mc-materials.csv"
+        )
+        .lines()
+        .skip(1)
+        .filter(|r| !r.is_empty())
+        {
+            let mut quoted = false;
+            let fields: Vec<_> = row
+                .split(|c| {
+                    if c == '"' {
+                        quoted = !quoted;
+                    }
+                    c == ',' && !quoted
+                })
+                .map(|s| s.trim_matches('"'))
+                .collect();
+            let name = fields[0].strip_prefix("minecraft:").unwrap_or(fields[0]);
+            let flag = |i: usize| fields[i] == "true";
+            let p = Properties {
+                opacity: fields[3].parse().unwrap_or(0),
+                receives_light: flag(4),
+                terrain: flag(5),
+                insubstantial: flag(6),
+                very_insubstantial: flag(7),
+                resource: flag(8),
+                tile_entity: flag(9),
+                tree_related: flag(11),
+                vegetation: flag(12),
+                block_light: fields[13].parse().unwrap_or(0),
+                natural: flag(14),
+                watery: flag(15),
+                ..Default::default()
+            };
+            map.entry(name).or_default().push((fields[1], p));
+        }
+        map
+    })
+}
+impl Properties {
+    pub fn resolve(state: &str) -> Self {
+        let (name, props) = state.split_once('[').unwrap_or((state, ""));
+        let props = props.trim_end_matches(']');
+        let simple = name.rsplit(':').next().unwrap();
+        let mut p = specs()
+            .get(name)
+            .and_then(|rows| {
+                rows.iter()
+                    .find(|(selector, _)| {
+                        rows.len() == 1
+                            || selector.split(',').all(|condition| {
+                                props.split(',').any(|pair| {
+                                    pair == condition || pair.split('=').next() == Some(condition)
+                                })
+                            })
+                    })
+                    .map(|r| r.1)
+            })
+            .unwrap_or_else(|| {
+                let receives_light = simple.ends_with("_slab") || simple.ends_with("_stairs");
+                let opaque = receives_light
+                    || ["block", "_log", "_wood", "_stem", "_hyphea", "bricks"]
+                        .iter()
+                        .any(|s| simple.contains(s));
+                Self {
+                    opacity: if opaque {
+                        15
+                    } else if simple.contains("leaves") {
+                        1
+                    } else {
+                        0
+                    },
+                    receives_light,
+                    resource: simple.contains("ore"),
+                    tree_related: ["_log", "_wood", "_stem", "_hyphea", "_leaves", "_sapling"]
+                        .iter()
+                        .any(|s| simple.ends_with(s)),
+                    ..Default::default()
+                }
+            });
+        p.air = matches!(name, "air" | "cave_air" | "void_air");
+        p.empty = p.air || name == "light";
+        p.leaf = simple.ends_with("_leaves");
+        p.sustains_leaves = simple.ends_with("_log")
+            || simple.ends_with("_wood")
+            || matches!(
+                simple,
+                "crimson_hyphae" | "crimson_stem" | "warped_hyphae" | "warped_stem"
+            );
+        p
+    }
+}

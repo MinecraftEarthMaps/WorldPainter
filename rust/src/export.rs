@@ -2,8 +2,9 @@
 //! AbstractWorldExporter region scheduling and landscape passes.
 use crate::{
     anvil::{self, Result},
-    chunk_factory::{Chunk, TerrainPalette, WorldPainterChunkFactory},
+    chunk_factory::{Chunk, MaterialId, WorldPainterChunkFactory},
     dimension::Dimension,
+    materials::NamedPalette,
 };
 use std::{
     collections::{BTreeMap, HashSet},
@@ -17,6 +18,21 @@ pub struct Region {
     pub chunks: BTreeMap<Coordinates, Chunk>,
 }
 impl Region {
+    /// WorldPainter uses horizontal X/Y coordinates and vertical Z.
+    pub fn block(&self, x: i32, y: i32, z: i32) -> Option<MaterialId> {
+        let c = self.chunks.get(&(x >> 4, y >> 4))?;
+        if !(c.min..c.max).contains(&z) {
+            return None;
+        }
+        Some(c.material((x & 15) as usize, z, (y & 15) as usize))
+    }
+    pub fn set_block(&mut self, x: i32, y: i32, z: i32, id: MaterialId) {
+        if let Some(c) = self.chunks.get_mut(&(x >> 4, y >> 4)) {
+            if (c.min..c.max).contains(&z) {
+                c.columns[((x & 15) + 16 * (y & 15)) as usize][(z - c.min) as usize] = id;
+            }
+        }
+    }
     pub fn owns(&self, x: i32, z: i32) -> bool {
         (x >> 5, z >> 5) == self.coords
     }
@@ -46,7 +62,7 @@ pub trait SecondPassLayerExporter {
         stage: Stage,
         dimension: &Dimension,
         region: &mut Region,
-        palette: &mut dyn TerrainPalette,
+        palette: &mut NamedPalette,
     ) -> Result<()>;
 }
 
@@ -79,12 +95,12 @@ pub fn regions(d: &Dimension, selection: Option<&HashSet<Coordinates>>) -> Vec<C
     regions
 }
 
-pub fn export_regions<P: TerrainPalette>(
+pub fn export_regions(
     factory: &mut WorldPainterChunkFactory<'_>,
     selection: Option<&HashSet<Coordinates>>,
-    palette: &mut P,
+    palette: &mut NamedPalette,
     layers: &mut [Box<dyn SecondPassLayerExporter + '_>],
-    mut save: impl FnMut(&mut Region, &mut P) -> Result<()>,
+    mut save: impl FnMut(&mut Region, &mut NamedPalette) -> Result<()>,
 ) -> Result<ExportStats> {
     let mut stats = ExportStats::default();
     layers.sort_by_key(|l| l.priority());

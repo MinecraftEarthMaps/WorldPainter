@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Named block states and seeded Terrain.java material selection.
+use crate::block_properties::Properties;
 use crate::{
     anvil::Result,
     chunk_factory::{MaterialId, Materials, Sample, TerrainPalette},
@@ -12,6 +13,7 @@ use std::collections::HashMap;
 pub struct NamedPalette {
     seed: i64,
     states: Vec<String>,
+    properties: Vec<Properties>,
     ids: HashMap<String, MaterialId>,
     basic: Materials,
     noise: HashMap<i64, PerlinNoise>,
@@ -73,6 +75,7 @@ impl NamedPalette {
             .collect();
         Self {
             seed,
+            properties: states.iter().map(|s| Properties::resolve(s)).collect(),
             states,
             ids,
             basic: Materials {
@@ -94,9 +97,13 @@ impl NamedPalette {
             return Ok(*id);
         }
         let id = self.states.len().try_into()?;
+        self.properties.push(Properties::resolve(state));
         self.states.push(state.to_owned());
         self.ids.insert(state.to_owned(), id);
         Ok(id)
+    }
+    pub fn properties(&self, id: MaterialId) -> Properties {
+        self.properties[id as usize]
     }
     pub fn state(&self, id: MaterialId) -> &str {
         &self.states[id as usize]
@@ -317,24 +324,7 @@ impl TerrainPalette for NamedPalette {
         self.intern(state)
     }
     fn solid(&self, id: MaterialId) -> bool {
-        !matches!(
-            self.name(id),
-            "air"
-                | "water"
-                | "lava"
-                | "fire"
-                | "snow"
-                | "sugar_cane"
-                | "grass"
-                | "tall_grass"
-                | "fern"
-                | "large_fern"
-                | "kelp"
-                | "kelp_plant"
-                | "seagrass"
-                | "tall_seagrass"
-                | "dead_bush"
-        ) && !FLOWERS.contains(&self.name(id))
+        !self.properties(id).very_insubstantial
     }
     fn supports_cane(&self, id: MaterialId) -> bool {
         matches!(
