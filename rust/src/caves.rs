@@ -37,10 +37,10 @@ impl Carver {
         let modern = version >= 2724;
         let settings = s.entries(s.reference(h, "layerSettings"))?;
         let mut out: Vec<Box<dyn SecondPassLayerExporter>> = Vec::new();
-        if let Some(tunnels) = tunnels::Tunnels::load(s, &settings, d, modern)? {
+        if let Some(tunnels) = tunnels::Tunnels::load(s, &settings, d, modern, scope)? {
             if scope.feature_count(d, crate::tile::CAVES, tunnels.required_layer().is_none()) == 2 {
                 // Each exporter maintains its own set of excavated blocks.
-                if let Some(other) = tunnels::Tunnels::load(s, &settings, d, modern)? {
+                if let Some(other) = tunnels::Tunnels::load(s, &settings, d, modern, scope)? {
                     out.push(Box::new(other));
                 }
             }

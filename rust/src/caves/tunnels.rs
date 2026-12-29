@@ -12,6 +12,7 @@ pub(super) struct Tunnels {
     lava: bool,
     water: i32,
     decorations: decoration::Decorations,
+    reuse_excavation: bool,
     // BitSet.stream() visits in increasing Z, then Y, then X.
     excavated: BTreeSet<(i32, i32, i32)>,
 }
@@ -22,6 +23,7 @@ impl Tunnels {
         settings: &[(Handle, Handle)],
         d: &Dimension,
         modern: bool,
+        scope: crate::world_export::LayerScope,
     ) -> Result<Option<Self>> {
         let h = settings
             .iter()
@@ -51,6 +53,7 @@ impl Tunnels {
             } else {
                 decoration::Decorations::load(s, h, d.seed(), modern)?
             },
+            reuse_excavation: scope == crate::world_export::LayerScope::Main,
             excavated: BTreeSet::new(),
         }))
     }
@@ -227,7 +230,7 @@ impl SecondPassLayerExporter for Tunnels {
         23
     }
     fn supports(&self, stage: Stage) -> bool {
-        stage == Stage::Carve || self.decorations.active()
+        stage == Stage::Carve || (self.reuse_excavation && self.decorations.active())
     }
     fn render(
         &mut self,
@@ -238,6 +241,12 @@ impl SecondPassLayerExporter for Tunnels {
     ) -> Result<()> {
         if stage == Stage::Carve {
             self.carve(d, r, p);
+            // AbstractTunnelLayerExporter creates new floor exporters at
+            // ADD_FEATURES, so their CavesExporter BitSet starts empty.
+            // Keep it during carving to avoid re-excavating shared spheres.
+            if !self.reuse_excavation {
+                self.excavated.clear();
+            }
         } else {
             let seed =
                 d.seed().wrapping_add(r.coords.0 as i64 * 512) & (65537 + r.coords.1 as i64 * 512);
