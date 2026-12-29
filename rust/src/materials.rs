@@ -336,7 +336,7 @@ impl TerrainPalette for NamedPalette {
             return Ok(if p.z - p.surface as f32 >= 0.5 {
                 self.basic.air
             } else {
-                mix.sample(x, y, p.z)
+                mix.sample_at_seed(seed, x, y, p.z)
             });
         }
         if z > p.surface {

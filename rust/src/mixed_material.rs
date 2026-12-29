@@ -10,7 +10,10 @@ use crate::{
     terrain::Terrain,
 };
 
+const LAYER_NOISE_OFFSET: i64 = 55904327;
+
 pub struct NoiseHeightMap {
+    seed: i64,
     noise: PerlinNoise,
     scale: f64,
     octaves: u32,
@@ -49,6 +52,7 @@ impl NoiseHeightMap {
             return Err("invalid noise settings".into());
         }
         Ok(Self {
+            seed,
             noise: PerlinNoise::new(seed),
             scale: scale as f64,
             octaves: roughness as u32 + 1,
@@ -102,7 +106,7 @@ impl Pattern {
 enum Mode {
     Simple(MaterialId),
     Noise(Pattern, Random),
-    Blobs(Vec<Blob>, MaterialId),
+    Blobs(Vec<Blob>, MaterialId, i64),
     Layered {
         pattern: Pattern,
         repeat: bool,
@@ -187,7 +191,7 @@ impl MixedMaterial {
                     Some(Box::new(NoiseHeightMap::load(
                         s,
                         v,
-                        seed.wrapping_add(55904327),
+                        seed.wrapping_add(LAYER_NOISE_OFFSET),
                     )?))
                 } else {
                     None
@@ -237,7 +241,7 @@ impl MixedMaterial {
                 scale,
             });
         }
-        Ok(Self(Mode::Blobs(blobs, background)))
+        Ok(Self(Mode::Blobs(blobs, background, seed)))
     }
     pub fn pattern_height(&self) -> Option<i32> {
         match &self.0 {
@@ -245,11 +249,34 @@ impl MixedMaterial {
             _ => None,
         }
     }
+    /// A custom terrain slot is shared across dimensions. Only spatial
+    /// patterns depend on the seed. NOISE consumes one continuous Random.
+    pub(crate) fn sample_at_seed(&mut self, seed: i64, x: i32, y: i32, z: f32) -> MaterialId {
+        match &mut self.0 {
+            Mode::Blobs(blobs, _, current) if *current != seed => {
+                for (i, blob) in blobs.iter_mut().enumerate() {
+                    blob.noise = PerlinNoise::new(seed.wrapping_add(i as i64 + 1));
+                }
+                *current = seed;
+            }
+            Mode::Layered {
+                variation: Some(v), ..
+            } => {
+                let key = seed.wrapping_add(LAYER_NOISE_OFFSET);
+                if v.seed != key {
+                    v.seed = key;
+                    v.noise = PerlinNoise::new(key);
+                }
+            }
+            _ => {}
+        }
+        self.sample(x, y, z)
+    }
     pub fn sample(&mut self, x: i32, y: i32, mut z: f32) -> MaterialId {
         match &mut self.0 {
             Mode::Simple(id) => *id,
             Mode::Noise(pattern, rng) => pattern.at(rng.bounded(pattern.height)),
-            Mode::Blobs(blobs, base) => {
+            Mode::Blobs(blobs, base, _) => {
                 for blob in blobs {
                     let scale = |v: f32| v / 4.099 / blob.scale;
                     if blob.noise.at(scale(x as f32), scale(y as f32), scale(z)) >= blob.chance {
