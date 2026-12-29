@@ -42,6 +42,18 @@ pub struct PostProcessor {
     persistent: bool,
     leave_plants: bool,
 }
+
+// MC115AnvilChunk and MC118AnvilChunk each have a static RANDOM. A new
+// tick consumes one draw even when scheduled during a later object fixup.
+fn fluid_tick_delay(named_biomes: bool) -> i32 {
+    use crate::random::Random;
+    use std::sync::{LazyLock, Mutex};
+    static MC115: LazyLock<Mutex<Random>> = LazyLock::new(|| Mutex::new(Random::unseeded()));
+    static MC118: LazyLock<Mutex<Random>> = LazyLock::new(|| Mutex::new(Random::unseeded()));
+    let random = if named_biomes { &MC118 } else { &MC115 };
+    random.lock().unwrap_or_else(|e| e.into_inner()).bounded(30) + 1
+}
+
 fn large(name: &str) -> bool {
     matches!(
         name,
@@ -496,14 +508,13 @@ impl PostProcessor {
                 }
                 return emit(1024, true);
             }
-            let mut random = crate::random::Random::unseeded();
             for key in keys {
                 if report.observer.is_some() {
                     emit(512 + key.0 * 16 - bounds.lo[0], true)?;
                 }
                 let mut ticks =
                     std::mem::take(&mut r.chunks.get_mut(&key).unwrap().nbt.fluid_ticks);
-                self.fluid_ticks(r, key, p, &mut random, bounds, &mut ticks);
+                self.fluid_ticks(r, key, p, bounds, &mut ticks);
                 r.chunks.get_mut(&key).unwrap().nbt.fluid_ticks = ticks;
             }
             emit(1024, true)
@@ -519,7 +530,6 @@ impl PostProcessor {
         r: &Region,
         key: (i32, i32),
         p: &NamedPalette,
-        random: &mut crate::random::Random,
         bounds: Bounds,
         ticks: &mut Vec<fastnbt::Value>,
     ) {
@@ -580,8 +590,8 @@ impl PostProcessor {
                             }
                         }
                     }
-                    let tick =
-                        nbt!({"x":x,"y":z,"z":y,"i":fluid,"p":0i32,"t":(random.bounded(30)+1)});
+                    let delay = fluid_tick_delay(c.nbt.named_biomes);
+                    let tick = nbt!({"x":x,"y":z,"z":y,"i":fluid,"p":0i32,"t":delay});
                     if let Some(index) = old {
                         removed.push(index);
                     }
