@@ -40,3 +40,4 @@ fn diagonal() {
 }
 
 mod compositor;
+mod objects;

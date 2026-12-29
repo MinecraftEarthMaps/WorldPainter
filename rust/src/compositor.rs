@@ -5,7 +5,7 @@ use jni::{
     JNIEnv,
 };
 
-fn ints(env: &JNIEnv, a: JIntArray) -> jni::errors::Result<Vec<i32>> {
+pub(crate) fn ints(env: &JNIEnv, a: JIntArray) -> jni::errors::Result<Vec<i32>> {
     let mut v = vec![0; env.get_array_length(&a)? as usize];
     env.get_int_array_region(a, 0, &mut v)?;
     Ok(v)

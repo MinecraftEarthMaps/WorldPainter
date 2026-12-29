@@ -94,6 +94,11 @@ for mode in ('vanilla','terralith','biomesoplenty'):
 script = (wp / 'scripts/common/worldpainter_combined.js').read_text()
 (out / 'combined.js').write_text(script.replace('load("worldpainter_p6.js");',
     "load(String(java.lang.System.getenv('MCEM_NATIVE_P6')));"))
-subprocess.run(['cargo','build','--release','--lib'], cwd=base, check=True)
+objects = out / "Bo2LayerExporter.java"
+text = (src / "layers/bo2/Bo2LayerExporter.java").read_text()
+a = text.index('            final int density =')
+b = text.index('            return fixups;',a)
+objects.write_text(text[:a]+(base/'mcem/objects.java.inc').read_text()+text[b:])
+subprocess.run(['cargo' ,'build','--release','--lib'], cwd=base, check=True)
 subprocess.run([os.getenv('JAVAC','javac'),'--release','17','-cp',str(wp/'lib/*'),
-                '-d',out,mapping,support,floor,base/'mcem/NativeMap.java'],check=True)
+                '-d',out,mapping,support,floor,objects,base/'mcem/NativeObjects.java',base/'mcem/NativeMap.java'],check=True)
