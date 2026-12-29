@@ -168,9 +168,10 @@ globalThis.__attributeBindings=function() {
         });
         return values[1] ?? null;
     }
-    const holders=new WeakMap();
+    const holders=new WeakMap(), caches=new WeakMap();
     function bind(target,access,changed,world=false) {
         const cache=new Map();
+        caches.set(target,cache);
         function remember(name,value,managed) {
             const snapshot=typeof value==="object" && value!=null ? JSON.stringify(encode(value)) : null;
             cache.set(name,{value,managed,snapshot});
@@ -204,5 +205,9 @@ globalThis.__attributeBindings=function() {
             }
         });
     }
-    return {AttributeKey,bind,register,flush:target=>holders.get(target)?.()};
+    function invalidateManaged(target) {
+        const cache=caches.get(target);
+        for (const [key,entry] of cache) if (entry.managed) cache.delete(key);
+    }
+    return {AttributeKey,bind,register,invalidateManaged,flush:target=>holders.get(target)?.()};
 };

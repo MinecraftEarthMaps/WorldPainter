@@ -2,7 +2,7 @@
 // WPCore layers.tunnel. Lists and NoiseSettings remain live until the
 // destination world consumes the layer, just as for CombinedLayer members.
 globalThis.__tunnelBindings=function({call,enumType,ScalarLayer,CustomLayer,CombinedLayer,UndergroundPocketsLayer,
-    wrapLayer,mixedMaterial,NoiseSettings,ArrayList,Anchor,Role,Capability,heightMaps,dimensionIds,builtins,types}) {
+    wrapLayer,mixedMaterial,NoiseSettings,ArrayList,Anchor,Role,Capability,heightMaps,dimensionIds,builtins,types,undo}) {
     const Mode=enumType(["FIXED_HEIGHT","CONSTANT_DEPTH","INVERTED_DEPTH","CUSTOM_DIMENSION","FIXED_HEIGHT_ABOVE_FLOOR"]);
     const LayerMode=enumType(["CAVE","FLOATING"]);
     const FillMode=enumType(["CAVE_AIR","AIR","LIGHT","MIXED_MATERIAL"]);
@@ -111,6 +111,7 @@ globalThis.__tunnelBindings=function({call,enumType,ScalarLayer,CustomLayer,Comb
                     if (shape) this.dirty=true;
                 }
                 if (shape) {
+                    undo.edit(floor);
                     const [any,changed]=call("tunnelFloorMask",dimensionIds.get(d)[0],d.getAnchor(),floor.getAnchor(),this.index,[p.x,p.y]);
                     if (changed) this.dirty=true;
                     if (any) old.delete(p.x+","+p.y);

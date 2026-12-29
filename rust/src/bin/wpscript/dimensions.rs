@@ -23,6 +23,17 @@ pub(super) fn lookup<'a>(
 }
 
 impl Host {
+    pub(super) fn snapshot_slot(&mut self, owner: usize, anchor: Anchor) -> Result<Value> {
+        let project = self.worlds[owner].dimension_snapshot(&anchor)?;
+        let slot = self.loose.len();
+        self.loose.push(Some(Loose {
+            owner,
+            anchor,
+            project,
+        }));
+        Ok(json!(slot))
+    }
+
     pub(super) fn loose_slot(&self, owner: &Value, route: &Value) -> Result<usize> {
         let slot = index(&route["loose"])?;
         lookup(

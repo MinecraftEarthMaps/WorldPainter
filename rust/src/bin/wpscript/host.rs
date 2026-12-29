@@ -26,6 +26,7 @@ fn mcem_engine() -> bool {
 #[derive(Default)]
 pub struct Host {
     worlds: Vec<World2>,
+    undo_frames: Vec<Option<(usize, wp_slope::world_io::undo::UndoFrame)>>,
     mappings: Vec<Option<super::mapping::Observed>>,
     loose: Vec<Option<dimensions::Loose>>,
     detached: tiles::Detached,
@@ -261,6 +262,18 @@ impl Host {
         super::bitmap::transfer(image, rect, band, values, write)
     }
     pub fn release(&mut self, id: usize, kind: u8) {
+        if kind == 8 {
+            if let Some(snapshot) = self.loose.get_mut(id) {
+                *snapshot = None;
+            }
+            return;
+        }
+        if kind == 7 {
+            if let Some(frame) = self.undo_frames.get_mut(id) {
+                *frame = None;
+            }
+            return;
+        }
         if kind == 6 {
             self.detached.release(id);
             return;
@@ -1531,6 +1544,30 @@ impl Host {
                 let world = self.worlds.get_mut(wi).ok_or("unknown world")?;
                 let anchor: Anchor = serde_json::from_value(a[2].clone())?;
                 let detached = a[2].get("detached").map(index).transpose()?;
+                if method == "dimensionSnapshot" {
+                    return self.snapshot_slot(wi, anchor);
+                }
+                if method == "undoFrame" {
+                    let frame = world.undo_frame(&anchor)?;
+                    self.undo_frames.push(Some((wi, frame)));
+                    return Ok(json!(self.undo_frames.len() - 1));
+                }
+                if matches!(method, "undoSwap" | "undoForgetTile") {
+                    let (_, frame) = self
+                        .undo_frames
+                        .get_mut(index(&a[4])?)
+                        .and_then(Option::as_mut)
+                        .filter(|(owner, _)| *owner == wi)
+                        .ok_or("invalid undo frame")?;
+                    if method == "undoForgetTile" {
+                        frame.unregister_tile(
+                            serde_json::from_value(a[5].clone())?,
+                            serde_json::from_value(a[6].clone())?,
+                        );
+                        return Ok(Value::Null);
+                    }
+                    return Ok(json!(frame.exchange(world, &anchor)?));
+                }
                 if method == "transformTiles" {
                     let (turns, dx, dy): (u8, i32, i32) = serde_json::from_value(a[4].clone())?;
                     let retained: std::collections::HashSet<(i32, i32)> =

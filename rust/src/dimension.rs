@@ -582,3 +582,43 @@ pub fn prevalent(ids: impl Iterator<Item = u16>) -> u16 {
     }
     best as u16
 }
+
+impl Dimension {
+    pub(crate) fn exchange_buffers(
+        &mut self,
+        saved: &mut Self,
+        removed: &std::collections::HashSet<(i32, i32)>,
+    ) -> Vec<(i32, i32, u8)> {
+        if Arc::ptr_eq(&self.tiles, &saved.tiles) {
+            return Vec::new();
+        }
+        let mut changes = Vec::new();
+        // Undo registrations follow Tile identities, not coordinates. Never
+        // resurrect a removed tile or overwrite its subsequent replacement.
+        for (&pos, old) in saved.tiles.iter() {
+            if removed.contains(&pos) {
+                continue;
+            }
+            if let Some(now) = self.tiles.get(&pos) {
+                if Arc::ptr_eq(old, now) {
+                    continue;
+                }
+                let mask = now.changed_buffers(old);
+                if mask != 0 {
+                    changes.push((pos.0, pos.1, mask));
+                }
+            }
+        }
+        if !changes.is_empty() {
+            let current = Arc::make_mut(&mut self.tiles);
+            let prior = Arc::make_mut(&mut saved.tiles);
+            for &(x, y, _) in &changes {
+                std::mem::swap(
+                    current.get_mut(&(x, y)).unwrap(),
+                    prior.get_mut(&(x, y)).unwrap(),
+                );
+            }
+        }
+        changes
+    }
+}

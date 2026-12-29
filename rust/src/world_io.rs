@@ -7,6 +7,7 @@ pub mod generator;
 mod history;
 pub mod import;
 pub mod import_theme;
+pub mod undo;
 mod layer_settings;
 pub mod platform;
 mod properties;

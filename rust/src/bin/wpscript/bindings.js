@@ -106,6 +106,8 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     }
     const events=__tileEvents(fixedSet,()=>new HashSet());
     delete globalThis.__tileEvents;
+    const undo=__undoBindings(events,attributes);
+    delete globalThis.__undoBindings;
     const tileWriters=new WeakMap();
     function detach(tile,world,slot) {
         if (tile.d) events.remove(tile,tile.d);
@@ -153,6 +155,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         getMinHeight() { return this.invoke("tileLimits",this.x,this.y)[0]; }
         getMaxHeight() { return this.invoke("tileLimits",this.x,this.y)[1]; }
         setMinMaxHeight(min,max,transform) {
+            undo.edit(this.d);
             this.inhibitEvents();
             try {
                 if (this.invoke("tileSetLimits",this.x,this.y,[min|0,max|0,
@@ -172,6 +175,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         hasLayer(l) { return this.invoke("tileHasLayer",l.index,this.x,this.y); }
         containsOneOf(...layers) { return layers.flat().some(l => this.hasLayer(l)); }
         clearLayerData(l,y,excluded) {
+            undo.edit(this.d);
             if (arguments.length===1) {
                 if (this.invoke("tileClearLayer",l.index,this.x,this.y)) events.notify(this,"layerDataChanged",l);
             } else {
@@ -182,6 +186,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         }
         setBitLayerValue(l,x,y,v) {
             if (arguments.length===1) {
+                undo.edit(this.d);
                 this.invoke("tileFillBits",l.index,this.x,this.y);
                 events.notify(this,"layerDataChanged",l);
             } else tileWriters.get(this.d)(this,"setBitLayerValueAt",this.x*128+local(x),this.y*128+local(y),v,l);
@@ -421,17 +426,34 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         }
     }
     function applyCompiledTheme(tile,x,y,theme) {
+        if (tile instanceof TileSnapshot) readOnlySnapshot();
+        undo.edit(tile.d);
         const [world,anchor]=dimensionIds.get(tile.d);
         x=local(x); y=local(y);
         const result=call("applyCompiledTheme",world,anchor,theme.compiledId(world),
             tile.x*128+x,tile.y*128+y,!!events.observed(tile));
         themeWrites(tile,x,y,result);
     }
-    function dimension(world, id, loose=null, resources=null) {
+    function readOnlySnapshot() { throw new Error("UnsupportedOperationException"); }
+    class TileSnapshot extends Tile {
+        getClass() { return TileSnapshot; }
+        unregister() {}
+    }
+    for (const name of ["addListener","register","setHeight","setRawHeight","setWaterLevel","setTerrain",
+            "setBitLayerValue","setLayerValue","clearLayerData","setMinMaxHeight","inhibitEvents","releaseEvents"])
+        TileSnapshot.prototype[name]=readOnlySnapshot;
+    function dimension(world, id, loose=null, resources=null, snapshotView=false) {
         let uuid;
         const route=[world,loose==null ? id : {...id,loose}];
-        const finish = (dir,x,y,sediment) => invoke("finish", String(dir), [x,y,Number(sediment)]);
-        const invoke = (method, ...args) => call("dimension", world, route[1], method, ...args);
+        const finish = (dir,x,y,sediment) => {
+            undo.edit(api);
+            return invoke("finish",String(dir),[x,y,Number(sediment)]);
+        };
+        const lease=snapshotView ? __lease(loose,8) : null;
+        const invoke = (method, ...args) => {
+            if (lease) lease();
+            return call("dimension", world, route[1], method, ...args);
+        };
         if (!invoke("exists")) return null;
         let dirtyTiles=null;
         function inhibit(tile) {
@@ -446,6 +468,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             // Tile.set* is a direct write. Dimension.set* first obtains a
             // tile for editing, which may defer its listener callbacks.
             if (!source && dirtyTiles) source=api.getTileForEditing(x>>7,y>>7);
+            undo.edit(api);
             let changed,kind;
             if (layer) {
                 kind="layerDataChanged";
@@ -568,6 +591,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
                 const factory=themes.factories.get(api);
                 const [u,v]=coordinates(x,y);
                 if (!factory?.theme) {
+                    undo.edit(api);
                     const tile=dirtyTiles ? api.getTileForEditing(u>>7,v>>7) : tiles.get((u>>7)+","+(v>>7));
                     const live=!!tile && !!events.observed(tile);
                     const result=invoke("applyTheme",u,v,live);
@@ -623,7 +647,10 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
                 }
                 if (dirtyTiles || tiles.size) {
                     for (const t of api.getTiles()) if (t.hasLayer(layer)) inhibit(t).clearLayerData(layer);
-                } else callbacks.count(layer===populate ? invoke("clearPopulate") : invoke("clearLayer",layer.index));
+                } else {
+                    undo.edit(api);
+                    callbacks.count(layer===populate ? invoke("clearPopulate") : invoke("clearLayer",layer.index));
+                }
             }
         };
         const read=key=>invoke("getProperty",key);
@@ -669,7 +696,11 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             bindSettings("Resources",resources);
         }
         const callbacks=events.bindDimension(api);
-        attributes.bind(api,(key,edit)=>invoke("attribute",key,edit),api.changed);
+        undo.bind(api,invoke,callbacks);
+        attributes.bind(api,(key,edit)=>{
+            if (edit?.managed && edit.remove!==undefined) undo.edit(api);
+            return invoke("attribute",key,edit);
+        },api.changed);
         let revision=0;
         combinedTargets.set(api,{
             observed() {
@@ -679,6 +710,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             count:callbacks.count
         });
         dimensionMappings.set(api,(req,layer)=>{
+            undo.edit(api);
             let mode=dirtyTiles ? "deferred" : "count";
             if (!dirtyTiles) for (const t of tiles.values()) {
                 if (t.isEventsInhibited()) mode="deferred";
@@ -729,6 +761,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             const removed=observed ? new HashSet(api.getTiles()) : null;
             const retained=Array.from(tiles.values(),tile=>[tile.x,tile.y]);
             const [originals,staged,count]=invoke("transformTiles",[t.turns,t.dx,t.dy],retained,scaling,observed);
+            api.clearUndo();
             for (const [slot,x,y] of originals) detach(tiles.get(x+","+y),world,slot);
             tiles.clear();
             revision++;
@@ -761,6 +794,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             }
             invoke("addTile",t.x,t.y,t.lease(),owner);
             revision++;
+            undo.add(api);
             delete t.lease;
             Object.assign(t,{d:api,invoke});
             tiles.set(t.x+","+t.y,t);
@@ -772,6 +806,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             const [tx,ty]=coordinates(x,y), key=tx+","+ty;
             const t=tiles.get(key) ?? ((dirtyTiles || callbacks.listening()) ? api.getTile(tx,ty) : null);
             const slot=invoke("removeTile",tx,ty,!!t);
+            undo.remove(api,tx,ty);
             revision++;
             tiles.delete(key);
             if (t) {
@@ -786,7 +821,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         };
         function tile(x,y) {
             const key = x+","+y;
-            if (!tiles.has(key)) tiles.set(key,Object.assign(Object.create(Tile.prototype),{d:api,invoke,x,y}));
+            if (!tiles.has(key)) tiles.set(key,Object.assign(Object.create(snapshotView ? TileSnapshot.prototype : Tile.prototype),{d:api,invoke,x,y}));
             return tiles.get(key);
         }
         api.getTile = (x,y) => {
@@ -818,7 +853,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         api.setSoloedPalette=name=>write("soloedPalette",name==null ? null : String(name));
         api.isFixOverlayCoords=()=>read("fixOverlayCoords");
         api.setFixOverlayCoords=value=>write("fixOverlayCoords",!!value);
-        beans.watch(api,["name","subsurfaceMaterial","populate","border","borderLevel","borderSize",
+        if (!snapshotView) beans.watch(api,["name","subsurfaceMaterial","populate","border","borderLevel","borderSize",
             "minecraftSeed","gridEnabled","gridSize","overlaysEnabled","minHeight","maxHeight",
             "contourSeparation","contoursEnabled","topLayerMinDepth","topLayerVariation","bottomless",
             "lastViewPosition","customBiomes","coverSteepTerrain","undergroundBiome","ceilingHeight",
@@ -826,6 +861,25 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             "scale","hiddenPalettes","soloedPalette"],api.changed);
         api.getTiles = () => new TileView(api,invoke,tile,Tile,()=>revision);
         api.getTileCoords = () => new TileView(api,invoke,(x,y)=>new Point(x,y),Point,()=>revision);
+        api.getSnapshot=()=>{
+            if (!api.isUndoAvailable()) throw new Error("IllegalStateException: No undo manager installed");
+            attributes.flush(api);
+            return dimension(world,id,invoke("dimensionSnapshot"),null,true);
+        };
+        if (snapshotView) {
+            Object.setPrototypeOf(api,DimensionSnapshot.prototype);
+            for (const name of Object.keys(api)) {
+                if (/^(set|add|remove|clear|apply)/.test(name) && typeof api[name]==="function")
+                    api[name]=readOnlySnapshot;
+            }
+            for (const name of ["changed","transform","finish","getLayerSettings","getAllLayerSettings"])
+                api[name]=readOnlySnapshot;
+            for (const name of ["registerUndoManager","unregisterUndoManager","addDimensionListener",
+                    "addPropertyChangeListener","armSavePoint","clearUndo","clearRedo"])
+                api[name]=()=>{};
+            dimensionMappings.set(api,readOnlySnapshot);
+            tileWriters.set(api,readOnlySnapshot);
+        }
         return api;
     }
     const worlds = new WeakMap();
@@ -1193,6 +1247,9 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         }
         getClass() { return Dimension; }
     }
+    class DimensionSnapshot extends Dimension {
+        getClass() { return DimensionSnapshot; }
+    }
     function wrapWorld({index}) {
         const props = call("worldProperties",index);
         let changes=0;
@@ -1323,6 +1380,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
                 return dimensions.get(a);
             },
             addDimension(d) {
+                if (d instanceof DimensionSnapshot) readOnlySnapshot();
                 const a=d.getAnchor(), route=dimensionIds.get(d);
                 if (resolve(a)) throw new Error("Dimension "+a+" already exists");
                 if (d.getMinHeight()<props.minHeight || d.getMaxHeight()>props.maxHeight)
@@ -1711,10 +1769,12 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         apply(target,selected=null) {
             const single=target instanceof Tile;
             const d=single ? target.d : target;
+            if (d instanceof DimensionSnapshot) readOnlySnapshot();
             const state=combinedTargets.get(d);
             const run=(dimension,coords)=>{
                 const [wi,anchor]=dimensionIds.get(dimension);
                 syncCombined(wi,this.index);
+                undo.edit(dimension);
                 const result=call("applyCombined",wi,anchor,this.index,coords);
                 result.added=result.added.map(wrapLayer);
                 return result;
@@ -3863,6 +3923,8 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         ["org.pepsoft.worldpainter.World2", World2],
         ["org.pepsoft.worldpainter.World2$BorderSettings", BorderSettings],
         ["org.pepsoft.worldpainter.Dimension", Dimension],
+        ["org.pepsoft.worldpainter.DimensionSnapshot", DimensionSnapshot],
+        ["org.pepsoft.worldpainter.TileSnapshot", TileSnapshot],
         ["org.pepsoft.worldpainter.Dimension$Border",DimensionBorder],
         ["org.pepsoft.worldpainter.Dimension$WallType",WallType],
         ["org.pepsoft.worldpainter.Dimension$LayerAnchor",DimensionLayerAnchor],
@@ -3991,7 +4053,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         types.set("org.pepsoft.worldpainter."+pkg+name,type);
     }
     const tunnels=__tunnelBindings({call,enumType,ScalarLayer,CustomLayer,CombinedLayer,UndergroundPocketsLayer,
-        wrapLayer,mixedMaterial,NoiseSettings,ArrayList,Anchor,Role,Capability,heightMaps,dimensionIds,builtins,types});
+        wrapLayer,mixedMaterial,NoiseSettings,ArrayList,Anchor,Role,Capability,heightMaps,dimensionIds,builtins,types,undo});
     scalarTypes.TunnelLayer=tunnels.TunnelLayer;
     delete globalThis.__tunnelBindings;
     const annotations=types.get("org.pepsoft.worldpainter.layers.Annotations");
@@ -4044,6 +4106,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             layer["getDefault"+key[0].toUpperCase()+key.slice(1)]=()=>defaults[key];
     }
     platformBindings.register(types);
+    undo.register(types);
     const beans=__propertyBindings({File,ArrayList,HashSet,types});
     delete globalThis.__propertyBindings;
     attributes.register(types,{equal:beans.equal,ArrayList,HashSet,HashMap,File,Point,JavaFloat});

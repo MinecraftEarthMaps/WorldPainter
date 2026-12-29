@@ -484,3 +484,50 @@ impl Tile {
         (any, changed)
     }
 }
+
+impl Tile {
+    /// Tile.bufferChanged categories in the order consumed by undo.js.
+    pub(crate) fn changed_buffers(&self, old: &Self) -> u8 {
+        let (height, water) = match (&self.elevations, &old.elevations) {
+            (
+                Elevations::Standard {
+                    height: h,
+                    water: w,
+                },
+                Elevations::Standard {
+                    height: a,
+                    water: b,
+                },
+            ) => (h != a, w != b),
+            (
+                Elevations::Tall {
+                    height: h,
+                    water: w,
+                },
+                Elevations::Tall {
+                    height: a,
+                    water: b,
+                },
+            ) => (h != a, w != b),
+            _ => (true, true),
+        };
+        let limits = self.build_limits() != old.build_limits();
+        let mut mask = u8::from(height || limits)
+            | (u8::from(self.terrain != old.terrain) << 1)
+            | (u8::from(water || limits) << 2)
+            | (u8::from(self.seeds != old.seeds) << 5);
+        for layer in self.layers.keys().chain(old.layers.keys()) {
+            if self.layers.get(layer) != old.layers.get(layer) {
+                mask |= if matches!(layer.size, DataSize::Bit | DataSize::BitPerChunk) {
+                    8
+                } else {
+                    16
+                };
+                if mask & 24 == 24 {
+                    break;
+                }
+            }
+        }
+        mask
+    }
+}
