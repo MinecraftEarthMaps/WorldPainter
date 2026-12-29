@@ -47,6 +47,15 @@ fn large(name: &str) -> bool {
         "sunflower" | "lilac" | "tall_grass" | "large_fern" | "rose_bush" | "peony"
     )
 }
+fn property<'a>(state: &'a str, key: &str) -> Option<&'a str> {
+    state
+        .split_once('[')?
+        .1
+        .trim_end_matches(']')
+        .split(',')
+        .filter_map(|f| f.split_once('='))
+        .find_map(|(k, v)| (k == key).then_some(v))
+}
 fn valid_plant(p: &NamedPalette, below: MaterialId, id: MaterialId, above: MaterialId) -> bool {
     let (name, base) = (p.name(id), p.name(below));
     let ground = p.properties(below);
@@ -78,7 +87,7 @@ fn valid_plant(p: &NamedPalette, below: MaterialId, id: MaterialId, above: Mater
                     | "andesite"
             ),
             "wheat" => base == "farmland",
-            n if large(n) => !p.state(id).contains("half=lower") || soil,
+            n if large(n) => property(p.state(id), "half") != Some("lower") || soil,
             "cactus" => matches!(base, "sand" | "red_sand" | "cactus"),
             "sugar_cane" => dirt || matches!(base, "sand" | "red_sand" | "sugar_cane"),
             "nether_wart" => base == "soul_sand",
@@ -105,15 +114,19 @@ fn valid_plant(p: &NamedPalette, below: MaterialId, id: MaterialId, above: Mater
         }
     }
     let state = p.state(id);
-    if p.properties(id).vegetation && state.contains("half=") {
-        if state.contains("half=upper") {
-            return base == name && p.state(below).contains("half=lower");
+    if p.properties(id).vegetation {
+        let Some(half) = property(state, "half") else {
+            return true;
+        };
+        if half == "upper" {
+            return base == name && property(p.state(below), "half") == Some("lower");
         }
         let young = name == "pitcher_crop"
-            && state
-                .split(['[', ',', ']'])
-                .any(|v| matches!(v, "age=0" | "age=1" | "age=2"));
-        return young || (p.name(above) == name && p.state(above).contains("half=upper"));
+            && property(state, "age")
+                .and_then(|age| age.parse::<i32>().ok())
+                .is_some_and(|age| age < 3);
+        return young
+            || (p.name(above) == name && property(p.state(above), "half") == Some("upper"));
     }
     true
 }
@@ -398,7 +411,10 @@ impl PostProcessor {
             } else if matches!(base, "warped_nylium" | "crimson_nylium") && info.opacity == 15 {
                 below = p.intern("netherrack")?;
                 col[i - 1] = below;
-            } else if self.persistent && info.leaf && !p.state(id).contains("persistent=true") {
+            } else if self.persistent
+                && info.leaf
+                && property(p.state(id), "persistent") != Some("true")
+            {
                 id = p.with_property(id, "persistent", "true")?;
             }
             if let Some(snowy) = p.properties(below).snowy {
@@ -409,7 +425,10 @@ impl PostProcessor {
                     col[i - 1] = below;
                 }
             }
-            if large(p.name(id)) && p.state(id).contains("half=upper") && large(p.name(below)) {
+            if large(p.name(id))
+                && property(p.state(id), "half") == Some("upper")
+                && large(p.name(below))
+            {
                 id = p.with_property(below, "half", "upper")?;
             }
             let ground = p.properties(below);
@@ -443,22 +462,14 @@ impl PostProcessor {
                             .is_none_or(|v| p.properties(v).empty)
                     }))
             {
-                id = ids.air;
+                id = if p.properties(id).contains_water {
+                    ids.water
+                } else {
+                    ids.air
+                };
             }
-            if !self.leave_plants
-                && (p.properties(id).vegetation
-                    || matches!(
-                        p.name(id),
-                        "grass"
-                            | "lily_pad"
-                            | "chorus_plant"
-                            | "chorus_flower"
-                            | "sea_pickle"
-                            | "red_mushroom"
-                            | "brown_mushroom"
-                    ))
-                && !valid_plant(p, below, id, above)
-            {
+            // Java checks support by block name even for non-vegetation such as dead coral.
+            if !self.leave_plants && !valid_plant(p, below, id, above) {
                 id = if p.properties(id).contains_water {
                     ids.water
                 } else {
