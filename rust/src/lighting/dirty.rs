@@ -58,6 +58,11 @@ impl<'a> LocalChunk<'a> {
 
     fn write(&mut self, col: usize, z: i32, sky: bool, value: u8) -> bool {
         let old = self.light(col, z, sky);
+        self.update(col, z, sky, old, value)
+    }
+
+    #[inline]
+    fn update(&mut self, col: usize, z: i32, sky: bool, old: u8, value: u8) -> bool {
         if old == value {
             return false;
         }
@@ -109,6 +114,14 @@ struct Column {
 }
 
 impl Column {
+    fn index(self) -> usize {
+        if self.slot == usize::MAX {
+            0
+        } else {
+            1 + self.slot * 256 + self.col
+        }
+    }
+
     fn block(self, chunks: &[LocalChunk], z: i32) -> Option<MaterialId> {
         let c = &chunks.get(self.slot)?.chunk;
         c.columns[self.col].get((z - c.min) as usize).copied()
@@ -281,13 +294,17 @@ impl BlockPropertiesCalculator {
                 .iter()
                 .any(|c| c.sections.iter().any(|section| section[0].is_some()));
         let (mut from, mut to) = (low, end - 1);
+        let mut active = Sweep::new(1 + chunks.len() * 256);
         loop {
+            active.begin(from, to);
             let (mut first, mut last) = (max, min - 1);
             for (slot, columns, limit) in &limits {
                 let slot = *slot;
                 for near in columns {
                     let col = near.centre.col;
-                    for z in (from..=to.min(*limit)).rev() {
+                    let index = near.centre.index();
+                    let mut scan = active.column(index, *limit);
+                    while let Some(z) = scan.next_level() {
                         let id = chunks[slot].chunk.columns[col][(z - min) as usize];
                         let mut props = p.properties(id);
                         let mut changed = false;
@@ -325,12 +342,13 @@ impl BlockPropertiesCalculator {
                         }
                         let loss = self.opacity(props);
                         if self.sky {
+                            let old = chunks[slot].light(col, z, true);
                             let v = if loss == 15 {
                                 0
-                            } else if chunks[slot].light(col, z, true) == 15
+                            } else if old == 15
                                 || (!self.numbered
+                                    && props.water
                                     && chunks[slot].light(col, z + 1, true) == 15
-                                    && p.name(id) == "water"
                                     && near
                                         .centre
                                         .block(&chunks, z + 1)
@@ -340,7 +358,13 @@ impl BlockPropertiesCalculator {
                             } else {
                                 near.surrounding(&chunks, z, true, loss)
                             };
-                            changed |= chunks[slot].write(col, z, true, v);
+                            let highest = chunks[slot].highest_sky;
+                            if chunks[slot].update(col, z, true, old, v) {
+                                if chunks[slot].highest_sky > highest.saturating_add(1) {
+                                    active.invalidate(&mut scan);
+                                }
+                                changed = true;
+                            }
                         }
                         if spread_block {
                             let old = chunks[slot].light(col, z, false);
@@ -351,12 +375,17 @@ impl BlockPropertiesCalculator {
                             } else {
                                 0
                             };
-                            changed |= chunks[slot].write(col, z, false, v);
+                            changed |= chunks[slot].update(col, z, false, old, v);
                         }
                         if changed {
-                            first = first.min(z);
-                            last = last.max(z);
+                            scan.changed(z);
                         }
+                    }
+                    let changes = scan.changes;
+                    if changes.low <= changes.high {
+                        first = first.min(changes.low);
+                        last = last.max(changes.high);
+                        active.finish(index, near.sides.map(Column::index), changes);
                     }
                 }
             }

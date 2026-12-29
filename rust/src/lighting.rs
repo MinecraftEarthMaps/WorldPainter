@@ -2,6 +2,8 @@
 //! BlockPropertiesCalculator for WorldPainter block-based platforms.
 //! Java firstPass, ordered secondPass sweeps and finalise over the original dirty box.
 mod dirty;
+mod sweep;
+use sweep::{Span, Sweep};
 use crate::export::progress::{Pass, Reporter};
 use crate::{
     anvil::Result,
@@ -17,6 +19,7 @@ use std::collections::HashMap;
 // block light, a second stores attenuation and the neighbour information
 // used by calculateDistance and calculateSkyLightLevel.
 const UNSET_LEAF: u8 = 8;
+const LEAF_SLOTS: usize = UNSET_LEAF as usize + 1;
 const SUPPORT: u8 = 9;
 const EXPOSED_WATER: u8 = 10;
 
@@ -27,10 +30,19 @@ fn persistent(p: &NamedPalette, id: MaterialId) -> bool {
 }
 
 #[derive(Default)]
-struct LeafVariants(HashMap<(MaterialId, u8), MaterialId>);
+struct LeafVariants(Vec<[Option<MaterialId>; LEAF_SLOTS]>);
 impl LeafVariants {
     fn get(&mut self, p: &mut NamedPalette, id: MaterialId, distance: u8) -> Result<MaterialId> {
-        if let Some(&v) = self.0.get(&(id, distance)) {
+        // Palette IDs remain stable as new distance variants are interned.
+        if distance > UNSET_LEAF {
+            // Script-provided states may contain a nonstandard distance.
+            return p.with_property(id, "distance", &distance.to_string());
+        }
+        let index = id as usize;
+        if index >= self.0.len() {
+            self.0.resize(p.state_count(), [None; LEAF_SLOTS]);
+        }
+        if let Some(v) = self.0[index][distance as usize] {
             return Ok(v);
         }
         let v = if distance == UNSET_LEAF {
@@ -45,7 +57,7 @@ impl LeafVariants {
         } else {
             p.with_property(id, "distance", &distance.to_string())?
         };
-        self.0.insert((id, distance), v);
+        self.0[index][distance as usize] = Some(v);
         Ok(v)
     }
 }
@@ -61,6 +73,8 @@ struct LightVolume {
     low: usize,
     high: usize,
     highest_sky: Vec<Option<usize>>,
+    // Inclusive bounds for leaf removal and special sky-light receivers.
+    final_ranges: Vec<Span>,
 }
 
 pub struct BlockPropertiesCalculator {
@@ -203,6 +217,21 @@ impl BlockPropertiesCalculator {
         let count = positions.len() * 256 + 1;
         let mut adjacent = vec![[0usize; 4]; count];
         let mut cells = vec![1u8; count * stride];
+        // Numbered height scans ignore the Add byte. Preserve checks above
+        // their reported tops in case those levels contain a sky receiver.
+        let full_finalise = self.numbered || p.properties(p.materials().air).receives_light;
+        let mut final_ranges = vec![Span::EMPTY; count];
+        let opaque: Vec<_> = (0..p.state_count())
+            .map(|i| {
+                let m = p.properties(i as MaterialId);
+                m.opacity == 15
+                    && m.block_light == 0
+                    && !m.leaf
+                    && !m.sustains_leaves
+                    && !m.receives_light
+                    && !m.water
+            })
+            .collect();
         let mut variants = LeafVariants::default();
         // MC115/118 allocate a skylight array on the first non-transparent
         // block scanned from above. It remains allocated even if secondPass
@@ -232,16 +261,36 @@ impl BlockPropertiesCalculator {
                 tops.insert((cx, cy), span - 1);
             }
             let top = span.next_multiple_of(16);
+            let [west, east, north, south] =
+                [(cx - 1, cy), (cx + 1, cy), (cx, cy - 1), (cx, cy + 1)]
+                    .map(|key| positions.get(&key).copied());
             for (i, col) in c.columns.iter_mut().enumerate() {
                 let index = start + i;
                 let base = index * stride;
-                let x = 16 * cx + (i % 16) as i32;
-                let y = 16 * cy + (i / 16) as i32;
-                adjacent[index] = [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)].map(|(u, v)| {
-                    positions
-                        .get(&(u >> 4, v >> 4))
-                        .map_or(0, |&n| n + ((u & 15) + 16 * (v & 15)) as usize)
-                });
+                // Interior neighbours are contiguous. Only the four edge
+                // strips need a different chunk or the missing-column sentinel.
+                adjacent[index] = [
+                    if i % 16 == 0 {
+                        west.map_or(0, |w| w + i + 15)
+                    } else {
+                        index - 1
+                    },
+                    if i % 16 == 15 {
+                        east.map_or(0, |e| e + i - 15)
+                    } else {
+                        index + 1
+                    },
+                    if i < 16 {
+                        north.map_or(0, |n| n + i + 240)
+                    } else {
+                        index - 16
+                    },
+                    if i >= 240 {
+                        south.map_or(0, |s| s + i - 240)
+                    } else {
+                        index + 16
+                    },
+                ];
                 let mut direct = self.sky;
                 let mut empty_above = true;
                 if self.sky {
@@ -250,7 +299,17 @@ impl BlockPropertiesCalculator {
                     let first_sky = if self.mc_region { height } else { top };
                     light[base + first_sky + 1..base + stride].fill(15);
                 }
-                for (j, id) in col[..top].iter_mut().enumerate().rev() {
+                // A solid, non-emitting bottom run has zero light and cannot
+                // support leaves. Scan its topmost block normally to close
+                // direct skylight and record the highest affected section.
+                let bottom = col[..top]
+                    .iter()
+                    .position(|&id| !opaque[id as usize])
+                    .unwrap_or(top)
+                    .saturating_sub(1);
+                cells[base + 1..base + 1 + bottom].fill(15);
+                let mut final_range = Span::EMPTY;
+                for (j, id) in col[..top].iter_mut().enumerate().skip(bottom).rev() {
                     let at = base + j + 1;
                     if self.distance && p.properties(*id).leaf {
                         *id = variants.get(p, *id, UNSET_LEAF)?;
@@ -258,6 +317,10 @@ impl BlockPropertiesCalculator {
                         high = high.max(j);
                     }
                     let props = p.properties(*id);
+                    if props.leaf || props.receives_light {
+                        final_range.low = j as i32;
+                        final_range.high = final_range.high.max(j as i32);
+                    }
                     let loss = self.opacity(props);
                     let kind = if self.distance && props.leaf {
                         UNSET_LEAF
@@ -295,6 +358,14 @@ impl BlockPropertiesCalculator {
                         light[at] |= props.block_light << 4;
                     }
                 }
+                final_ranges[index] = if full_finalise {
+                    Span {
+                        low: 0,
+                        high: height as i32 - 1,
+                    }
+                } else {
+                    final_range
+                };
             }
         }
 
@@ -329,6 +400,7 @@ impl BlockPropertiesCalculator {
             low,
             high,
             highest_sky,
+            final_ranges,
         })
     }
 
@@ -355,16 +427,21 @@ impl BlockPropertiesCalculator {
         let (mut from, mut to) = (*low, *high);
         let mut iteration = 0;
         let maximum = if self.sky || self.block { 16. } else { 7. };
+        let mut active = Sweep::new(adjacent.len());
         while from <= to {
+            active.begin(from as i32, to as i32);
             let (mut first, mut last) = (height, 0usize);
             for &(key, start, cap) in limits.iter() {
                 let c = r.chunks.get_mut(&key).unwrap();
                 for x in 0..16 {
                     for y in 0..16 {
                         let i = x + 16 * y;
-                        let base = (start + i) * stride;
-                        let [west, east, north, south] = adjacent[start + i].map(|n| n * stride);
-                        for j in (from..=to.min(cap)).rev() {
+                        let index = start + i;
+                        let mut scan = active.column(index, cap as i32);
+                        let base = index * stride;
+                        let [west, east, north, south] = adjacent[index].map(|n| n * stride);
+                        while let Some(z) = scan.next_level() {
+                            let j = z as usize;
                             let h = j + 1;
                             let at = base + h;
                             let near = [at + 1, west + h, east + h, north + h, south + h, at - 1];
@@ -376,7 +453,7 @@ impl BlockPropertiesCalculator {
                                 continue;
                             }
                             let mut changed = false;
-                            if leaf {
+                            if leaf && kind > 1 {
                                 let mut distance = kind;
                                 // calculateDistance checks south, west, below,
                                 // east, above and north, stopping at a log.
@@ -438,9 +515,14 @@ impl BlockPropertiesCalculator {
                                 light[at] = sky | (block << 4);
                             }
                             if changed || light[at] != old {
-                                first = first.min(j);
-                                last = last.max(j);
+                                scan.changed(z);
                             }
+                        }
+                        let changes = scan.changes;
+                        if changes.low <= changes.high {
+                            first = first.min(changes.low as usize);
+                            last = last.max(changes.high as usize);
+                            active.finish(index, adjacent[index], changes);
                         }
                     }
                 }
@@ -478,7 +560,11 @@ impl BlockPropertiesCalculator {
                     let i = x + 16 * y;
                     let index = start + i;
                     let base = index * stride;
-                    for j in (low..=high.min(cap)).rev() {
+                    let range = volume.final_ranges[index];
+                    let bottom = range.low.max(low as i32);
+                    let top = range.high.min(high.min(cap) as i32);
+                    for z in (bottom..=top).rev() {
+                        let j = z as usize;
                         let id = &mut c.columns[i][j];
                         let at = base + j + 1;
                         if self.remove && cells[at] >> 4 == 7 && !persistent(p, *id) {
