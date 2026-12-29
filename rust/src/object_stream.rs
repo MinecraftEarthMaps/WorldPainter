@@ -448,6 +448,16 @@ impl Stream {
             _ => None,
         }
     }
+    pub(crate) fn replace_elements(&mut self, h: Handle, values: Vec<Handle>) -> Result<()> {
+        let Node::Objects(data, _) = &mut self.nodes[h.0] else {
+            return Err("expected an object array".into());
+        };
+        if data.len() != values.len() {
+            return Err("object array length changed".into());
+        }
+        *data = values;
+        Ok(())
+    }
     pub fn elements(&self, h: Handle) -> impl Iterator<Item = Handle> + '_ {
         let values: &[Handle] = match self.node(h) {
             Node::Object { annotations, .. } => annotations,

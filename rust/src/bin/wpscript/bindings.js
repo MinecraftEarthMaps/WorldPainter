@@ -1249,7 +1249,16 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     class TreeLayer extends Layer {}
     // Java collections compare layers by ID and points by coordinates.
     // Prefix string keys as well so literal strings cannot alias objects.
+    class MinecraftCoords {
+        constructor(x,z) { this.x=x|0; this.z=z|0; Object.freeze(this); }
+        getX() { return this.x; }
+        getZ() { return this.z; }
+        equals(other) { return other instanceof MinecraftCoords && other.x===this.x && other.z===this.z; }
+        hashCode() { return Math.imul(this.x,65537)+this.z|0; }
+        toString() { return this.x+","+this.z; }
+    }
     function equalityKey(value) {
+        if (value instanceof MinecraftCoords) return "chunk:"+value;
         if (value instanceof Path) return "path:"+value.path;
         if (value instanceof Tile) return "tile:"+value.x+","+value.y;
         if (value instanceof Point) return "point:"+value.x+","+value.y;
@@ -1378,6 +1387,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         }
     }
     function syncWorld(world) {
+        volumes.flush();
         for (const model of trackedModels) flushModel(model);
         entities.sync();
         worldBiomeSync.get(world)?.();
@@ -3600,7 +3610,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             return this.aliases?.get(equalityKey(key)) ?? key;
         }
         set(key,value) {
-            if (key instanceof Layer || key instanceof Point || key instanceof Tile || key instanceof Path || key instanceof AttributeKey) {
+            if (key instanceof MinecraftCoords || key instanceof Layer || key instanceof Point || key instanceof Tile || key instanceof Path || key instanceof AttributeKey) {
                 this.aliases ??= new Map();
                 const token=equalityKey(key);
                 if (this.aliases.has(token)) key=this.aliases.get(token);
@@ -3752,6 +3762,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         }
     }
     function flushModel(model) {
+        model=volumes.resolve(model);
         if (model.source) flushModel(model.source);
         for (const [key,before] of model.attrs.snapshots) {
             const value=model.attrs.get(key);
@@ -3917,10 +3928,11 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     }
     class WrappedModel extends Model {
         constructor(object,spec) {
-            if (!(object instanceof Model)) throw new TypeError("Expected a WorldPainter model");
-            flushModel(object);
-            entities.sync(object);
-            const [index,info] = call("wrapModel",object.index,spec);
+            const native=volumes.resolve(object);
+            if (!(native instanceof Model)) throw new TypeError("Expected a WorldPainter model");
+            flushModel(native);
+            entities.sync(native);
+            const [index,info] = call("wrapModel",native.index,spec);
             return Model.from(index,info,object);
         }
         static getSimpleName() { return this.name; }
@@ -4161,7 +4173,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         clone() { return new Bo2ObjectTube(this.name,this.objects.map(obj => obj.clone())); }
     }
     function installProvider(index,config,provider) {
-        const objects=Array.from(provider.getAllObjects(),m=>m.index);
+        const objects=Array.from(provider.getAllObjects(),m=>volumes.resolve(m).index);
         return call("objectLayer",index,config,provider.getName(),objects,tubeFrequencies.get(provider) ?? null);
     }
     class Bo2Layer extends CustomLayer {
@@ -4768,6 +4780,8 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     delete globalThis.__materialBindings;
     __objectExporterBindings({types,enumType,Material,WPObject,Capability});
     delete globalThis.__objectExporterBindings;
+    const volumes=__volumeBindings({types,Point3i,Rectangle:heightMaps.Rectangle,Material,WPObject,Model,Plant,MinecraftCoords});
+    delete globalThis.__volumeBindings;
     const exportWorldOperation=__exporterBindings({call,types,enumType,HashMap,fixedSet,wrapLayer,File,worlds,syncWorld,
         WorldExportSettings,JavaExportSettings,HistoryEntry,System,Configuration,mcemExports,ScriptException});
     delete globalThis.__exporterBindings;

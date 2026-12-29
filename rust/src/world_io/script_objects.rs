@@ -200,6 +200,8 @@ pub struct Info {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Edit {
+    #[serde(skip)]
+    Volume(Box<GenericObject>),
     Name(String),
     Entities {
         tile: bool,
@@ -216,6 +218,14 @@ pub enum Edit {
 impl Edit {
     fn apply(&self, s: &mut Stream, h: Handle) -> Result<()> {
         let (key, value) = match self {
+            Self::Volume(obj) => {
+                if s.class_name(h) != Some(GENERIC) {
+                    return Err("expected a volume-backed GenericObject".into());
+                }
+                let data = s.generic_cells(obj);
+                s.replace_elements(s.reference(h, "data"), data)?;
+                return Self::Offset((obj.offset != [0; 3]).then_some(obj.offset)).apply(s, h);
+            }
             Self::Entities { tile, items } => return entities::replace(s, h, *tile, items),
             Self::Name(name) => {
                 let name = s.text_node(name);

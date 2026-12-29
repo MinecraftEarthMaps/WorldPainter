@@ -25,6 +25,7 @@ mod models;
 mod nashorn;
 mod preview;
 mod save;
+mod volume;
 
 // Nashorn's Source distinguishes Reader input (ScriptingTool), File
 // input (load) and script text with a virtual source name.
@@ -185,6 +186,7 @@ fn run(args: Vec<String>, dir: String) -> Result<()> {
         globals.set("__loadScript", Func::from(load))?;
         let host = Rc::new(RefCell::new(host::Host::default()));
         inputs::install(&ctx, host.clone())?;
+        volume::register(&globals, host.clone())?;
         let exports = host.clone();
         globals.set(
             "__observedExport",
@@ -311,6 +313,7 @@ fn run(args: Vec<String>, dir: String) -> Result<()> {
             ctx.eval::<(), _>(include_str!("importer.js"))?;
             ctx.eval::<(), _>(include_str!("materials.js"))?;
             ctx.eval::<(), _>(include_str!("object_exporter.js"))?;
+            ctx.eval::<(), _>(include_str!("volume.js"))?;
             ctx.eval::<(), _>(include_str!("progress.js"))?;
             ctx.eval::<(), _>(include_str!("exporter.js"))?;
             ctx.eval::<(), _>(include_str!("tunnels.js"))?;

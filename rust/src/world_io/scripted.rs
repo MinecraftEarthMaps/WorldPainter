@@ -328,6 +328,18 @@ impl Stream {
         self.generic_data(obj, false)
     }
 
+    pub(super) fn generic_cells(&mut self, obj: &GenericObject) -> Vec<Handle> {
+        let mut unique = BTreeMap::new();
+        obj.blocks
+            .iter()
+            .map(|v| {
+                v.as_ref()
+                    .map(|m| *unique.entry(m).or_insert_with(|| self.material_node(m)))
+                    .unwrap_or_default()
+            })
+            .collect()
+    }
+
     pub(super) fn generic_data(&mut self, obj: &GenericObject, copy: bool) -> Result<Handle> {
         let [x, y, z] = obj.size;
         // GenericObject(WPObject) allocates an X by Y by Y array, even when
@@ -343,16 +355,7 @@ impl Stream {
         {
             return Err("invalid GenericObject dimensions".into());
         }
-        let mut unique = BTreeMap::new();
-        let data = obj
-            .blocks
-            .iter()
-            .map(|v| {
-                v.as_ref()
-                    .map(|m| *unique.entry(m).or_insert_with(|| self.material_node(m)))
-                    .unwrap_or_default()
-            })
-            .collect();
+        let data = self.generic_cells(obj);
         let data = self.append_node(Node::Objects(data, Handle::default()));
         let [dx, dy, dz] = obj.offset;
         let point = self.object(

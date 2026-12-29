@@ -386,6 +386,32 @@ impl Host {
         self.dispatch(a)
     }
 
+    pub(super) fn edit_model(
+        &mut self,
+        id: usize,
+        edit: wp_slope::world_io::script_objects::Edit,
+    ) -> Result<()> {
+        self.models
+            .get(id)
+            .ok_or("unknown model")?
+            .borrow_mut()
+            .edit_child(&mut self.worlds, 0, &edit)?;
+        for &parent in self.wrapped_models.keys() {
+            let mut child = parent;
+            let mut depth = 0;
+            while let Some(next) = self.wrapped_models.get(&child) {
+                child = *next;
+                depth += 1;
+                if child == id {
+                    self.models[parent]
+                        .borrow_mut()
+                        .edit_child(&mut self.worlds, depth, &edit)?;
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
     pub(super) fn add_model(&mut self, (m, info): super::models::Loaded) -> Value {
         self.models.push(std::rc::Rc::new(RefCell::new(m)));
         json!([self.models.len() - 1, info])
@@ -913,11 +939,14 @@ impl Host {
                 }
                 Ok(json!([next, info]))
             }
+            "editModel" => {
+                self.edit_model(index(&a[1])?, serde_json::from_value(a[2].clone())?)?;
+                Ok(Value::Null)
+            }
             "modelEntities"
             | "schemPalette"
             | "sparseModelPositions"
             | "cloneModel"
-            | "editModel"
             | "modelMaterial"
             | "guessModelOffset"
             | "guessModelConnections" => {
@@ -940,29 +969,6 @@ impl Host {
                         }
                         self.models.push(std::rc::Rc::new(RefCell::new(duplicate)));
                         Ok(json!(self.models.len() - 1))
-                    }
-                    "editModel" => {
-                        let edit = serde_json::from_value(a[2].clone())?;
-                        m.edit_child(&mut self.worlds, 0, &edit)?;
-                        drop(m);
-                        let id = index(&a[1])?;
-                        for &parent in self.wrapped_models.keys() {
-                            let mut child = parent;
-                            let mut depth = 0;
-                            while let Some(next) = self.wrapped_models.get(&child) {
-                                child = *next;
-                                depth += 1;
-                                if child == id {
-                                    self.models[parent].borrow_mut().edit_child(
-                                        &mut self.worlds,
-                                        depth,
-                                        &edit,
-                                    )?;
-                                    break;
-                                }
-                            }
-                        }
-                        Ok(Value::Null)
                     }
                     _ => Ok(json!(m.material(
                         serde_json::from_value(a[2].clone())?,

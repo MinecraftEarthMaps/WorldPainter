@@ -135,6 +135,16 @@ without having an explicit waterlogged value. Scripts supplying a
 Ordinary region exports use the Rust renderer and its per-palette block
 state cache.
 
+Scripts can also render into a `MinecraftWorldObject` bounded by a
+`org.pepsoft.util.Box`. Its `VirtualChunk` views use Minecraft X/Y/Z
+coordinates. The object uses WorldPainter X/Y/height coordinates. Unedited
+columns share their initial blocks in Rust. As in WPCore, null cells are
+unmasked and explicit air cells participate in placement and height queries.
+For custom object providers and transformations, the native engine updates
+a `GenericObject` from the volume before export or save. Reloading that
+object gives a `GenericObject` with its blocks and offset, without the
+writable world interface.
+
 Scripts can wrap loaded or script-created models with WorldPainter's `RotatedObject`,
 `MirroredObject` and `SkewedObject`. The wrappers preserve the source object
 in saved projects. Material rotation, mirroring and inversion use the native
