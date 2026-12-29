@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use std::{env, fs::File, io::BufReader, path::Path};
 use wp_slope::{anvil::Result, export_settings::WorldExportSettings, world_io::World2};
-const USAGE: &str = "usage: wp-world PROJECT.world NEW_WORLD_DIRECTORY [--data-pack FILE] [--saved-settings | [--dimension ID] [--tile X,Y] [--skip STEP]]
+const USAGE: &str = "usage: wp-world PROJECT.world NEW_WORLD_DIRECTORY [--name NAME] [--data-pack FILE] [--saved-settings | [--dimension ID] [--tile X,Y] [--skip STEP]]
+--name sets the Minecraft display name independently of the output directory.
 Repeat --dimension for multiple dimensions (0 overworld, 1 nether, 2 end).
 Repeat --tile for multiple tiles in exactly one dimension.
 Repeat --skip for caves, resources, lighting or leaves.";
@@ -15,6 +16,7 @@ fn main() -> Result<()> {
     }
     let output = args.next().ok_or(USAGE)?;
     let mut saved = false;
+    let mut name = None;
     let mut options = WorldExportSettings::default();
     while let Some(arg) = args.next() {
         if arg == "--saved-settings" {
@@ -28,6 +30,7 @@ fn main() -> Result<()> {
         }
         let value = value.to_str().ok_or(USAGE)?;
         match arg.to_str() {
+            Some("--name") => name = Some(value.to_owned()),
             Some("--dimension") => {
                 options.dimensions.insert(value.parse()?);
             }
@@ -58,7 +61,11 @@ fn main() -> Result<()> {
             "Missing CUSTOM_{slot} was replaced with magenta wool and the Plains biome for export."
         );
     }
-    let report = world.export_with_settings(Path::new(&output), &options)?;
+    let report = world.export_named(
+        Path::new(&output),
+        name.as_deref().unwrap_or(&world.name),
+        &options,
+    )?;
     for item in report.pending {
         eprintln!("Incomplete export: {item}");
     }

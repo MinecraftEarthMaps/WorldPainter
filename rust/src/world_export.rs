@@ -177,6 +177,7 @@ impl World2 {
 
     fn level_tags(
         &self,
+        name: &str,
         options: &WorldExportSettings,
         ms: i64,
         max_height: i32,
@@ -186,7 +187,7 @@ impl World2 {
         let version = self.export_version()?;
         let surface = self.detail(0).ok_or("missing overworld detail dimension")?;
         let spawn = options.spawn(self);
-        let mut root = anvil::level(&self.name, spawn, ms);
+        let mut root = anvil::level(name, spawn, ms);
         let Value::Compound(tags) = &mut root else {
             unreachable!()
         };
@@ -498,6 +499,17 @@ impl World2 {
         path: &Path,
         options: &WorldExportSettings,
     ) -> Result<ExportReport> {
+        self.export_named(path, &self.name, options)
+    }
+
+    /// JavaWorldExporter.createWorld uses the supplied name for LevelName.
+    /// Keep the caller's destination path independent of this display string.
+    pub fn export_named(
+        &self,
+        path: &Path,
+        name: &str,
+        options: &WorldExportSettings,
+    ) -> Result<ExportReport> {
         options.validate(self)?;
         let version = self.export_version()?;
         let time = SystemTime::now().duration_since(UNIX_EPOCH)?;
@@ -505,7 +517,7 @@ impl World2 {
         let mut dimensions = BTreeMap::new();
         let limits = self.level_limits(version)?;
         let (level, generation) =
-            self.level_tags(options, time.as_millis().try_into()?, limits.1)?;
+            self.level_tags(name, options, time.as_millis().try_into()?, limits.1)?;
         let s = &self.stream;
         fs::create_dir(path)?;
         let lock = path.join("session.lock");
