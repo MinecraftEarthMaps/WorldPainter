@@ -28,6 +28,10 @@ pub(crate) fn base_height(s: &crate::object_stream::Stream, factory: Handle) -> 
 pub(crate) struct Master {
     pub source: Dimension,
     layers: BTreeMap<Layer, bool>,
+    factory: HeightMapTileFactory,
+}
+
+pub(crate) struct HeightMapTileFactory {
     height: Option<Heights>,
     lava: bool,
     theme: theme::Theme,
@@ -59,19 +63,8 @@ impl World2 {
             return Err("scaled master tile outside block coordinate range".into());
         }
         let s = &self.stream;
-        let factory = s.reference(project.source, "tileFactory");
-        // HeightMapTileFactory.readObject migrates version zero's inline
-        // SimpleTheme fields, preferring ranges over the legacy table.
-        let theme = if s.int(factory, "version", 0) < 1 {
-            factory
-        } else {
-            s.reference(factory, "theme")
-        };
-        // ScalingHelper constructs a new HeightMapTileFactory, which calls
-        // setSeed on the scaled map (including every child) and its theme.
-        let seed = s.number(factory, "seed").unwrap_or(0);
-        let height = Heights::load(s, s.reference(factory, "heightMap"), Some(seed));
-        if height.is_none() {
+        let factory = HeightMapTileFactory::load(self, project, &source, true, pending)?;
+        if factory.height.is_none() {
             pending.insert(
                 "master edge heights use nearest saved terrain for unsupported tile factory".into(),
             );
@@ -92,13 +85,10 @@ impl World2 {
                 )
             })
             .collect();
-        let theme = theme::Theme::load(self, theme, seed, &source, pending)?;
         d.master = Some(Arc::new(Master {
             source,
             layers,
-            height,
-            lava: s.int(factory, "floodWithLava", 0) != 0,
-            theme,
+            factory,
         }));
         Ok(())
     }
@@ -132,7 +122,9 @@ impl Grid {
 
 impl Master {
     pub fn has_layer(&self, l: Layer) -> bool {
-        self.layers.contains_key(&l) || self.theme.contains(l) || l == FLOOD_WITH_LAVA && self.lava
+        self.layers.contains_key(&l)
+            || self.factory.theme.contains(l)
+            || l == FLOOD_WITH_LAVA && self.factory.lava
     }
     pub fn flatten(&self, tx: i32, ty: i32, detail: Option<&Tile>) -> Tile {
         let d = &self.source;
@@ -145,7 +137,7 @@ impl Master {
             if let Some((tile, u, v)) = d.at(x, y) {
                 return tile.height(u, v) as f64;
             }
-            if let Some(map) = &self.height {
+            if let Some(map) = &self.factory.height {
                 let value = (map.sample(x, y) as f32).clamp(min as f32, (max - 1) as f32);
                 return (min as f32 + ((value - min as f32) * 256.).floor() / 256.) as f64;
             }
@@ -183,6 +175,7 @@ impl Master {
                         let x = (tx * 128 + u as i32) as f32 / 16.;
                         let y = (ty * 128 + v as i32) as f32 / 16.;
                         let base = self
+                            .factory
                             .height
                             .as_ref()
                             .map_or_else(
@@ -190,11 +183,7 @@ impl Master {
                                 |map| map.sample_scaled(x, y) as f32,
                             )
                             .clamp(min as f32, (max - 1) as f32);
-                        t.set_height(u, v, base);
-                        if self.lava {
-                            t.set_value(FLOOD_WITH_LAVA, u, v, 1);
-                        }
-                        self.theme.apply(&mut t, u, v, &mut rng);
+                        self.factory.apply(&mut t, u, v, base, &mut rng);
                     }
                 }
                 let mut missing = 0;
@@ -234,5 +223,55 @@ impl Master {
             }
         }
         t
+    }
+}
+
+impl HeightMapTileFactory {
+    fn load(
+        w: &World2,
+        project: &ProjectDimension,
+        d: &Dimension,
+        scaled: bool,
+        pending: &mut BTreeSet<String>,
+    ) -> Result<Self> {
+        let s = &w.stream;
+        let factory = s.reference(project.source, "tileFactory");
+        // HeightMapTileFactory.readObject migrates version zero's inline
+        // SimpleTheme fields, preferring ranges over the legacy table.
+        let theme = if s.int(factory, "version", 0) < 1 {
+            factory
+        } else {
+            s.reference(factory, "theme")
+        };
+        // ScalingHelper constructs a new HeightMapTileFactory, which calls
+        // setSeed on the scaled map (including every child) and its theme.
+        let seed = s.number(factory, "seed").unwrap_or(0);
+        let height = Heights::load(s, s.reference(factory, "heightMap"), scaled.then_some(seed));
+        // An unscaled saved factory retains its maps' and theme's own seeds.
+        let theme_seed = if scaled {
+            seed
+        } else {
+            s.number(theme, "seed").unwrap_or(seed)
+        };
+        Ok(Self {
+            height,
+            lava: s.int(factory, "floodWithLava", 0) != 0,
+            theme: theme::Theme::load(w, theme, theme_seed, d, pending)?,
+        })
+    }
+
+    fn apply(
+        &self,
+        t: &mut Tile,
+        u: usize,
+        v: usize,
+        height: f32,
+        rng: &mut crate::random::Random,
+    ) {
+        t.set_height(u, v, height);
+        if self.lava {
+            t.set_value(FLOOD_WITH_LAVA, u, v, 1);
+        }
+        self.theme.apply(t, u, v, rng);
     }
 }
