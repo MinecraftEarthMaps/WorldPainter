@@ -301,6 +301,9 @@ impl Tile {
             Elevations::Tall { height, water } => [Ints(height), Shorts(water)],
         }
     }
+    pub fn has_layer(&self, layer: Layer) -> bool {
+        self.layers.contains_key(&layer)
+    }
     pub fn layers(&self) -> impl Iterator<Item = Layer> + '_ {
         self.layers.keys().copied()
     }
@@ -351,6 +354,28 @@ impl Tile {
     }
     pub fn set_value(&mut self, layer: Layer, x: usize, y: usize, value: u8) {
         self.write_layer_value(layer, x, y, value);
+    }
+    /// Tile.setLayerValue allocates the packed buffer before checking the
+    /// supplied range. Scripts catching the exception can see that layer,
+    /// but no layerDataChanged event is delivered for the failed write.
+    pub(crate) fn write_script_value(
+        &mut self,
+        layer: Layer,
+        x: usize,
+        y: usize,
+        value: i32,
+    ) -> Result<bool, String> {
+        let (_, _, mask) = layer.address(x, y);
+        if !(0..=i32::from(mask)).contains(&value) {
+            self.include_layer(layer);
+            let size = match layer.size {
+                DataSize::Nibble => "nibble",
+                DataSize::Byte => "byte",
+                _ => "bit",
+            };
+            return Err(format!("Illegal value {value} for {size} sized layer"));
+        }
+        Ok(self.write_layer_value(layer, x, y, value as u8))
     }
     /// Whether Tile.setLayerValue would notify its listeners. Writing the
     /// default to a missing buffer is the one case which skips notification.

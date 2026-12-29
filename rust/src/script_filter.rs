@@ -31,18 +31,21 @@ impl Border {
             west: [f32::MIN; 128],
             east: [f32::MIN; 128],
         };
+        // Dimension.doGetSlope adds neighbours in Java int block coordinates
+        // before shifting to tile indices. At the extrema this wraps a tile.
+        let adjacent = |tile: i32, delta: i32| (tile << 7).wrapping_add(delta * 128) >> 7;
         for (offset, row, y) in [(-1, &mut border.north, 127), (1, &mut border.south, 0)] {
-            let ny = ty.wrapping_add(offset);
+            let ny = adjacent(ty, offset);
             d.sample_tile(tx, ny, |t| {
                 for x in 0..128 {
                     row[x + 1] = t.height(x, y);
                 }
             });
-            d.sample_tile(tx.wrapping_sub(1), ny, |t| row[0] = t.height(127, y));
-            d.sample_tile(tx.wrapping_add(1), ny, |t| row[129] = t.height(0, y));
+            d.sample_tile(adjacent(tx, -1), ny, |t| row[0] = t.height(127, y));
+            d.sample_tile(adjacent(tx, 1), ny, |t| row[129] = t.height(0, y));
         }
         for (offset, column, x) in [(-1, &mut border.west, 127), (1, &mut border.east, 0)] {
-            d.sample_tile(tx.wrapping_add(offset), ty, |t| {
+            d.sample_tile(adjacent(tx, offset), ty, |t| {
                 for (y, h) in column.iter_mut().enumerate() {
                     *h = t.height(x, y);
                 }

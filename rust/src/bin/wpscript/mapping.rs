@@ -10,7 +10,7 @@ use std::sync::{
 use wp_slope::Heights;
 use wp_slope::{
     anvil::Result,
-    dimension::Dimension,
+    dimension::{Dimension, TileEdit},
     script_filter::{FilterSource, MappingContext, ScriptFilter},
     terrain::Terrain,
     tile::*,
@@ -402,7 +402,7 @@ impl Plan {
 
     // None means the comparison skipped the setter. Some(false) means
     // getTileForEditing ran, but Tile did not allocate a default-only layer.
-    fn write(&self, tile: &mut Tile, u: usize, v: usize, out: i32) -> Result<Option<bool>> {
+    fn write(&self, tile: &mut TileEdit<'_>, u: usize, v: usize, out: i32) -> Result<Option<bool>> {
         if let Some(l) = self.layer {
             let bit = self.limit == 1;
             let out = if bit { i32::from(out != 0) } else { out };
@@ -422,10 +422,7 @@ impl Plan {
             {
                 return Ok(None);
             }
-            if !(0..=self.limit).contains(&out) {
-                return Err(format!("invalid destination value {out}").into());
-            }
-            return Ok(Some(tile.write_layer_value(l, u, v, out as u8)));
+            return Ok(Some(tile.write_script_value(l, u, v, out)?));
         } else {
             let t = Terrain::from_script_index(out)
                 .ok_or_else(|| format!("invalid destination value {out}"))?;
@@ -459,10 +456,10 @@ impl Plan {
         let Some(out) = ScriptFilter::scale_value(strength, value, self.grey, self.layer) else {
             return Ok(None);
         };
-        let Some((tile, u, v)) = d.at_mut(x, y) else {
+        let Some((mut tile, u, v)) = d.edit_at(x, y) else {
             return Ok(None);
         };
-        self.write(tile, u, v, out)
+        self.write(&mut tile, u, v, out)
     }
 
     pub fn apply(
@@ -480,7 +477,7 @@ impl Plan {
             let context = MappingContext::new(d, bounds, filter.needs_target_slopes());
             let raster = self.raster();
             let mask = raster.and_then(|r| LevelMask::new(r, &self.table));
-            d.edit_tiles_in_parallel(bounds, |tile| -> std::result::Result<(), String> {
+            d.edit_tiles_in_parallel(bounds, |mut tile| -> std::result::Result<(), String> {
                 let local = context.tile(tile.x, tile.y);
                 let mut changes = None;
                 let left = i64::from(tile.x) * 128;
@@ -494,7 +491,7 @@ impl Plan {
                 }
                 let mut apply = |x: i32, y: i32, value: i32| -> std::result::Result<(), String> {
                     let Some(out) = ScriptFilter::scale_value(
-                        filter.strength(Some(FilterSource::Tile(tile, local)), x, y, 1.0),
+                        filter.strength(Some(FilterSource::Tile(&tile, local)), x, y, 1.0),
                         value,
                         self.grey,
                         self.layer,
@@ -502,7 +499,7 @@ impl Plan {
                         return Ok(());
                     };
                     if let Some(changed) = self
-                        .write(tile, (x & 127) as usize, (y & 127) as usize, out)
+                        .write(&mut tile, (x & 127) as usize, (y & 127) as usize, out)
                         .map_err(|e| e.to_string())?
                     {
                         *changes.get_or_insert(0) += u64::from(changed);

@@ -170,6 +170,50 @@ struct FlattenedSource {
     origin: std::sync::OnceLock<Option<Arc<Tile>>>,
 }
 
+/// A mapping can inspect a shared tile without copying its layer buffers.
+/// Retain the exclusive borrow after the first write so subsequent pixels
+/// do not repeat Arc's uniqueness check.
+pub struct TileEdit<'a> {
+    shared: Option<&'a mut Arc<Tile>>,
+    edited: Option<&'a mut Tile>,
+}
+impl<'a> TileEdit<'a> {
+    fn new(tile: &'a mut Arc<Tile>) -> Self {
+        Self {
+            shared: Some(tile),
+            edited: None,
+        }
+    }
+    pub fn write_script_value(
+        &mut self,
+        layer: Layer,
+        u: usize,
+        v: usize,
+        value: i32,
+    ) -> Result<bool, String> {
+        // Tile.setLayerValue skips a default write to a missing buffer.
+        // Avoid taking an exclusive reference for that case too.
+        if self.edited.is_none() && value == i32::from(layer.default) && !self.has_layer(layer) {
+            return Ok(false);
+        }
+        Tile::write_script_value(self, layer, u, v, value)
+    }
+}
+impl std::ops::Deref for TileEdit<'_> {
+    type Target = Tile;
+    fn deref(&self) -> &Tile {
+        self.edited
+            .as_deref()
+            .unwrap_or_else(|| self.shared.as_deref().unwrap())
+    }
+}
+impl std::ops::DerefMut for TileEdit<'_> {
+    fn deref_mut(&mut self) -> &mut Tile {
+        self.edited
+            .get_or_insert_with(|| Arc::make_mut(self.shared.take().unwrap()))
+    }
+}
+
 #[derive(Clone)]
 pub struct Dimension {
     pub(crate) master: Option<Arc<crate::master::Master>>,
@@ -411,11 +455,11 @@ impl Dimension {
         self.tiles.values().map(Arc::as_ref)
     }
     /// Edit independent tiles without changing insertion order. Only unshare
-    /// tiles that intersect the requested block rectangle (exclusive maxima).
+    /// tiles that are written inside the block rectangle (exclusive maxima).
     pub fn edit_tiles_in_parallel<E: Send>(
         &mut self,
         bounds: Option<[i64; 4]>,
-        edit: impl Fn(&mut Tile) -> Result<(), E> + Sync + Send,
+        edit: impl Fn(TileEdit<'_>) -> Result<(), E> + Sync + Send,
     ) -> Result<(), E> {
         use rayon::prelude::*;
         Arc::make_mut(&mut self.tiles)
@@ -425,7 +469,7 @@ impl Dimension {
                 if bounds.is_none_or(|[left, top, right, bottom]| {
                     x < right && y < bottom && x + 128 > left && y + 128 > top
                 }) {
-                    edit(Arc::make_mut(tile))?;
+                    edit(TileEdit::new(tile))?;
                 }
                 Ok(())
             })
@@ -514,6 +558,10 @@ impl Dimension {
             (y & 127) as usize,
         ))
     }
+    pub fn edit_at(&mut self, x: i32, y: i32) -> Option<(TileEdit<'_>, usize, usize)> {
+        let tile = Arc::make_mut(&mut self.tiles).get_mut(&(x >> 7, y >> 7))?;
+        Some((TileEdit::new(tile), (x & 127) as usize, (y & 127) as usize))
+    }
     pub fn at_mut(&mut self, x: i32, y: i32) -> Option<(&mut Tile, usize, usize)> {
         Some((
             Arc::make_mut(Arc::make_mut(&mut self.tiles).get_mut(&(x >> 7, y >> 7))?),
@@ -558,7 +606,7 @@ impl Dimension {
                 })
                 .unwrap_or(0.);
         }
-        slope(|dx, dy| self.height_at(x + dx, y + dy))
+        slope(|dx, dy| self.height_at(x.wrapping_add(dx), y.wrapping_add(dy)))
     }
     // Dimension delegates an interior query to the current tile. The Java
     // FlatteningTile then calls its enclosing dimension's *At methods with

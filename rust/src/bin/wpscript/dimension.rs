@@ -215,16 +215,14 @@ pub fn layer(d: &mut Dimension, l: Layer, method: &str, a: &Value) -> Result<Val
     let arg = &a[7];
     let bit = matches!(l.size, DataSize::Bit | DataSize::BitPerChunk);
     Ok(match method {
-        "tileHasLayer" => json!(d
-            .tile(x, y)
-            .is_some_and(|t| t.layers().any(|item| item == l))),
+        "tileHasLayer" => json!(d.tile(x, y).is_some_and(|t| t.has_layer(l))),
         "tileClearLayer" | "tileFillBits" => {
             if d.tile(x, y).is_none() {
                 return Err("missing tile".into());
             }
             let tile = d.ensure_tile(x, y);
             if method == "tileClearLayer" {
-                if !tile.layers().any(|key| key == l) {
+                if !tile.has_layer(l) {
                     return Ok(Value::Bool(false));
                 }
                 tile.clear_layer(l);
@@ -249,18 +247,15 @@ pub fn layer(d: &mut Dimension, l: Layer, method: &str, a: &Value) -> Result<Val
         "getBitLayerCount" if bit => json!(d.bit_count(l, x, y, int(arg)?)),
         "getDistanceToEdge" if bit => json!(f64::from(d.distance_to_edge(l, x, y, real(arg)?))),
         "setBitLayerValueAt" | "setLayerValueAt" if bit == (method == "setBitLayerValueAt") => {
-            let Some((tile, u, v)) = d.at_mut(x, y) else {
+            let Some((mut tile, u, v)) = d.edit_at(x, y) else {
                 return Ok(Value::Bool(false));
             };
             let n = if bit {
-                u8::from(flag(arg)?)
+                i32::from(flag(arg)?)
             } else {
-                u8::try_from(int(arg)?)?
+                int(arg)?
             };
-            if l.size == DataSize::Nibble && n > 15 {
-                return Err("invalid nibble value".into());
-            }
-            Value::Bool(tile.write_layer_value(l, u, v, n))
+            Value::Bool(tile.write_script_value(l, u, v, n)?)
         }
         _ => return Err("incorrect access method for layer data size".into()),
     })

@@ -2503,7 +2503,12 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         }
     }
     class MaskFilter extends Filter {
-        constructor(image,x,y) { super(); this.image = image; this.x = x; this.y = y; }
+        constructor(image,x,y) { super(); this.image = image; this.x = x|0; this.y = y|0; }
+        modifyStrength(x,y,strength) {
+            // The raster predicate passes the caller's float through unchanged.
+            // CombinedFilter performs its own nonpositive strength check.
+            return super.modifyStrength(x,y,1) ? Math.fround(strength) : 0;
+        }
         specs() { return [{mask:[this.image.handle(),this.x,this.y]}]; }
     }
     const Condition = enumType(["EQUAL","LOWER_THAN_OR_EQUAL","HIGHER_THAN_OR_EQUAL"]);
