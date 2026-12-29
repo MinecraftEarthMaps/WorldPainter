@@ -184,11 +184,12 @@ impl Ceiling<'_> {
     /// Flip the merged columns in place, preserving the space above a lowered
     /// ceiling. The floor and ceiling own separate seeded material palettes.
     pub fn features(&mut self, r: &mut Region, p: &mut NamedPalette) -> Result<()> {
-        if self.layers.is_empty() {
+        let d = self.factory.dimension;
+        let mut active = r.active_exporters(d, &mut self.layers);
+        if active.is_empty() {
             return Ok(());
         }
         translate(p, &mut self.palette, &mut self.to_ceiling)?;
-        let d = self.factory.dimension;
         let (min, max) = d.build_limits();
         let span = (self.height - min) as usize;
         let mut tail = Vec::new();
@@ -205,13 +206,13 @@ impl Ceiling<'_> {
             }
         }
         for stage in [Stage::Carve, Stage::AddFeatures] {
-            for layer in self.layers.iter_mut().filter(|l| l.supports(stage)) {
+            for layer in active.iter_mut().filter(|l| l.supports(stage)) {
                 layer.render(stage, d, r, &mut self.palette)?;
             }
         }
         // AbstractWorldExporter ignores the fixups returned by the ceiling
         // second pass. Discard them before this exporter handles another region.
-        for layer in &mut self.layers {
+        for layer in active {
             layer.discard_fixups();
         }
         translate(&self.palette, p, &mut self.to_floor)?;
