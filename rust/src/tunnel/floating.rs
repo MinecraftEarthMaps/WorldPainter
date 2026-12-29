@@ -81,12 +81,12 @@ impl FirstPassLayerExporter for Floating {
                     if self.below {
                         let underground = f.underground_biome.unwrap_or(id);
                         for z in bottom..start.min(c.max) {
-                            set_biome(c, i, j, z, underground);
+                            c.set_volume_biome(i, j, z, underground);
                         }
                     }
                     if self.above > 0 {
                         for z in start.max(c.min)..height.saturating_add(self.above).min(c.max) {
-                            set_biome(c, i, j, z, id);
+                            c.set_volume_biome(i, j, z, id);
                         }
                     }
                 }

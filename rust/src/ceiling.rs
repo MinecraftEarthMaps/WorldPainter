@@ -195,6 +195,7 @@ impl Ceiling<'_> {
         let mut tail = Vec::new();
         let mut counts = Vec::new();
         for c in r.chunks.values_mut() {
+            c.nbt.biome_axis = Some(self.height + min - 1);
             counts.push((c.nbt.entities.len(), c.nbt.block_entities.len()));
             for col in &mut c.columns {
                 tail.extend_from_slice(&col[span..]);
@@ -227,6 +228,7 @@ impl Ceiling<'_> {
                     *id = self.to_floor[*id as usize];
                 }
             }
+            c.nbt.biome_axis = None;
             flip_entities(c, self.height + min - 1, initial);
         }
         Ok(())

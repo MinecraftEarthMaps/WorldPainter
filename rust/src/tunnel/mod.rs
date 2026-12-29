@@ -48,11 +48,6 @@ fn biome(d: &Dimension, x: i32, y: i32) -> u8 {
         id
     }
 }
-fn set_biome(c: &mut Chunk, x: i32, y: i32, z: i32, id: u8) {
-    if (c.min..c.max).contains(&z) {
-        c.biomes[((z >> 2) - (c.min >> 2)) as usize][((x & 15) / 4 + (y & 12)) as usize] = id;
-    }
-}
 pub(crate) fn load(
     w: &World2,
     anchor: &Anchor,

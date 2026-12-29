@@ -128,6 +128,8 @@ pub fn packed(
 
 #[derive(Default)]
 pub struct ChunkData {
+    // Transient view used by InvertedChunk during ceiling feature passes.
+    pub(crate) biome_axis: Option<i32>,
     pub(crate) column_ids: Option<Box<[u8; 256]>>,
     pub entities: Vec<Value>,
     pub block_entities: Vec<Value>,
