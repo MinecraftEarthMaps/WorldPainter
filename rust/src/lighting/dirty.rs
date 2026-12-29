@@ -68,7 +68,7 @@ fn write(r: &mut Region, pos: Pos, sky: bool, value: u8) -> bool {
     true
 }
 
-fn distance(p: &NamedPalette, id: MaterialId) -> Option<u8> {
+pub(super) fn distance(p: &NamedPalette, id: MaterialId) -> Option<u8> {
     p.state(id)
         .split(['[', ',', ']'])
         .find_map(|s| s.strip_prefix("distance=")?.parse().ok())
@@ -85,7 +85,7 @@ fn surrounding(r: &Region, (x, y, z): Pos, sky: bool, loss: u8) -> u8 {
 
 impl BlockPropertiesCalculator {
     pub(crate) fn enabled(&self) -> bool {
-        self.sky || self.block || self.distance || self.remove
+        self.sky || self.block || self.distance
     }
 
     pub(crate) fn after_object(

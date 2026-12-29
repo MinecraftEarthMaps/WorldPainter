@@ -24,13 +24,14 @@ impl BlockPropertiesCalculator {
     pub fn load(s: &Stream, dimension: Handle) -> Self {
         let h = s.reference(dimension, "exportSettings");
         let calculate = |key| s.int(h, "version", 0) < 1 || s.int(h, key, 1) != 0;
+        let distance = calculate("calculateLeafDistance");
         Self {
             numbered: false,
             mc_region: false,
             sky: calculate("calculateSkyLight"),
             block: calculate("calculateBlockLight"),
-            distance: calculate("calculateLeafDistance"),
-            remove: s.int(h, "removeFloatingLeaves", 0) != 0,
+            distance,
+            remove: distance && s.int(h, "removeFloatingLeaves", 0) != 0,
         }
     }
     pub(crate) fn for_version(mut self, version: i32) -> Self {
@@ -108,7 +109,14 @@ impl BlockPropertiesCalculator {
             let new = if let Some(&v) = cache.get(&(id, d)) {
                 v
             } else {
-                let v = if self.remove && d > 6 && !p.state(id).contains("persistent=true") {
+                // With lighting enabled these leaves must still attenuate
+                // light until BlockPropertiesCalculator.finalise.
+                let v = if !self.sky
+                    && !self.block
+                    && self.remove
+                    && d > 6
+                    && !p.state(id).contains("persistent=true")
+                {
                     p.materials().air
                 } else {
                     p.with_property(id, "distance", &d.to_string())?
@@ -294,11 +302,54 @@ impl BlockPropertiesCalculator {
                 }
             }
         }
+        // Finish in Java chunk X/Y, local X/Y, descending height order.
+        // Neighbouring removals can see the corrected values of earlier cells.
+        let removable: Vec<_> = (0..p.state_count())
+            .map(|i| {
+                let id = i as u16;
+                self.remove
+                    && p.properties(id).leaf
+                    && dirty::distance(p, id).is_some_and(|v| v > 6)
+                    && !p.state(id).contains("persistent=true")
+            })
+            .collect();
         for (&coords, c) in &mut r.chunks {
+            let start = positions[&coords];
+            if self.remove {
+                for x in 0..16 {
+                    for y in 0..16 {
+                        let i = x + 16 * y;
+                        let index = start + i;
+                        let base = index * stride;
+                        for (j, id) in c.columns[i].iter_mut().enumerate().rev() {
+                            let at = base + j + 1;
+                            if removable[*id as usize] {
+                                *id = p.materials().air;
+                                // Recalculate just this air block, without a
+                                // second flood fill through the former canopy.
+                                let [a, b, c, d] = adjacent[index].map(|n| n * stride + j + 1);
+                                let mut sky = 0u8;
+                                let mut block = 0u8;
+                                for n in [a, b, c, d, at - 1, at + 1] {
+                                    sky = sky.max(light[n] & 15);
+                                    block = block.max(light[n] >> 4);
+                                }
+                                sky = if light[at] & 15 == 15 {
+                                    15
+                                } else {
+                                    sky.saturating_sub(1)
+                                };
+                                light[at] = sky | (block.saturating_sub(1) << 4);
+                            } else if self.sky && p.properties(*id).receives_light {
+                                receive_sky(&mut light, at);
+                            }
+                        }
+                    }
+                }
+            }
             if (coords.0 >> 5, coords.1 >> 5) != r.coords {
                 continue;
             }
-            let start = positions[&coords];
             let mut above = true;
             for section in (0..height / 16).rev() {
                 let mut sky = vec![0i8; 2048];
@@ -308,10 +359,8 @@ impl BlockPropertiesCalculator {
                     for j in (0..16).rev() {
                         let h = section * 16 + j;
                         let at = base + h + 1;
-                        if self.sky && p.properties(col[h]).receives_light {
-                            let top = light[at + 1] & 15;
-                            light[at] = (light[at] & 240)
-                                | if top == 15 { 15 } else { top.saturating_sub(1) };
+                        if !self.remove && self.sky && p.properties(col[h]).receives_light {
+                            receive_sky(&mut light, at);
                         }
                         let index = j * 128 + i / 2;
                         let shift = (i & 1) * 4;
@@ -334,6 +383,11 @@ impl BlockPropertiesCalculator {
         Ok(())
     }
 }
+fn receive_sky(light: &mut [u8], at: usize) {
+    let top = light[at + 1] & 15;
+    light[at] = (light[at] & 240) | if top == 15 { 15 } else { top.saturating_sub(1) };
+}
+
 fn neighbours(x: i32, y: i32, z: i32) -> [(i32, i32, i32); 6] {
     [
         (x - 1, y, z),
