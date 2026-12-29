@@ -468,9 +468,7 @@ impl World2 {
         factory.top_relative = s.string_field(h, "topLayerAnchor") == Some("TERRAIN");
         factory.subsurface_relative = s.string_field(h, "subsurfaceLayerAnchor") == Some("TERRAIN");
         let mut palette = NamedPalette::with_definitions(d.seed(), definitions.clone());
-        if version <= 1343 {
-            palette.use_numbers();
-        }
+        palette.set_platform(version);
         palette.load_custom(self)?;
         for layer in self.first_layers(
             d,

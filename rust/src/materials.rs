@@ -17,6 +17,7 @@ pub struct NamedPalette {
     exact_ids: HashMap<u16, MaterialId>,
     raised: HashMap<MaterialId, MaterialId>,
     seed: i64,
+    legacy_path: bool,
     states: Vec<String>,
     properties: Vec<Properties>,
     ids: HashMap<String, MaterialId>,
@@ -87,6 +88,7 @@ impl NamedPalette {
             .collect();
         Self {
             numbers: None,
+            legacy_path: false,
             exact_ids: HashMap::new(),
             raised: HashMap::new(),
             seed,
@@ -108,7 +110,12 @@ impl NamedPalette {
             custom: HashMap::new(),
         }
     }
-    pub(crate) fn use_numbers(&mut self) {
+    pub(crate) fn set_platform(&mut self, version: i32) {
+        // Terrain.GRASS_PATH changed its surface identity after JAVA_ANVIL_1_15.
+        self.legacy_path = version <= 2230;
+        if version > 1343 {
+            return;
+        }
         self.numbers = Some(
             self.states
                 .iter()
@@ -430,11 +437,12 @@ impl TerrainPalette for NamedPalette {
             Terrain::GRANITE => "granite",
             Terrain::DIORITE => "diorite",
             Terrain::ANDESITE => "andesite",
+            Terrain::GRASS_PATH if self.legacy_path => "grass_path",
             Terrain::GRASS_PATH => "dirt_path",
             Terrain::MAGMA => "magma_block",
             Terrain::DEEPSLATE => "deepslate[axis=y]",
             Terrain::TUFF => "tuff",
-            Terrain::BASALT => "basalt[axis=y]",
+            Terrain::BASALT => "basalt",
             Terrain::BLACKSTONE => "blackstone",
             Terrain::SOUL_SOIL => "soul_soil",
             Terrain::WARPED_NYLIUM => "warped_nylium",
@@ -491,15 +499,16 @@ impl TerrainPalette for NamedPalette {
         let mut rng = Random::new(seed.wrapping_add(x as i64 * 65537 + y as i64 * 4099));
         match p.terrain {
             Terrain::DESERT | Terrain::RED_DESERT if depth == 0 => {
-                let r = rng.bounded(if p.terrain == Terrain::DESERT {
-                    1000
+                let (range, shrub_limit) = if p.terrain == Terrain::DESERT {
+                    (1000, 6)
                 } else {
-                    2000
-                });
+                    (2000, 12)
+                };
+                let r = rng.bounded(range);
                 if r < 3 {
                     return crate::plants::surface(self, "cactus", r + 1);
                 }
-                if r < 6 {
+                if r < shrub_limit {
                     return self.plant("dead_bush");
                 }
             }
