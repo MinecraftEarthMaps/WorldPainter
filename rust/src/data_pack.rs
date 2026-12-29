@@ -5,26 +5,34 @@ use serde_json::json;
 use std::{
     collections::BTreeSet,
     fs::{self, File},
+    io::Write,
     path::Path,
 };
 use zip::{write::SimpleFileOptions, ZipWriter};
 
 fn height_pack(path: &Path, version: i32, min: i32, max: i32) -> Result<()> {
     let height = max - min;
-    let template=match version {
-        4671 => Some((94.1,include_str!("../../WorldPainter/WPCore/src/main/resources/org/pepsoft/worldpainter/datapack/1.21.11/overworld.json"))),
-        crate::world_export::MC_26_1 => Some((101.1,include_str!("../../WorldPainter/WPCore/src/main/resources/org/pepsoft/worldpainter/datapack/26.1/overworld.json"))),
-        _=>None,
+    const OVERWORLD_12111: &str = include_str!(
+        "../../WorldPainter/WPCore/src/main/resources/org/pepsoft/worldpainter/datapack/1.21.11/overworld.json"
+    );
+    const OVERWORLD_261: &str = include_str!(
+        "../../WorldPainter/WPCore/src/main/resources/org/pepsoft/worldpainter/datapack/26.1/overworld.json"
+    );
+    let template = match version {
+        4671 => Some((94.1, OVERWORLD_12111)),
+        crate::world_export::MC_26_1 => Some((101.1, OVERWORLD_261)),
+        _ => None,
     };
-    let (format, mut descriptor) = if let Some((version, template)) = template {
+    let (mut pack, descriptor) = if let Some((format, template)) = template {
+        // DataPack.write emits the formatted resource directly as UTF-8.
         let text = template
             .replace("'{'", "{")
             .replace("'}'", "}")
             .replace("{0}", &height.to_string())
             .replace("{1}", &min.to_string());
         (
-            json!({"min_format":version,"max_format":version}),
-            serde_json::from_str(&text)?,
+            json!({"min_format":format,"max_format":format}),
+            text.into_bytes(),
         )
     } else {
         let light = if version == 3837 {
@@ -32,9 +40,7 @@ fn height_pack(path: &Path, version: i32, min: i32, max: i32) -> Result<()> {
         } else {
             json!({"type":"minecraft:uniform","value":{"min_inclusive":0,"max_inclusive":7}})
         };
-        (
-            json!({"pack_format":9}),
-            json!({
+        let mut descriptor = json!({
                 "ambient_light":0.0,"coordinate_scale":1.0,"default_clock":"minecraft:overworld",
                 "has_ceiling":false,"has_ender_dragon_fight":false,"has_skylight":true,
                 "height":height,"infiniburn":"#minecraft:infiniburn_overworld",
@@ -42,15 +48,19 @@ fn height_pack(path: &Path, version: i32, min: i32, max: i32) -> Result<()> {
                 "monster_spawn_light_level":light,"timelines":"minecraft:in_overworld",
                 "respawn_anchor_works":false,"has_raids":true,"natural":true,"piglin_safe":false,
                 "bed_works":true,"ultrawarm":false,"effects":"#minecraft:overworld"
-            }),
+        });
+        let format = if version == 2724 {
+            descriptor["infiniburn"] = json!("minecraft:infiniburn_overworld");
+            descriptor["effects"] = json!("minecraft:overworld");
+            7
+        } else {
+            9
+        };
+        (
+            json!({"pack_format":format}),
+            serde_json::to_vec(&descriptor)?,
         )
     };
-    let mut pack = format;
-    if version == 2724 {
-        pack["pack_format"] = json!(7);
-        descriptor["infiniburn"] = json!("minecraft:infiniburn_overworld");
-        descriptor["effects"] = json!("minecraft:overworld");
-    }
     pack["description"] = json!("WorldPainter Settings");
     fs::create_dir_all(path)?;
     let mut zip = ZipWriter::new(File::create_new(path.join("worldpainter.zip"))?);
@@ -60,7 +70,7 @@ fn height_pack(path: &Path, version: i32, min: i32, max: i32) -> Result<()> {
         "data/minecraft/dimension_type/overworld.json",
         SimpleFileOptions::default(),
     )?;
-    serde_json::to_writer(&mut zip, &descriptor)?;
+    zip.write_all(&descriptor)?;
     zip.finish()?;
     Ok(())
 }
