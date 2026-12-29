@@ -72,7 +72,8 @@ impl FrostExporter {
         }
         let ice = p.intern("ice")?;
         let air = p.materials().air;
-        for (&(cx, cy), c) in &mut r.chunks {
+        let mut keys = Vec::new();
+        for &(cx, cy) in r.chunks.keys() {
             let (ox, oy) = (cx * 16, cy * 16);
             if bounds
                 .is_some_and(|[x0, y0, x1, y1]| ox > x1 || oy > y1 || ox + 15 < x0 || oy + 15 < y0)
@@ -88,8 +89,16 @@ impl FrostExporter {
             {
                 continue;
             }
-            for (i, col) in c.columns.iter_mut().enumerate() {
-                let (x, y) = (ox + (i % 16) as i32, oy + (i / 16) as i32);
+            keys.push((cx, cy));
+        }
+        // FrostExporter consumes random snow thicknesses in world X/Y
+        // order for both the full area and the deferred object rectangle.
+        for (key, dx) in crate::export::column_strips(&keys) {
+            let c = r.chunks.get_mut(&key).unwrap();
+            let x = key.0 * 16 + dx as i32;
+            for dy in 0..16 {
+                let col = &mut c.columns[dx + dy * 16];
+                let y = key.1 * 16 + dy as i32;
                 if bounds.is_some_and(|[x0, y0, x1, y1]| x < x0 || x > x1 || y < y0 || y > y1) {
                     continue;
                 }
@@ -166,7 +175,9 @@ fn supports_snow(p: &NamedPalette, id: MaterialId) -> bool {
                     | "magma_block"
             )
             && !((name.ends_with("_slab") || name.ends_with("_stairs"))
-                && p.state(id).contains("type=bottom")))
+                && p.state(id)
+                    .split(['[', ',', ']'])
+                    .any(|field| field == "type=bottom")))
 }
 impl SecondPassLayerExporter for FrostExporter {
     fn required_layer(&self) -> Option<crate::tile::Layer> {
