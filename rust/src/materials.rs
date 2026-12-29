@@ -11,6 +11,7 @@ use crate::{
 use std::collections::HashMap;
 
 pub struct NamedPalette {
+    pub(crate) numbered: bool,
     seed: i64,
     states: Vec<String>,
     properties: Vec<Properties>,
@@ -74,6 +75,7 @@ impl NamedPalette {
             .map(|(i, s)| (s.clone(), i as u16))
             .collect();
         Self {
+            numbered: false,
             seed,
             properties: states.iter().map(|s| Properties::resolve(s)).collect(),
             states,
@@ -357,6 +359,9 @@ impl TerrainPalette for NamedPalette {
         }
     }
     fn surface_object(&mut self, p: Sample, depth: i32) -> Result<Vec<Option<MaterialId>>> {
+        if self.numbered && depth > 0 && matches!(p.terrain, Terrain::GRASS | Terrain::BEACHES) {
+            return Ok(vec![]);
+        }
         let (x, y) = (p.x, p.y);
         let mut rng = Random::new(self.seed.wrapping_add(x as i64 * 65537 + y as i64 * 4099));
         match p.terrain {

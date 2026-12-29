@@ -294,6 +294,7 @@ impl World2 {
         factory.top_relative = s.string_field(h, "topLayerAnchor") == Some("TERRAIN");
         factory.subsurface_relative = s.string_field(h, "subsurfaceLayerAnchor") == Some("TERRAIN");
         let mut palette = NamedPalette::new(d.seed());
+        palette.numbered = version <= 1343;
         palette.load_custom(self)?;
         for layer in self.first_layers(d, h, &mut palette, options.skips(Step::Resources))? {
             factory.add_exporter(layer);

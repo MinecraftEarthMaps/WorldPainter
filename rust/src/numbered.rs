@@ -41,6 +41,15 @@ fn numeric(state: &str) -> Option<u16> {
         "dirt_path" => "grass_path",
         other => other,
     };
+    // DoubleHighPlant.getMaterial returns BLK_LARGE_FLOWERS with data 8
+    // for every upper half on platforms without named blocks.
+    if matches!(
+        name,
+        "sunflower" | "lilac" | "tall_grass" | "large_fern" | "rose_bush" | "peony"
+    ) && fields.split(',').any(|f| f == "half=upper")
+    {
+        return Some((175 << 4) | 8);
+    }
     // Snow coverage was implicit in pre-flattening grass and soil blocks.
     let fields = fields.replace("snowy=true", "snowy=false");
     if fields.split(',').any(|f| f == "level=0") {
