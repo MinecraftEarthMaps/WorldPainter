@@ -43,9 +43,12 @@ impl World2 {
         &self,
         d: &mut Dimension,
         project: &ProjectDimension,
+        selection: Option<&std::collections::HashSet<crate::export::Coordinates>>,
         pending: &mut BTreeSet<String>,
     ) -> Result<()> {
-        let source = self.expanded_dimension(&project.dimension)?.into_owned();
+        let source = self
+            .expand_selected(&project.dimension, selection)?
+            .into_owned();
         if source.build_limits() != d.build_limits() {
             return Err("master and detail build limits differ".into());
         }

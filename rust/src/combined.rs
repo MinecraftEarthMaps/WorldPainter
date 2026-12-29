@@ -11,7 +11,7 @@ use crate::{
 };
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
 };
 
 const CLASS: &str = "org.pepsoft.worldpainter.layers.CombinedLayer";
@@ -155,11 +155,56 @@ impl Combined {
 }
 impl World2 {
     pub fn expanded_dimension<'a>(&self, source: &'a Dimension) -> Result<Cow<'a, Dimension>> {
+        self.expand_selected(source, None)
+    }
+
+    pub(crate) fn expand_selected<'a>(
+        &self,
+        source: &'a Dimension,
+        selection: Option<&HashSet<crate::export::Coordinates>>,
+    ) -> Result<Cow<'a, Dimension>> {
+        // setupDimensionForExport applies CombinedLayer only to the selected
+        // tiles. Keep neighbouring terrain and masks intact for sampling.
+        let definitions: BTreeMap<_, _> = self
+            .layers
+            .values()
+            .copied()
+            .filter(|&(_, h)| {
+                self.stream.class_name(h) == Some(CLASS) && self.stream.exports_custom_layer(h)
+            })
+            .collect();
+        if definitions.is_empty() {
+            return Ok(Cow::Borrowed(source));
+        }
+        let positions: Vec<_> = match selection {
+            Some(tiles) => tiles
+                .iter()
+                .copied()
+                .filter(|&(x, y)| source.tile(x, y).is_some())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect(),
+            None => source.tiles().map(|t| (t.x, t.y)).collect(),
+        };
+        let mut needed: BTreeSet<_> = positions
+            .iter()
+            .filter_map(|&(x, y)| source.tile(x, y))
+            .flat_map(Tile::layers)
+            .filter(|l| definitions.contains_key(l))
+            .collect();
         let mut rules = BTreeMap::new();
-        for &(key, h) in self.layers.values() {
-            if self.stream.class_name(h) == Some(CLASS) && self.stream.exports_custom_layer(h) {
-                rules.insert(key, Combined::load(self, h)?);
+        while let Some(key) = needed.pop_first() {
+            if rules.contains_key(&key) {
+                continue;
             }
+            let rule = Combined::load(self, definitions[&key])?;
+            needed.extend(
+                rule.children
+                    .iter()
+                    .map(|&(l, _)| l)
+                    .filter(|l| definitions.contains_key(l)),
+            );
+            rules.insert(key, rule);
         }
         if rules.is_empty() {
             return Ok(Cow::Borrowed(source));
@@ -182,13 +227,13 @@ impl World2 {
         let mut rng = Random::unseeded();
         while let Some(key) = ready.pop_first() {
             let rule = rules.remove(&key).unwrap();
-            let positions: Vec<_> = result
-                .tiles()
-                .filter(|t| t.layers().any(|l| l == key))
-                .map(|t| (t.x, t.y))
-                .collect();
-            for (x, y) in positions {
-                rule.apply(key, result.to_mut().ensure_tile(x, y), &mut rng);
+            for &(x, y) in &positions {
+                if result
+                    .tile(x, y)
+                    .is_some_and(|t| t.layers().any(|l| l == key))
+                {
+                    rule.apply(key, result.to_mut().ensure_tile(x, y), &mut rng);
+                }
             }
             for (child, _) in rule.children {
                 if let Some(n) = incoming.get_mut(&child) {
