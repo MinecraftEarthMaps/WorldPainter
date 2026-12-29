@@ -19,6 +19,7 @@ def generate(args, backend):
     ):
         raise FileExistsError("Use a new project directory")
     project = MapProject(name="Sogndal", bounds=MapBounds(61.202, 7.038, 61.254, 7.169))
+    project.minecraft.water_level = args.water_level
     project.world.resolution_m = args.resolution
     project.world.vertical_exaggeration = 1.5
     project.world.city_details = args.custom
@@ -58,6 +59,7 @@ def parser():
     parser = argparse.ArgumentParser()
     parser.add_argument("root", type=Path)
     parser.add_argument("--cache", type=Path)
+    parser.add_argument("--water-level", type=int, default=62)
     parser.add_argument("--resolution", type=int, default=20, help="Metres per block")
     parser.add_argument(
         "--batch-regions",

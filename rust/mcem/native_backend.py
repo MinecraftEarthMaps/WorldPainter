@@ -56,13 +56,14 @@ class NativeBackend(WorldPainterBackend):
     ):
         if (
             any(value % 16 for value in (*heights.shape, shift_x, shift_z))
-            or (water_level, build_min_y, build_max_y) != (62, -64, 319)
+            or (build_min_y, build_max_y) != (-64, 319)
+            or not -62 <= water_level <= 318
             or project.world.biome_mode != "vanilla"
             or project.minecraft.save_worldpainter
             or project.minecraft.underground != "solid_stone"
         ):
             raise ValueError(
-                "Rust currently requires chunk-aligned vanilla inputs, sea 62, Y -64..319, solid underground and no editable .world"
+                "Rust currently requires chunk-aligned vanilla inputs, water level -62..318, Y -64..319, solid underground and no editable .world"
             )
         start = active_time(cancel)
         self.last_timings = {}
@@ -109,6 +110,8 @@ class NativeBackend(WorldPainterBackend):
             ";".join(specs),
             str(shift_x),
             str(shift_z),
+            "--water-level",
+            str(water_level),
         ]
         if project.world.city_details:
             cmd.append("--city")

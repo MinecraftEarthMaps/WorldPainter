@@ -70,7 +70,7 @@ impl Grid {
     }
 }
 const H: usize = 384;
-const SEA: usize = 126;
+
 const AIR: u16 = 0;
 const DIRT: u16 = 2;
 const GRASS: u16 = 3;
@@ -185,7 +185,7 @@ fn prevalent(ids: impl Iterator<Item = u16>) -> u16 {
 }
 
 impl Map {
-    fn load(dir: &Path, x: i32, z: i32, city_details: bool) -> Result<Self> {
+    fn load(dir: &Path, x: i32, z: i32, sea: usize, city_details: bool) -> Result<Self> {
         let dimensions = Decoder::new(BufReader::new(File::open(dir.join("dem_modified.tif"))?))?
             .dimensions()?;
         let grid = Grid::new(dimensions, x, z)?;
@@ -224,6 +224,7 @@ impl Map {
         let expanded = optional("expanded_surface_biomes")?;
         let snow = read("snow_height")?;
         let ocean = read("base_ocean_mask")?;
+        let wet = read("bathymetry_mask")?;
         let temperature = read("sea_temperature_classes")?;
         let river = read("landmask_waterpland_water1")?;
         let beaches = noise::Beaches::new();
@@ -260,7 +261,7 @@ impl Map {
                         16
                     },
                 ),
-                (river[i], if h <= SEA { 0 } else { 7 }),
+                (river[i], if h <= sea { 0 } else { 7 }),
                 (ocean[i], 0),
                 (expanded[i], expanded[i]),
             ] {
@@ -283,7 +284,7 @@ impl Map {
             let mut top = match finish[i] {
                 0 if beach[i] != 0 => SAND,
                 0 if rock[i] != 0 || (bare_rock[i] != 0 && grid.slope(&heights, i) >= 1.) => COBBLE,
-                0 if bare[i] != 0 || h < SEA => DIRT,
+                0 if bare[i] != 0 || (wet[i] != 0 && h < sea) => DIRT,
                 0 => GRASS,
                 1..=3 | 10 => STONE,
                 7 => SAND,
@@ -316,7 +317,7 @@ impl Map {
                             COBBLE
                         };
                     }
-                } else if !city && river[i] != 0 && h <= SEA && finish[i] == 0 && scrub[i] == 0 {
+                } else if !city && river[i] != 0 && h <= sea && finish[i] == 0 && scrub[i] == 0 {
                     for (k, id) in c.iter_mut().enumerate().take(h + 1).skip(bottom + 1) {
                         *id = beaches.material(x, z, k as i32 - 64)
                     }
@@ -327,8 +328,8 @@ impl Map {
             if city_details && roads[i] != 0 && buildings[i] == 0 {
                 c[h] = 10
             }
-            if h < SEA {
-                c[h + 1..=SEA].fill(WATER)
+            if wet[i] != 0 && h < sea {
+                c[h + 1..=sea].fill(WATER)
             }
             let code = profiles[i] as usize;
             if code != 0 {
@@ -532,13 +533,25 @@ fn packed(
 }
 fn main() -> Result<()> {
     let mut args: Vec<_> = std::env::args().skip(1).collect();
-    let city = args.last().is_some_and(|s| s == "--city");
-    if city {
-        args.pop();
+    let mut city = false;
+    let mut level = 62i32;
+    if args.len() >= 4 {
+        let mut flags = args.split_off(4).into_iter();
+        while let Some(arg) = flags.next() {
+            match arg.as_str() {
+                "--city" => city = true,
+                "--water-level" => level = flags.next().ok_or("missing water level")?.parse()?,
+                _ => args.push(arg),
+            }
+        }
     }
+    if !(-62..=318).contains(&level) {
+        return Err("water level must be between -62 and 318".into());
+    }
+    let sea = (level + 64) as usize;
     if !matches!(args.len(), 4 | 6) {
         return Err(
-            "usage: mcem-native INPUTS WORLD TREE_ROOT SPECS [ORIGIN_X ORIGIN_Z] [--city]".into(),
+            "usage: mcem-native INPUTS WORLD TREE_ROOT SPECS [ORIGIN_X ORIGIN_Z] [--city] [--water-level Y]".into(),
         );
     }
     let (x, z) = if args.len() == 6 {
@@ -546,8 +559,8 @@ fn main() -> Result<()> {
     } else {
         (0, 0)
     };
-    let mut map = Map::load(Path::new(&args[0]), x, z, city)?;
-    map.decorate(Path::new(&args[0]))?;
+    let mut map = Map::load(Path::new(&args[0]), x, z, sea, city)?;
+    map.decorate(Path::new(&args[0]), sea)?;
     let sky = map.trees(Path::new(&args[0]), Path::new(&args[2]), &args[3])?;
     map.save(Path::new(&args[1]), &sky)
 }

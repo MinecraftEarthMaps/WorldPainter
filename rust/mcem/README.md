@@ -16,11 +16,13 @@ cargo test --release --locked
 PYTHON="$PYTHON" bash mcem/no-jvm.sh "$CACHE" --custom
 ```
 
-Open the completed world under `saves/Sogndal`. The executable can also run directly on trusted MCEM inputs with `target/release/mcem-native INPUTS INTERMEDIATE_WORLD TREE_ROOT SPECS [ORIGIN_X ORIGIN_Z] [--city]`. SPECS is a semicolon-separated list of `biome|folder|density` entries. The optional custom_trees.json points to installed model directories. Intermediate chunks use DataVersion 2860 and level.dat uses 3837, matching the WorldPainter 1.20.5 platform. Use the project driver for the finished Minecraft 26.2 world.
+Open the completed world under `saves/Sogndal`. The executable can also run directly on trusted MCEM inputs with `target/release/mcem-native INPUTS INTERMEDIATE_WORLD TREE_ROOT SPECS [ORIGIN_X ORIGIN_Z] [--city] [--water-level Y]`. SPECS is a semicolon-separated list of `biome|folder|density` entries. The optional custom_trees.json points to installed model directories. Intermediate chunks use DataVersion 2860 and level.dat uses 3837, matching the WorldPainter 1.20.5 platform. Use the project driver for the finished Minecraft 26.2 world.
 
 ## Scope
 
-This ports the Sogndal vanilla export path. It covers rectangular batches of Anvil regions, Y −64 through 319, sea level 62, surface and water profiles, biome voting, climate conversions, roads, building materials, bundled NBT and Sponge v2 trees, custom anchors and coverage, leaf distances, skylight and exposed water ticks. The project uses the solid_stone option. The Java bundle reports Dirt as its actual subsurface, which the Rust implementation follows.
+This ports the Sogndal vanilla export path. It covers rectangular batches of Anvil regions, Y −64 through 319, configurable sea level, surface and water profiles, biome voting, climate conversions, roads, building materials, bundled NBT and Sponge v2 trees, custom anchors and coverage, leaf distances, skylight and exposed water ticks. The project uses the solid_stone option. The Java bundle reports Dirt as its actual subsurface, which the Rust implementation follows.
+
+Use `--water-level Y` on the project driver to prepare inputs and set sea level together (default 62). For direct replay use the effective water level from the capture. Water is restored over the bathymetry mask. Additional 20 m captures at Y=80 (bundled) and Y=42 (custom) passed the same [metadata checks](../results/sogndal-water-levels.json).
 
 The origin and raster dimensions must be multiples of 16 blocks. Coordinates may be negative. Edge regions contain only the supplied chunks. MCEM retains the core regions and supplies surrounding context for features crossing borders. The current batch including its margins must fit in memory. The default is one region per side at 20 m per block. At 10 m per block Sogndal spans four regions, which fit in one batch with `--batch-regions 2`.
 

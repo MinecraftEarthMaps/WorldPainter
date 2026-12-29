@@ -1,0 +1,38 @@
+{
+  "80": {
+    "java_tree_blocks": 658255,
+    "rust_tree_blocks": 658255,
+    "tree_positions_shared": 658255,
+    "differences_involving_trees": 0,
+    "states_different": 0,
+    "non_air_union": 45699317,
+    "biomes_different": 0,
+    "biomes": 1572864,
+    "level_metadata_different": 0,
+    "chunks": 1024,
+    "fluid_ticks": 655,
+    "tick_lists_different": 0,
+    "chunk_metadata_different": 0,
+    "SkyLight_different": 0,
+    "BlockLight_different": 0,
+    "section_metadata_different": 0
+  },
+  "42": {
+    "java_tree_blocks": 321378,
+    "rust_tree_blocks": 321378,
+    "tree_positions_shared": 321378,
+    "differences_involving_trees": 0,
+    "states_different": 0,
+    "non_air_union": 35387366,
+    "biomes_different": 0,
+    "biomes": 1572864,
+    "level_metadata_different": 0,
+    "chunks": 1024,
+    "fluid_ticks": 458,
+    "tick_lists_different": 0,
+    "chunk_metadata_different": 0,
+    "SkyLight_different": 0,
+    "BlockLight_different": 0,
+    "section_metadata_different": 0
+  }
+}

@@ -26,8 +26,8 @@ pub fn flower(n: &str) -> bool {
     FLOWERS.contains(&n.trim_start_matches("minecraft:"))
 }
 impl Map {
-    pub fn decorate(&mut self, dir: &Path) -> Result<()> {
-        self.cane()?;
+    pub fn decorate(&mut self, dir: &Path, sea: usize) -> Result<()> {
+        self.cane(sea)?;
         let scrub = raster(self.grid, &dir.join("scrub_plants.tif"))?;
         let grass = Noise::new(169191195);
         let tall = Noise::new(31695680);
@@ -95,7 +95,7 @@ impl Map {
 }
 
 impl Map {
-    fn cane(&mut self) -> Result<()> {
+    fn cane(&mut self, sea: usize) -> Result<()> {
         let noise = Noise::new(127411424);
         let cane = self.register(state("sugar_cane[age=0]"))?;
         let grid = self.grid;
@@ -109,21 +109,24 @@ impl Map {
                         let i = (cz + dz) * grid.w + cx + dx;
                         let x = wx + dx as i32;
                         let z = wz + dz as i32;
-                        if self.heights[i] != SEA
-                            || self.columns[i][SEA] != GRASS
+                        if self.heights[i] != sea
+                            || self.columns[i][sea] != GRASS
                             || !noise.cane(x, z)
                         {
                             continue;
                         }
                         let mut wet = false;
-                        grid.neighbors(i, SEA, |p, _| {
+                        grid.neighbors(i, sea, |p, _| {
                             let px = grid.x + (p % grid.w) as i32;
                             let pz = grid.z + (p / grid.w) as i32;
-                            wet |= px >> 7 == x >> 7 && pz >> 7 == z >> 7 && self.heights[p] < SEA;
+                            wet |= px >> 7 == x >> 7
+                                && pz >> 7 == z >> 7
+                                && self.columns[p][sea] == WATER
+                                && self.heights[p] < sea;
                         });
                         if wet && rng.bounded(5) > 0 {
-                            for block in
-                                &mut self.columns[i][SEA + 1..=SEA + 1 + rng.bounded(3) as usize]
+                            for block in &mut self.columns[i]
+                                [sea + 1..(sea + 2 + rng.bounded(3) as usize).min(H)]
                             {
                                 if *block != AIR {
                                     break;
