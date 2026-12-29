@@ -36,6 +36,36 @@ pub enum Node {
         annotations: Vec<Handle>,
     },
 }
+impl Node {
+    // Visit every arena edge, including class descriptors and the
+    // custom writeObject data used by Java collections.
+    fn visit_handles(&mut self, mut visit: impl FnMut(&mut Handle)) {
+        match self {
+            Self::Descriptor(desc) => visit(&mut desc.parent),
+            Self::Class(class) => visit(class),
+            Self::Enum(class, name) => {
+                visit(class);
+                visit(name);
+            }
+            Self::Objects(items) => items.iter_mut().for_each(visit),
+            Self::Object {
+                class,
+                fields,
+                annotations,
+            } => {
+                visit(class);
+                for field in fields.values_mut() {
+                    if let Field::Ref(h) = field {
+                        visit(h);
+                    }
+                }
+                annotations.iter_mut().for_each(visit);
+            }
+            Self::Null | Self::Text(_) | Self::PrimitiveArray(..) | Self::Block(_) => {}
+        }
+    }
+}
+
 pub struct Stream {
     nodes: Vec<Node>,
     pub roots: Vec<Handle>,
@@ -75,6 +105,60 @@ impl Stream {
         self.nodes = parser.nodes;
         Ok(roots)
     }
+    pub(crate) fn checkpoint(&self) -> usize {
+        self.nodes.len()
+    }
+
+    /// A ZIP entry is a separate ObjectOutputStream. Earlier entries
+    /// cannot refer to it, so only newly registered layer handles escape
+    /// after the region's tile buffers have been decoded.
+    pub(crate) fn retain_part<'a>(
+        &mut self,
+        start: usize,
+        roots: impl Iterator<Item = &'a mut Handle>,
+    ) {
+        let roots: Vec<_> = roots.filter(|h| h.0 >= start).collect();
+        if roots.is_empty() {
+            self.nodes.truncate(start);
+            return;
+        }
+        // Trace iteratively. Material graphs can share subtrees and contain
+        // back references, and a wire handle can point in either direction.
+        let mut mapping = vec![0; self.nodes.len() - start];
+        let mut pending: Vec<_> = roots.iter().map(|h| h.0).collect();
+        while let Some(i) = pending.pop() {
+            if mapping[i - start] != 0 {
+                continue;
+            }
+            mapping[i - start] = 1;
+            self.nodes[i].visit_handles(|h| {
+                if h.0 >= start {
+                    pending.push(h.0);
+                }
+            });
+        }
+        let mut end = start;
+        for target in &mut mapping {
+            if *target != 0 {
+                *target = end;
+                end += 1;
+            }
+        }
+        let relocate = |h: &mut Handle| {
+            if h.0 >= start {
+                *h = Handle(mapping[h.0 - start]);
+            }
+        };
+        for (offset, &target) in mapping.iter().enumerate() {
+            if target != 0 {
+                self.nodes.swap(start + offset, target);
+                self.nodes[target].visit_handles(relocate);
+            }
+        }
+        self.nodes.truncate(end);
+        roots.into_iter().for_each(relocate);
+    }
+
     pub fn node(&self, h: Handle) -> &Node {
         &self.nodes[h.0]
     }

@@ -101,10 +101,7 @@ impl Stream {
 pub(crate) type Layers = HashMap<String, (Layer, Handle)>;
 pub(crate) fn layer(s: &Stream, h: Handle, layers: &mut Layers) -> Result<Layer> {
     let class = s.class_name(h).ok_or("missing layer class")?;
-    let id = s
-        .string_field(h, "id")
-        .or_else(|| s.string_field(h, "name"))
-        .unwrap_or(class);
+    let id = s.layer_id(h)?;
     if let Some(&(key, _)) = layers.get(id) {
         return Ok(key);
     }
@@ -155,7 +152,22 @@ fn read_tile(
     dimension: Handle,
     d: &mut Dimension,
     layers: &mut Layers,
+    saved: Option<&HashMap<String, Handle>>,
 ) -> Result<()> {
+    let mut tile_layer = |key| -> Result<Layer> {
+        // Layer.equals uses the saved ID. A compartmentalised region
+        // repeats the dimension's custom layers in its own handle space.
+        let key = if let Some(saved) = saved {
+            saved
+                .get(s.layer_id(key)?)
+                .copied()
+                .filter(|&h| s.class_name(h) == s.class_name(key))
+                .unwrap_or(key)
+        } else {
+            key
+        };
+        layer(s, key, layers)
+    };
     let (min, max) = d.build_limits();
     let x = s.int(h, "x", 0);
     let y = s.int(h, "y", 0);
@@ -206,7 +218,7 @@ fn read_tile(
         let Node::PrimitiveArray(b'B', data) = s.node(value) else {
             return Err("expected layer bytes".into());
         };
-        let l = layer(s, key, layers)?;
+        let l = tile_layer(key)?;
         if l == BIOME
             // WorldIO transfers old World tiles directly. Preserve full
             // byte buffers and unpack only the historical nibble format.
@@ -224,7 +236,7 @@ fn read_tile(
         for word in data.chunks_exact_mut(8) {
             word.reverse();
         }
-        tile.load_layer(layer(s, key, layers)?, data)?;
+        tile.load_layer(tile_layer(key)?, data)?;
     }
     Ok(())
 }
@@ -382,7 +394,7 @@ fn read_dimension(
         );
     }
     for (_, tile) in tiles {
-        read_tile(s, tile, h, &mut d, layers)?;
+        read_tile(s, tile, h, &mut d, layers, None)?;
     }
     Ok((
         anchor,
@@ -450,26 +462,66 @@ impl World2 {
             };
             let (rx, ry) = region.split_once(',').ok_or("invalid region name")?;
             let coords = (rx.parse::<i32>()?, ry.parse::<i32>()?);
-            let (_, tiles) = parts.get_mut(path).ok_or("region has no dimension")?;
-            let roots = stream.read_part(zip.by_name(name)?)?;
-            let [list] = roots.as_slice() else {
-                return Err("invalid tile list stream".into());
-            };
-            if stream.class_name(*list) != Some("java.util.ArrayList") {
-                return Err("invalid region root".into());
-            }
-            for tile in stream.list(*list)? {
-                if stream.class_name(tile) != Some("org.pepsoft.worldpainter.Tile")
-                    || (stream.int(tile, "x", 0) >> 2, stream.int(tile, "y", 0) >> 2) != coords
-                {
-                    return Err(format!("invalid tile in {name}").into());
+            let (_, regions) = parts.get_mut(path).ok_or("region has no dimension")?;
+            regions.push((coords, name));
+        }
+        let mut dimensions = BTreeMap::new();
+        let mut layers = Layers::new();
+        for (h, mut regions) in parts.into_values() {
+            let (anchor, mut project) = read_dimension(&stream, h, &mut layers)?;
+            let mut saved = HashMap::new();
+            for key in stream.list(stream.reference(h, "customLayers"))? {
+                // Dimension.readObject keeps the first layer of each ID.
+                if let Ok(id) = stream.layer_id(key) {
+                    saved.entry(id.to_owned()).or_insert(key);
                 }
-                tiles.push(tile);
+            }
+            // Match Dimension.save's signed X then Y order, independent
+            // of how the archive enumerates its file names.
+            regions.sort_by_key(|&(coords, _)| coords);
+            for (coords, name) in regions {
+                let start = stream.checkpoint();
+                let roots = stream.read_part(zip.by_name(name)?)?;
+                let [list] = roots.as_slice() else {
+                    return Err("invalid tile list stream".into());
+                };
+                if stream.class_name(*list) != Some("java.util.ArrayList") {
+                    return Err("invalid region root".into());
+                }
+                for tile in stream.list(*list)? {
+                    let x = stream.int(tile, "x", 0);
+                    let y = stream.int(tile, "y", 0);
+                    if stream.class_name(tile) != Some("org.pepsoft.worldpainter.Tile")
+                        || (x >> 2, y >> 2) != coords
+                    {
+                        return Err(format!("invalid tile in {name}").into());
+                    }
+                    if project.dimension.tile(x, y).is_some() {
+                        return Err("duplicate region tile".into());
+                    }
+                    read_tile(
+                        &stream,
+                        tile,
+                        h,
+                        &mut project.dimension,
+                        &mut layers,
+                        Some(&saved),
+                    )?;
+                }
+                // Dimension.save writes a separate copy of each painted
+                // layer (including object libraries) in every region.
+                stream.retain_part(start, layers.values_mut().map(|(_, handle)| handle));
+            }
+            if dimensions.insert(anchor, project).is_some() {
+                return Err("duplicate dimension anchor".into());
             }
         }
-        Self::decode(stream, Some(parts.into_values().collect()))
+        Self::decode(stream, Some((dimensions, layers)))
     }
-    fn decode(s: Stream, parts: Option<Vec<(Handle, Vec<Handle>)>>) -> Result<Self> {
+    fn decode(
+        s: Stream,
+        parts: Option<(BTreeMap<Anchor, ProjectDimension>, Layers)>,
+    ) -> Result<Self> {
         let source = s
             .roots
             .iter()
@@ -489,43 +541,38 @@ impl World2 {
         } else {
             [s.int(pos, "x", 0), s.int(pos, "y", 0)]
         };
-        let mut layers = HashMap::new();
-        let mut dimensions = BTreeMap::new();
-        let legacy_map = s.reference(source, "dimensions");
-        let anchored_map = s.reference(source, "dimensionsByAnchor");
-        let map = if anchored_map == Handle::default()
-            || (s.int(source, "wpVersion", 0) < 10 && legacy_map != Handle::default())
-        {
-            legacy_map
+        let (mut dimensions, mut layers) = if let Some(parts) = parts {
+            parts
         } else {
-            anchored_map
-        };
-        let parts = match parts {
-            Some(parts) => parts,
-            None if old_world => vec![(source, vec![])],
-            None => s
-                .entries(map)?
-                .into_iter()
-                .map(|(_, h)| (h, vec![]))
-                .collect(),
-        };
-        for (h, tiles) in parts {
-            let (anchor, mut d) = read_dimension(&s, h, &mut layers)?;
-            for tile in tiles {
-                if d.dimension
-                    .tile(s.int(tile, "x", 0), s.int(tile, "y", 0))
-                    .is_some()
-                {
-                    return Err("duplicate region tile".into());
+            let legacy_map = s.reference(source, "dimensions");
+            let anchored_map = s.reference(source, "dimensionsByAnchor");
+            let map = if anchored_map == Handle::default()
+                || (s.int(source, "wpVersion", 0) < 10 && legacy_map != Handle::default())
+            {
+                legacy_map
+            } else {
+                anchored_map
+            };
+            let mut dimensions = BTreeMap::new();
+            let mut layers = Layers::new();
+            let parts = if old_world {
+                vec![source]
+            } else {
+                s.entries(map)?.into_iter().map(|(_, h)| h).collect()
+            };
+            for h in parts {
+                let (anchor, project) = read_dimension(&s, h, &mut layers)?;
+                if dimensions.insert(anchor, project).is_some() {
+                    return Err("duplicate dimension anchor".into());
                 }
-                read_tile(&s, tile, h, &mut d.dimension, &mut layers)?;
             }
+            (dimensions, layers)
+        };
+        for project in dimensions.values_mut() {
             for (terrain, material) in s.custom_terrains(source) {
-                d.dimension
+                project
+                    .dimension
                     .set_terrain_biome(terrain, u8::try_from(s.int(material, "biome", -1)).ok());
-            }
-            if dimensions.insert(anchor, d).is_some() {
-                return Err("duplicate dimension anchor".into());
             }
         }
         if dimensions.is_empty() {
