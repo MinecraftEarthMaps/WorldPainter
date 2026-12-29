@@ -104,6 +104,22 @@ impl World2 {
         // Serialized File paths can refer to arbitrary files on the exporting host.
         // Resolve only against files supplied by the caller, including for Windows projects.
         let mut names = BTreeSet::new();
+        let mut files = BTreeSet::new();
+        let mut directories = BTreeSet::new();
+        for source in &options.data_packs {
+            let metadata = source.symlink_metadata()?;
+            if metadata.is_dir() {
+                directories.insert(source);
+            } else if metadata.is_file() {
+                files.insert(source);
+            } else {
+                return Err(format!(
+                    "expected a regular data pack or directory: {}",
+                    source.display()
+                )
+                .into());
+            }
+        }
         for file in s.list(s.reference(self.source, "dataPacks"))? {
             let name = s
                 .string_field(file, "path")
@@ -112,24 +128,57 @@ impl World2 {
             if !names.insert(name) {
                 continue;
             }
-            let mut matches = options
-                .data_packs
-                .iter()
-                .filter(|p| p.file_name().and_then(|n| n.to_str()) == Some(name));
-            let Some(source) = matches.next() else {
-                pending.insert(format!(
-                    "missing data pack {name:?}, supply it with --data-pack FILE"
-                ));
-                continue;
-            };
-            if matches.next().is_some() {
-                return Err(format!("ambiguous data pack {name:?}").into());
+            // Only join a single normal path component from a project.
+            // In particular reject drive prefixes and parent components.
+            let mut parts = Path::new(name).components();
+            if !matches!(parts.next(), Some(std::path::Component::Normal(_)))
+                || parts.next().is_some()
+                || name.contains(':')
+            {
+                return Err(format!("invalid data pack filename {name:?}").into());
             }
+            // An explicitly named file takes precedence over directory matches.
+            let mut matches = files
+                .iter()
+                .filter(|p| p.file_name().and_then(|n| n.to_str()) == Some(name))
+                .map(|p| p.to_path_buf())
+                .collect::<Vec<_>>();
+            if matches.is_empty() {
+                for directory in &directories {
+                    let candidate = directory.join(name);
+                    match candidate.symlink_metadata() {
+                        Ok(meta) if meta.is_file() => matches.push(candidate),
+                        Ok(_) => continue,
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                        Err(e) => return Err(e.into()),
+                    }
+                }
+            }
+            let source = match matches.as_slice() {
+                [] => {
+                    pending.insert(format!(
+                        "missing data pack {name:?}, supply it with --data-pack FILE"
+                    ));
+                    continue;
+                }
+                [source] => source,
+                _ => return Err(format!("ambiguous data pack {name:?}").into()),
+            };
             if !source.symlink_metadata()?.is_file() {
                 return Err(
                     format!("expected a regular data pack file: {}", source.display()).into(),
                 );
             }
+            #[cfg(unix)]
+            let mut input = {
+                use rustix::fs::{open, Mode, OFlags};
+                File::from(open(
+                    source,
+                    OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                    Mode::empty(),
+                )?)
+            };
+            #[cfg(not(unix))]
             let mut input = File::open(source)?;
             fs::create_dir_all(&path)?;
             let mut output = File::create_new(path.join(source.file_name().unwrap()))?;

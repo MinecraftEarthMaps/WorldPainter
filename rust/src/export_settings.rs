@@ -33,7 +33,7 @@ pub struct WorldExportSettings {
     pub dimensions: HashSet<i32>,
     pub tiles: HashSet<Coordinates>,
     pub skip: HashSet<Step>,
-    /// Explicit local sources for data packs referenced by the project.
+    /// Local files or directories to search for data packs referenced by the project.
     pub data_packs: Vec<std::path::PathBuf>,
 }
 

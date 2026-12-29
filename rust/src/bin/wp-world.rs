@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use std::{env, fs::File, io::BufReader, path::Path};
 use wp_slope::{anvil::Result, export_settings::WorldExportSettings, world_io::World2};
-const USAGE: &str = "usage: wp-world PROJECT.world NEW_WORLD_DIRECTORY [--name NAME] [--data-pack FILE] [--saved-settings | [--dimension ID] [--tile X,Y] [--skip STEP]]
+const USAGE: &str = "usage: wp-world PROJECT.world NEW_WORLD_DIRECTORY [--name NAME] [--data-pack FILE_OR_DIRECTORY] [--saved-settings | [--dimension ID] [--tile X,Y] [--skip STEP]]
 --name sets the Minecraft display name independently of the output directory.
+Repeat --data-pack to supply files or directories containing referenced packs.
 Repeat --dimension for multiple dimensions (0 overworld, 1 nether, 2 end).
 Repeat --tile for multiple tiles in exactly one dimension.
 Repeat --skip for caves, resources, lighting or leaves.";
