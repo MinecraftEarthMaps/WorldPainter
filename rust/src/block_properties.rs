@@ -7,6 +7,7 @@ pub struct Properties {
     pub empty: bool,
     pub leaf: bool,
     pub sustains_leaves: bool,
+    pub connecting: bool,
     pub opacity: u8,
     pub receives_light: bool,
     pub terrain: bool,
@@ -135,6 +136,9 @@ impl Properties {
         p.air = matches!(name, "air" | "cave_air" | "void_air");
         p.empty = p.air || name == "light";
         p.leaf = simple.ends_with("_leaves");
+        // As with the Nether constants below, MC_IRON_BARS includes
+        // the namespace and cannot equal Material.simpleName.
+        p.connecting = simple.ends_with("_fence") || simple.ends_with("glass_pane");
         // Material compares simpleName with namespaced Nether constants,
         // so only the suffix checks can succeed for a valid block name.
         p.sustains_leaves = simple.ends_with("_log") || simple.ends_with("_wood");

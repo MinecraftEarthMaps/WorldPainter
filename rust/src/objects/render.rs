@@ -17,16 +17,13 @@ const SIDES: [(i32, i32, &str, &str); 4] = [
     (1, 0, "east", "west"),
     (0, 1, "south", "north"),
 ];
-fn connecting(name: &str) -> bool {
-    name.ends_with("_fence") || name.ends_with("glass_pane") || name == "iron_bars"
-}
 fn connects(p: &NamedPalette, a: MaterialId, b: MaterialId) -> bool {
     let (first, second) = (p.properties(a), p.properties(b));
     if first.very_insubstantial || second.very_insubstantial {
         return false;
     }
     let (a, b) = (p.name(a), p.name(b));
-    (connecting(a) || connecting(b) || a == "cobblestone_wall" || b == "cobblestone_wall")
+    (first.connecting || second.connecting || a == "cobblestone_wall" || b == "cobblestone_wall")
         && (a == b || first.opacity == 15 || second.opacity == 15)
 }
 #[derive(Clone, Copy)]
@@ -164,7 +161,7 @@ impl Renderer<'_> {
         if props.very_insubstantial && wet && !props.contains_water && !props.empty {
             return Ok(());
         }
-        let connector = connecting(self.p.name(id));
+        let connector = props.connecting;
         if !self.p.numbered()
             && o.flag("connectBlocks", false)
             && (connector || (!props.very_insubstantial && props.opacity == 15))
@@ -176,7 +173,7 @@ impl Renderer<'_> {
                     if connector {
                         id = self.p.with_property(id, side, "true")?;
                     }
-                    if connecting(self.p.name(other)) {
+                    if self.p.properties(other).connecting {
                         let updated = self.p.with_property(other, reverse, "true")?;
                         self.region.set_block(u, v, z, updated);
                     }
