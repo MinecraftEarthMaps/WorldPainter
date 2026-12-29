@@ -44,6 +44,8 @@ struct Record {
     light_on: i8,
     biomes: ByteArray,
     names: Vec<BiomeName>,
+    surface_names: Vec<BiomeName>,
+    expanded: IntArray,
     coverage: ByteArray,
     named: i8,
     columns: ByteArray,
@@ -87,6 +89,22 @@ impl Record {
                     .collect(),
             ),
             named: c.nbt.named_biomes as i8,
+            expanded: IntArray::new(
+                c.nbt
+                    .expanded_biomes
+                    .into_iter()
+                    .map(|v| v as i32)
+                    .collect(),
+            ),
+            surface_names: c
+                .nbt
+                .surface_names
+                .into_iter()
+                .map(|(id, name)| BiomeName {
+                    cell: id.into(),
+                    name,
+                })
+                .collect(),
             heights: IntArray::new(c.heights.to_vec()),
             height_maps: c.nbt.height_maps,
             names: c
@@ -147,6 +165,12 @@ impl Record {
                 biome_sections: (!self.coverage.is_empty())
                     .then(|| self.coverage.iter().map(|&v| v != 0).collect()),
                 named_biomes: self.named != 0,
+                expanded_biomes: self.expanded.iter().map(|&v| v as usize).collect(),
+                surface_names: self
+                    .surface_names
+                    .into_iter()
+                    .map(|b| (b.cell as u8, b.name))
+                    .collect(),
                 biome_names: self.names.into_iter().map(|b| (b.cell, b.name)).collect(),
                 sky_light: self.sky.into_iter().map(|s| (s.level, s.values)).collect(),
                 block_light: self

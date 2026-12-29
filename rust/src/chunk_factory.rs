@@ -124,8 +124,17 @@ impl Chunk {
                 }
             }
         }
-        self.biomes[level][cell] = id;
         let key = (level * 16 + cell) as i32;
+        let section = level / 4;
+        if self.nbt.named_biomes && !self.nbt.expanded_biomes.contains(&section) {
+            // A mixed initial section already needs a cube. If it ever
+            // becomes uniform, at least one cell must have changed name.
+            let previous = self.nbt.biome_name(key, self.biomes[level][cell]);
+            if previous != crate::mc118::modern_id(id).or(name) {
+                self.nbt.expanded_biomes.push(section);
+            }
+        }
+        self.biomes[level][cell] = id;
         if let Some(name) = name {
             let entry = self.nbt.biome_names.entry(key).or_default();
             if entry != name {
@@ -243,6 +252,7 @@ pub struct WorldPainterChunkFactory<'a> {
     pub(crate) column_biomes: bool,
     pub(crate) numbered_biomes: bool,
     pub(crate) named_biomes: bool,
+    pub(crate) custom_biomes: Option<&'a std::collections::HashMap<u8, String>>,
     pub max_height: i32,
     cane: PerlinNoise,
     pub(crate) exporters: Vec<Box<dyn FirstPassLayerExporter + 'a>>,
@@ -265,6 +275,7 @@ impl<'a> WorldPainterChunkFactory<'a> {
             column_biomes: false,
             numbered_biomes: false,
             named_biomes: true,
+            custom_biomes: None,
             max_height: dimension.build_limits().1,
             cane: PerlinNoise::new(dimension.seed().wrapping_add(127411424)),
             exporters: vec![],
@@ -275,6 +286,7 @@ impl<'a> WorldPainterChunkFactory<'a> {
         // the exporter is asked to skip one or both lighting calculations.
         crate::mc118::ChunkData {
             light_on: !self.mc_region,
+            named_biomes: self.named_biomes,
             ..Default::default()
         }
     }
@@ -282,9 +294,9 @@ impl<'a> WorldPainterChunkFactory<'a> {
         self.exporters.push(exporter);
         self.exporters.sort_by(|a, b| a.order().compare(b.order()));
     }
-    fn copy_biomes(&self, d: &Dimension, c: &mut Chunk) {
+    fn copy_biomes(&self, d: &Dimension, c: &mut Chunk) -> Result<()> {
         if d.inverted || self.mc_region {
-            return;
+            return Ok(());
         }
         let default = match d.realm {
             Realm::Normal => 1,
@@ -301,7 +313,7 @@ impl<'a> WorldPainterChunkFactory<'a> {
                     v => v,
                 }
             })));
-            return;
+            return Ok(());
         }
         // The 1.15 platform requests 2D samples, but MC115AnvilChunk
         // implements only set3DBiome. BiomeUtils fills the vertical column
@@ -319,7 +331,7 @@ impl<'a> WorldPainterChunkFactory<'a> {
                     }
                 }
             }
-            return;
+            return Ok(());
         }
         // WorldPainterChunkFactory samples the first 4x4 square for the
         // underground transition and rounds towards zero in units of four.
@@ -328,24 +340,48 @@ impl<'a> WorldPainterChunkFactory<'a> {
                 .map(|j| {
                     let (x, y) = (x0 + j / 4, y0 + j % 4);
                     let h = d.int_height_at(x, y).unwrap();
-                    h - d.top_layer.depth(x, y, h)
+                    h.wrapping_sub(d.top_layer.depth(x, y, h))
                 })
                 .min()
                 .unwrap()
                 / 4
         });
-        for x in 0..4 {
-            for y in 0..4 {
-                let id = d.most_prevalent_biome(c.x * 4 + x, c.z * 4 + y, default);
-                for (j, cells) in c.biomes.iter_mut().enumerate() {
-                    let z = c.min.div_euclid(4) + j as i32;
-                    cells[(x + 4 * y) as usize] = match (split, d.underground_biome) {
-                        (Some(level), Some(below)) if z < level => below,
-                        _ => id,
-                    };
+        let below = split.map_or(0, |level| {
+            (level - c.min.div_euclid(4)).clamp(0, c.biomes.len() as i32) as usize
+        });
+        let mut resolve = |id: u8| -> Result<()> {
+            let Some(registry) = self.custom_biomes else {
+                return Ok(());
+            };
+            if self.named_biomes && crate::mc118::modern_id(id).is_none() {
+                if let std::collections::hash_map::Entry::Vacant(entry) =
+                    c.nbt.surface_names.entry(id)
+                {
+                    let name = registry.get(&id).ok_or_else(|| {
+                        format!("unregistered biome {id} in chunk {}, {}", c.x, c.z)
+                    })?;
+                    entry.insert(name.clone());
+                }
+            }
+            Ok(())
+        };
+        let (underground, surface) = c.biomes.split_at_mut(below);
+        if let Some(id) = d.underground_biome.filter(|_| !underground.is_empty()) {
+            resolve(id)?;
+            underground.fill([id; 16]);
+        }
+        if !surface.is_empty() {
+            for x in 0..4 {
+                for y in 0..4 {
+                    let id = d.most_prevalent_biome(c.x * 4 + x, c.z * 4 + y, default);
+                    resolve(id)?;
+                    for cells in &mut *surface {
+                        cells[(x + 4 * y) as usize] = id;
+                    }
                 }
             }
         }
+        Ok(())
     }
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn apply_column(
@@ -516,7 +552,7 @@ impl<'a> WorldPainterChunkFactory<'a> {
             land_area: 0,
             water_area: 0,
         };
-        self.copy_biomes(d, &mut chunk);
+        self.copy_biomes(d, &mut chunk)?;
         let mut random = Random::new(d.seed().wrapping_add((ox * 3 + oy * 5) as i64));
         for dx in 0..16 {
             for dy in 0..16 {

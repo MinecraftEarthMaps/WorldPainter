@@ -132,6 +132,9 @@ pub struct ChunkData {
     // without a biome array and allocate it on the first feature write.
     pub(crate) biome_sections: Option<Vec<bool>>,
     pub(crate) named_biomes: bool,
+    // MC118AnvilChunk never collapses a PackedArrayCube to singleBiome.
+    pub(crate) expanded_biomes: Vec<usize>,
+    pub(crate) surface_names: HashMap<u8, String>,
     // Source dimensions may assign different names to the same custom ID.
     // Keys are cell offsets from the chunk bottom, in Y/Z/X order.
     pub(crate) biome_names: HashMap<i32, String>,
@@ -150,6 +153,12 @@ pub struct ChunkData {
 }
 
 impl ChunkData {
+    pub(crate) fn biome_name(&self, cell: i32, id: u8) -> Option<&str> {
+        modern_id(id)
+            .or_else(|| self.biome_names.get(&cell).map(String::as_str))
+            .or_else(|| self.surface_names.get(&id).map(String::as_str))
+    }
+
     pub(crate) fn write_legacy_biomes(&self, tag: &mut Value, biomes: Value) -> Result<()> {
         if self
             .biome_sections
@@ -297,8 +306,8 @@ impl AnvilWriter {
                     .enumerate()
                 {
                     let cell = (base * 4 + i) as i32;
-                    let name = modern_id(id)
-                        .or_else(|| extra.biome_names.get(&cell).map(String::as_str))
+                    let name = extra
+                        .biome_name(cell, id)
                         .or_else(|| self.custom_biomes.get(&id).map(String::as_str))
                         .ok_or_else(|| format!("unregistered biome {id}"))?;
                     let i = names.iter().position(|&n| n == name).unwrap_or_else(|| {
@@ -307,8 +316,15 @@ impl AnvilWriter {
                     });
                     ids.push(i as u16);
                 }
-                let biomes = packed(ids, 1, |i| Ok(Value::String(names[i as usize].into())))?;
-                has_biomes = names.as_slice() != ["minecraft:plains"];
+                let expanded = extra.expanded_biomes.contains(&(base / 16));
+                let mut biomes = packed(ids, 1, |i| Ok(Value::String(names[i as usize].into())))?;
+                if expanded && names.len() == 1 {
+                    // PackedArrayCube packs 64 zero indices at one bit each.
+                    if let Value::Compound(tags) = &mut biomes {
+                        tags.insert("data".into(), Value::LongArray(LongArray::new(vec![0])));
+                    }
+                }
+                has_biomes = expanded || names.as_slice() != ["minecraft:plains"];
                 fields.insert("biomes".into(), biomes);
             }
             let mut lit = false;
@@ -325,7 +341,7 @@ impl AnvilWriter {
                 }
             }
             // MC118AnvilChunk.toMultipleNBT drops empty sections whose
-            // only biome is plains, but keeps air carrying other biomes.
+            // singleBiome is plains, but keeps all expanded biome cubes.
             if has_biomes
                 || lit
                 || c.columns

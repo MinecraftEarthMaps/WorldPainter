@@ -502,7 +502,7 @@ impl World2 {
         options: &WorldExportSettings,
         selection: Option<&crate::export::TileSelection>,
         terrain_state: &std::sync::Arc<TerrainState>,
-        project: &ProjectDimension,
+        project: &'a ProjectDimension,
         anchor: &crate::world_io::Anchor,
         pending: &mut BTreeSet<String>,
         used: &mut BTreeSet<crate::world_io::Anchor>,
@@ -520,6 +520,7 @@ impl World2 {
         factory.supports_population = version >= 2860 || version <= 1343;
         factory.numbered_biomes = version == 1343;
         factory.named_biomes = version >= 2860;
+        factory.custom_biomes = Some(&project.custom_biomes);
         factory.column_biomes = version == 2230;
         let mut palette = NamedPalette::with_terrain(d.seed(), terrain_state.clone());
         palette.set_platform(version);
