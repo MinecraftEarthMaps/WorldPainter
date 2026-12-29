@@ -78,7 +78,8 @@ pub(crate) fn load(
     let mut first: First = vec![];
     let mut second: Second = vec![];
     for (layer, h) in layers {
-        let floating = s.string_field(h, "mode") == Some("FLOATING");
+        let floating =
+            s.int(h, "wpVersion", 0) >= 4 && s.string_field(h, "mode") == Some("FLOATING");
         let name = s.string_field(h, "name").unwrap_or("unnamed");
         let custom = if floating || s.string_field(h, "floorMode") == Some("CUSTOM_DIMENSION") {
             let a = Anchor {
@@ -104,11 +105,8 @@ pub(crate) fn load(
         } else {
             None
         };
-        if floating && s.string_field(h, "bottomEdgeShape") == Some("SMOOTH") {
-            pending.insert(format!("{name} uses provisional smooth floating edges"));
-        }
         let decorations = decoration::Decorations::load(w, d, h, custom.is_some(), p, pending)?;
-        let shape = Arc::new(Shape::load(w, d, layer, h, custom)?);
+        let shape = Arc::new(Shape::load(w, d, layer, h, custom, floating)?);
         let (mut floor_first, features) = if let Some(project) = custom {
             let floor = &project.dimension;
             (

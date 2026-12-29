@@ -95,7 +95,6 @@ enum Edge {
     Linear,
     Sheer,
     Rounded,
-    Smooth,
 }
 pub(super) struct Shape {
     pub layer: Layer,
@@ -124,15 +123,35 @@ impl Shape {
         layer: Layer,
         h: Handle,
         custom: Option<&ProjectDimension>,
+        floating: bool,
     ) -> Result<Self> {
         let s = &w.stream;
         let floor = Level::load(s, h, d.seed(), true)?;
         let roof = Level::load(s, h, d.seed(), false)?;
-        let edge = match s.string_field(h, "bottomEdgeShape") {
-            Some("SHEER") => Edge::Sheer,
-            Some("ROUNDED") => Edge::Rounded,
-            Some("SMOOTH") => Edge::Smooth,
-            _ => Edge::Linear,
+        let name = s.string_field(h, "name").unwrap_or("unnamed");
+        if floor.mode == Mode::Relative
+            || roof.mode == Mode::Custom
+            || (floating && !matches!(roof.mode, Mode::Fixed | Mode::Relative))
+        {
+            return Err(format!("unsupported WorldPainter floor or roof mode for {name}").into());
+        }
+        // TunnelLayer.readObject sets LINEAR for all pre-v5 layers. Caves
+        // never consult the floating bottom shape, even when it is SMOOTH.
+        let edge = if !floating || s.int(h, "wpVersion", 0) < 5 {
+            Edge::Linear
+        } else {
+            match s.string_field(h, "bottomEdgeShape") {
+                Some("SHEER") => Edge::Sheer,
+                Some("ROUNDED") => Edge::Rounded,
+                Some("LINEAR") => Edge::Linear,
+                shape => {
+                    return Err(format!(
+                        "WorldPainter does not support floating edge {} for {name}",
+                        shape.unwrap_or("<missing>")
+                    )
+                    .into())
+                }
+            }
         };
         let src = custom.map(|c| c.source).unwrap_or_default();
         Ok(Self {
@@ -196,7 +215,6 @@ impl Shape {
             Edge::Linear => fraction,
             Edge::Sheer => 1.,
             Edge::Rounded => fraction.sqrt(),
-            Edge::Smooth => fraction * fraction * (3. - 2. * fraction),
         };
         let noise = self.roof.variation(x, y) * m;
         let base = if self.roof.mode == Mode::Fixed {
