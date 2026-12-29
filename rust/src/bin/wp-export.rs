@@ -29,7 +29,7 @@ fn level(center: i32, y: i32, ms: i64) -> Value {
         "DataVersion":2860,"version":19133,"LevelName":"Island","MapHeight":320,"GameType":1,
         "Version":{"Id":2860,"Name":"WorldPainter","Snapshot":1i8},
         "LastPlayed":ms,"hardcore":0i8,"Difficulty":2i8,"allowCommands":0i8,
-        "SpawnX":center,"SpawnZ":center,"SpawnY":y,
+        "SpawnDimension":"minecraft:overworld","SpawnX":center,"SpawnZ":center,"SpawnY":y,
         "Player":{"SpawnX":center,"SpawnZ":center,"SpawnY":y,"SpawnForced":1i8,"Pos":[pos,y as f64,pos]},
         "BorderCenterX":0f64,"BorderCenterZ":0f64,"BorderSize":60000000f64,"BorderSizeLerpTarget":60000000f64,
         "BorderSizeLerpTime":0i64,"BorderWarningTime":15f64,"BorderSafeZone":5f64,
