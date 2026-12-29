@@ -5,6 +5,9 @@ use fastnbt::ByteArray;
 type Sky = [u8; H];
 
 fn attenuation(name: &str) -> u8 {
+    if plants::flower(name) {
+        return 0;
+    }
     match name {
         "minecraft:air"
         | "minecraft:grass"

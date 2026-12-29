@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Rectangular vanilla MC Earth Maps raster exporter. All y indices start at -64.
 mod light;
+mod noise;
+mod plants;
 mod trees;
 use fastnbt::{nbt, LongArray, Value};
 use flate2::{
@@ -220,6 +222,7 @@ impl Map {
         let buildings = optional("buildings_mask_osm_mask")?;
         let finish = read("surface_finish")?;
         let profiles = read("water_profiles")?;
+        let depth_noise = noise::Noise::new(180728193);
         let mut columns = vec![[AIR; H]; grid.len()];
         let mut biomes = Vec::with_capacity(grid.len());
         for (i, c) in columns.iter_mut().enumerate() {
@@ -268,7 +271,13 @@ impl Map {
             if top == GRASS {
                 c[h] = top
             } else {
-                c[h - 4..=h].fill(top)
+                let x = grid.x + (i % grid.w) as i32;
+                let z = grid.z + (i / grid.w) as i32;
+                let depth =
+                    3 + ((depth_noise.sample(x, z, h as i32 - 64) + 0.5) * 4.).round() as usize;
+                let mut bottom = h.saturating_sub(depth);
+                grid.neighbors(i, h, |p, _| bottom = bottom.min(heights[p]));
+                c[bottom + 1..=h].fill(top)
             }
             if roads[i] != 0 && buildings[i] == 0 {
                 c[h] = 10
@@ -440,6 +449,7 @@ fn main() -> Result<()> {
     };
     let mut map = Map::load(Path::new(&args[0]), x, z)?;
     map.trees(Path::new(&args[0]), Path::new(&args[2]), &args[3])?;
+    map.decorate()?;
     map.save(Path::new(&args[1]))
 }
 #[test]

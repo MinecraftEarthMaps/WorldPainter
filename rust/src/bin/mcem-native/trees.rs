@@ -54,7 +54,7 @@ fn soft(v: &Value) -> bool {
         )
 }
 impl Map {
-    fn register(&mut self, v: Value) -> Result<u16> {
+    pub(super) fn register(&mut self, v: Value) -> Result<u16> {
         if let Some(i) = self.palette.iter().position(|s| s == &v) {
             return Ok(i.try_into()?);
         }
@@ -192,7 +192,7 @@ impl Map {
         let grid = self.grid;
         for cx in 0..grid.w / 16 {
             for cz in 0..grid.d / 16 {
-                let seed = 326
+                let seed = noise::SEED
                     + (i64::from(grid.x / 16) + cx as i64) * 65537
                     + (i64::from(grid.z / 16) + cz as i64) * 4099;
                 let (mut rng, mut provider) = (Random::new(seed), Random::new(seed));
