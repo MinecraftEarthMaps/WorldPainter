@@ -1950,7 +1950,77 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         const [name,props] = state.split("[");
         return Material.get(name.includes(":") ? name : "minecraft:"+name,parseProperties(props?.slice(0,-1)));
     }
+    const Direction = Object.freeze({
+        ...enumType(["NORTH","EAST","SOUTH","WEST"],(name,i)=>({
+            toString:()=>name.toLowerCase(),
+            rotate:steps=>Direction.values()[(i+Number(steps))&3],
+            mirror(axis) { return ((i^axis.ordinal())&1) ? this.opposite() : this; },
+            opposite() { return this.rotate(2); },
+            left() { return this.rotate(-1); },
+            right() { return this.rotate(1); },
+            getDx:()=>[0,1,0,-1][i],
+            getDy:()=>[-1,0,1,0][i]
+        })),
+        get class() { return this; },
+        parse:str=>Direction.valueOf(String(str).toUpperCase())
+    });
+    const orientations = new WeakMap();
+    function orient(material,spec) {
+        let cache = orientations.get(material);
+        if (!cache) orientations.set(material,cache=new Map());
+        const key = spec.platform+":"+spec.kind+":"+(spec.steps ?? spec.y);
+        if (!cache.has(key)) cache.set(key,stateMaterial(call("orientMaterial",spec,material)));
+        return cache.get(key);
+    }
+    const horizontalSchemes = new WeakMap(), invertedMaterials = new WeakMap();
+    function schemes(material) {
+        if (horizontalSchemes.has(material)) return horizontalSchemes.get(material);
+        const override = call("horizontalScheme",material), p = material.properties;
+        const result = new Set();
+        if (override != null) {
+            if (override!=="none") result.add(override==="facing_asym" ? "facing" : override);
+        } else {
+            if (["north","east","south","west"].every(k=>Object.hasOwn(p,k))) result.add("cardinal_directions");
+            if (["x","y","z"].includes(p.axis)) result.add("axis");
+            if (["north","east","south","west"].includes(p.facing)) result.add("facing");
+            if (/^([0-9]|1[0-5])$/.test(p.rotation)) result.add("rotation");
+            if (/^(east_west|north_south|(north|south)_(east|west)|ascending_(north|east|south|west)|(inner|outer)_(left|right))$/.test(p.shape)) result.add("shape");
+            if (["left","right"].includes(p.type)) result.add("type");
+            if (["left","right"].includes(p.hinge)) result.add("hinge");
+        }
+        horizontalSchemes.set(material,result);
+        return result;
+    }
     class Material {
+        getDirection() {
+            const active = schemes(this);
+            if (active.has("axis")) {
+                if (this.properties.axis==="x") return Direction.EAST;
+                if (this.properties.axis==="z") return Direction.SOUTH;
+            }
+            return active.has("facing") ? Direction.parse(this.properties.facing) : null;
+        }
+        setDirection(direction) {
+            const active = schemes(this);
+            if (!active.size) throw new Error("Block type "+this.blockType+" has no direction");
+            let m = this;
+            if (active.has("axis")) m=m.withProperty("axis",direction.getDx() ? "x" : "z");
+            if (active.has("facing")) m=m.withProperty("facing",direction);
+            if (active.has("rotation")) m=m.withProperty("rotation",[8,12,0,4][direction.ordinal()]);
+            return m;
+        }
+        invert(platform) {
+            // Java caches the first inversion on the material itself.
+            if (!invertedMaterials.has(this)) invertedMaterials.set(this,stateMaterial(call("invertMaterial",this,platform.id)));
+            return invertedMaterials.get(this);
+        }
+        rotate(steps,platform) {
+            steps &= 3;
+            return steps ? orient(this,{kind:"rotate",steps,platform:platform.id}) : this;
+        }
+        mirror(axis,platform) {
+            return orient(this,{kind:"mirror",y:!!(axis.ordinal()&1),platform:platform.id});
+        }
         static get(name, properties, ...rest) {
             if (typeof name === "number") {
                 const data = Number(properties ?? 0);
@@ -2539,10 +2609,16 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     }
     class Model {
         constructor(file) { return Model.from(...call("loadModel",file.path)); }
-        static from(index,info) {
-            const type = info.className === Structure.getName() ? Structure :
+        static from(index,info,source) {
+            const type = info.wrapper ? {rotate:RotatedObject,mirror:MirroredObject,skew:SkewedObject}[info.wrapper.kind] :
+                info.className === Structure.getName() ? Structure :
                 info.className === Schem.getName() ? Schem : Model;
             const model = Object.assign(Object.create(type.prototype),{index,name:info.name,size:info.size,modelClass:info.className});
+            if (info.wrapper) {
+                model.transform = info.wrapper;
+                model.source = source ?? Model.from(...call("childModel",index));
+                model.platform = Platform.getById(info.wrapper.platform);
+            }
             const attrs = model.attrs = new ModelAttributes(model);
             for (const [key,value] of Object.entries(info.attributes)) {
                 const full = "WPObject."+key;
@@ -2621,6 +2697,93 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             copy.attrs = new ModelAttributes(copy);
             for (const [k,v] of this.attrs) Map.prototype.set.call(copy.attrs,k,v);
             return copy;
+        }
+    }
+    class WrappedModel extends Model {
+        constructor(object,spec) {
+            if (!(object instanceof Model)) throw new TypeError("Expected a WorldPainter model");
+            entities.sync(object);
+            const [index,info] = call("wrapModel",object.index,spec);
+            return Model.from(index,info,object);
+        }
+        static getSimpleName() { return this.name; }
+        static getName() { return "org.pepsoft.worldpainter.objects."+this.name; }
+        getClass() { return this.constructor; }
+        getName() { return this.source.getName(); }
+        setName() { throw new Error("UnsupportedOperationException"); }
+        setAttribute() { throw new Error("UnsupportedOperationException"); }
+        setAttributes() { throw new Error("UnsupportedOperationException"); }
+        getMask(x,y,z) { return this.source.getMask(...this.translate(x,y,z),z); }
+        getMaterial(x,y,z) {
+            const m = this.source.getMaterial(...this.translate(x,y,z),z);
+            const t = this.transform;
+            if (t.kind==="rotate") return t.steps ? m.rotate(t.steps,this.platform) : m;
+            if (t.kind==="mirror") return m.mirror(t.y ? Direction.EAST : Direction.SOUTH,this.platform);
+            return m;
+        }
+        getEntities() {
+            const list = this.source.getEntities(), t = this.transform;
+            if (list==null || t.steps===0) return list;
+            return ArrayList.from(list,original=>{
+                const entity = t.kind==="rotate" ? original.rotate(t.steps) : original.mirror(t.y);
+                const [x,height,y] = original.getRelPos();
+                const [tx,ty] = this.forward(x,y,0);
+                entity.setRelPos([tx,height,ty]);
+                return entity;
+            });
+        }
+        getTileEntities() {
+            const list = this.source.getTileEntities();
+            if (list==null || this.transform.steps===0) return list;
+            return ArrayList.from(list,original=>{
+                const entity = original.clone();
+                const [x,y] = this.forward(original.getX(),original.getZ(),1);
+                entity.setX(x);
+                entity.setZ(y);
+                return entity;
+            });
+        }
+    }
+    class RotatedObject extends WrappedModel {
+        constructor(object,steps,platform) { super(object,{kind:"rotate",steps,platform:platform.id}); }
+        translate(x,y) {
+            const [w,l] = this.size;
+            switch (this.transform.steps) {
+                case 1: return [y,w-x-1];
+                case 2: return [w-x-1,l-y-1];
+                case 3: return [l-y-1,x];
+                default: return [x,y];
+            }
+        }
+        // Entity positions are continuous. Tile entities use block indices.
+        forward(x,y,k) {
+            const [w,l] = this.size;
+            switch (this.transform.steps) {
+                case 1: return [w-y-k,x];
+                case 2: return [w-x-k,l-y-k];
+                case 3: return [y,l-x-k];
+                default: return [x,y];
+            }
+        }
+    }
+    class MirroredObject extends WrappedModel {
+        constructor(object,y,platform) { super(object,{kind:"mirror",y:!!y,platform:platform.id}); }
+        translate(x,y) { return this.forward(x,y,1); }
+        forward(x,y,k) { return this.transform.y ? [x,this.size[1]-y-k] : [this.size[0]-x-k,y]; }
+    }
+    class SkewedObject extends WrappedModel {
+        constructor(object,x,y) { super(object,{kind:"skew",x,y}); }
+        getAttributes() { return this.attrs; }
+        getEntities() { throw new Error("UnsupportedOperationException"); }
+        getTileEntities() { throw new Error("UnsupportedOperationException"); }
+        translate(x,y,z) {
+            const dx = this.size[0]-this.source.size[0], dy = this.size[1]-this.source.size[1];
+            return [x-Math.trunc(Math.fround(z*this.transform.x))+Math.min(0,dx),
+                    y-Math.trunc(Math.fround(z*this.transform.y))+Math.min(0,dy)];
+        }
+        getMask(x,y,z) {
+            const [sx,sy] = this.translate(x,y,z);
+            return sx>=0 && sx<this.source.size[0] && sy>=0 && sy<this.source.size[1] && this.source.getMask(sx,sy,z);
         }
     }
     class Structure extends Model {
@@ -3183,6 +3346,10 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         ["org.pepsoft.worldpainter.exporting.WorldExportSettings",WorldExportSettings],
         ["org.pepsoft.worldpainter.exporting.WorldExportSettings$Step",ExportStep],
         ["org.pepsoft.minecraft.Material", Material],
+        ["org.pepsoft.minecraft.Direction", Direction],
+        [RotatedObject.getName(), RotatedObject],
+        [MirroredObject.getName(), MirroredObject],
+        [SkewedObject.getName(), SkewedObject],
         ["org.pepsoft.worldpainter.NoiseSettings",NoiseSettings],
         ["org.pepsoft.worldpainter.MixedMaterial$Row",MaterialRow],
         ["org.pepsoft.worldpainter.MixedMaterial", MixedMaterial],

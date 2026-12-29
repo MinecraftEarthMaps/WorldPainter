@@ -47,6 +47,13 @@ The Java utilities in `tools/WorldSchemas.java`, `tools/ScriptCatalog.java` and
 `tools/PreviewCatalog.java` refresh embedded serialization descriptors, script
 constants and preview palettes during maintenance.
 
+Scripts can wrap loaded models with WorldPainter's `RotatedObject`,
+`MirroredObject` and `SkewedObject`. The wrappers preserve the source object
+in saved projects. Material rotation, mirroring and inversion use the native
+exporter's orientation rules. As in WorldPainter, skewed objects do not expose
+entity or tile entity lists. These constructors currently require a model
+loaded by the engine.
+
 The preview bindings support detail tiles, ARGB image buffers, bilinear scaling
 and PNG output. They implement a subset of Java2D. Pixel equivalence with
 WorldPainter has not been verified.

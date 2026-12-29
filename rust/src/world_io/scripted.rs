@@ -12,6 +12,39 @@ pub struct Material {
     pub properties: BTreeMap<String, String>,
 }
 impl Material {
+    pub(crate) fn state(&self) -> String {
+        crate::materials::named_state(
+            &self.name,
+            self.properties
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect(),
+        )
+    }
+
+    pub fn horizontal_scheme(
+        &self,
+        palette: &mut crate::materials::NamedPalette,
+    ) -> crate::anvil::Result<Option<String>> {
+        let id = palette.by_identity(&self.state())?;
+        Ok(palette.properties(id).horizontal.map(str::to_owned))
+    }
+
+    pub fn invert(
+        &self,
+        palette: &mut crate::materials::NamedPalette,
+        platform: &str,
+    ) -> crate::anvil::Result<String> {
+        super::platform::Platform::get(platform)?;
+        let state = self.state();
+        let id = palette.by_identity(&state)?;
+        let numbered = matches!(platform, "org.pepsoft.mcregion" | "org.pepsoft.anvil");
+        Ok(
+            crate::ceiling::inversion(&state, numbered, palette.properties(id).vertical)
+                .unwrap_or(state),
+        )
+    }
+
     pub fn minecraft(name: &str) -> Self {
         Self {
             name: format!("minecraft:{name}"),

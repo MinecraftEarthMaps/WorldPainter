@@ -200,6 +200,15 @@ impl Graph {
     // owners, including world/dimension cycles and shared object providers.
     fn bind(&mut self, h: Handle) -> Result<()> {
         let name = self.s.class_name(h).ok_or("missing class")?.to_owned();
+        if name == "org.pepsoft.worldpainter.Platform" {
+            let id = self
+                .s
+                .string_field(h, "id")
+                .ok_or("missing wrapper platform")?;
+            let platform = self.get(id)?;
+            self.s.nodes[h.0] = self.s.node(platform).clone();
+            return Ok(());
+        }
         if name == "java.io.File" {
             let file = self.file(self.s.reference(h, "path"))?;
             self.s.nodes.swap(h.0, file.0);

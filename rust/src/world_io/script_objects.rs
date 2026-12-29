@@ -4,6 +4,7 @@
 mod bo;
 mod entities;
 mod nbt;
+mod wrappers;
 use super::{script_combined::CustomSettings, scripted::GenericObject, *};
 use crate::{
     materials::NamedPalette,
@@ -11,6 +12,7 @@ use crate::{
     objects::Object,
 };
 use serde::{Deserialize, Serialize};
+pub use wrappers::Wrapper;
 
 pub const CLASS: &str = "org.pepsoft.worldpainter.layers.Bo2Layer";
 const TUBE: &str = "org.pepsoft.worldpainter.layers.bo2.Bo2ObjectTube";
@@ -141,6 +143,7 @@ pub struct ScriptModel {
 #[serde(rename_all = "camelCase")]
 pub struct Info {
     class_name: String,
+    wrapper: Option<Wrapper>,
     ignore_air: Option<bool>,
     replace_with_air: Option<[i32; 2]>,
     replace_with_air_material: Option<String>,
@@ -287,10 +290,16 @@ impl ScriptModel {
     }
     pub fn info(&mut self) -> Result<Info> {
         let s = &self.source;
-        let name = s
-            .string_field(self.root, "name")
-            .unwrap_or_default()
-            .to_owned();
+        let wrapper = Wrapper::read(s, self.root);
+        let mut base = self.root;
+        let mut seen = std::collections::HashSet::new();
+        while Wrapper::read(s, base).is_some() {
+            if !seen.insert(base) {
+                return Err("cyclic object wrapper".into());
+            }
+            base = s.reference(base, "object");
+        }
+        let name = s.string_field(base, "name").unwrap_or_default().to_owned();
         let attrs = s.entries(s.reference(self.root, "attributes"))?;
         let has_offset = attrs
             .iter()
@@ -318,21 +327,46 @@ impl ScriptModel {
                 _ => {}
             }
         }
+        // Constructors permit wrappers whose entities cannot be exported
+        // (notably SkewedObject). Inspect attributes without rendering them.
+        let outer = wrapper.as_ref().map(|_| {
+            let point = |h| ["x", "y", "z"].map(|key| s.int(h, key, 0));
+            let size = point(s.reference(self.root, "dimensions"));
+            let mut offset = [0; 3];
+            let mut attributes = HashMap::new();
+            for &(key, v) in &attrs {
+                if let Some(key) = s.text(key).and_then(|k| k.strip_prefix("WPObject.")) {
+                    if key == "offset" {
+                        offset = point(v);
+                    } else if let Some(n) = s.number(v, "value") {
+                        attributes.insert(key.into(), n as i32);
+                    }
+                }
+            }
+            (size, offset, attributes)
+        });
         let file = attrs.into_iter().find_map(|(k, v)| {
             (s.text(k) == Some("WPObject.file"))
                 .then(|| s.string_field(v, "path").map(str::to_owned))
                 .flatten()
         });
-        let (o, _) = self.decoded()?;
+        let (size, offset, attributes) = match outer {
+            Some(v) => v,
+            None => {
+                let (o, _) = self.decoded()?;
+                (o.size, o.offset, o.attributes.clone())
+            }
+        };
         Ok(Info {
+            wrapper,
             class_name,
             ignore_air,
             replace_with_air,
             replace_with_air_material,
             name,
-            size: o.size,
-            offset: (has_offset || o.offset != [0; 3]).then_some(o.offset),
-            attributes: o.attributes.clone(),
+            size,
+            offset: (has_offset || offset != [0; 3]).then_some(offset),
+            attributes,
             file,
         })
     }
@@ -459,12 +493,7 @@ impl ScriptModel {
         Ok(h)
     }
     pub fn edit(&mut self, worlds: &mut [World2], edit: Edit) -> Result<()> {
-        edit.apply(&mut self.source, self.root)?;
-        self.decoded = None;
-        for (&wi, &h) in &self.bound {
-            edit.apply(&mut worlds[wi].stream, h)?;
-        }
-        Ok(())
+        self.edit_child(worlds, 0, &edit)
     }
 }
 

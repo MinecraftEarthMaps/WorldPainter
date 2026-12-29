@@ -84,7 +84,7 @@ impl Transform {
     // MirroredObject and RotatedObject transform relPos inside the box,
     // and keep the integer placement offset separate. Combining these first
     // changes rounding at block and chunk boundaries.
-    fn relative_entity(
+    pub(crate) fn relative_entity(
         self,
         [mut x, mut y, z]: [f64; 3],
         size: Point,
@@ -380,7 +380,7 @@ pub(crate) fn set_position(fields: &mut std::collections::HashMap<String, Value>
 }
 
 impl Transform {
-    pub(super) fn material(
+    pub(crate) fn material(
         self,
         p: &mut NamedPalette,
         raw: MaterialId,

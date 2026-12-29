@@ -35,6 +35,7 @@ pub struct Host {
     script_packs: std::collections::HashMap<usize, Vec<std::path::PathBuf>>,
     layers: Vec<super::assets::LayerAsset>,
     models: Vec<super::models::SharedModel>,
+    wrapped_models: std::collections::HashMap<usize, usize>,
     combined_snapshots: std::collections::HashMap<(usize, usize), Value>,
     terrains: Vec<Vec<u8>>,
     material_refs: Vec<(usize, Handle)>,
@@ -624,6 +625,55 @@ impl Host {
                 self.models.push(std::rc::Rc::new(RefCell::new(m)));
                 Ok(json!([self.models.len() - 1, info]))
             }
+            "horizontalScheme" | "invertMaterial" => {
+                let material: wp_slope::world_io::scripted::Material =
+                    serde_json::from_value(a[1].clone())?;
+                let palette = self
+                    .sample_palette
+                    .get_or_insert_with(|| wp_slope::materials::NamedPalette::new(0));
+                if op == "horizontalScheme" {
+                    Ok(json!(material.horizontal_scheme(palette)?))
+                } else {
+                    Ok(json!(material.invert(
+                        palette,
+                        a[2].as_str().ok_or("missing platform")?
+                    )?))
+                }
+            }
+            "orientMaterial" => {
+                let spec: wp_slope::world_io::script_objects::Wrapper =
+                    serde_json::from_value(a[1].clone())?;
+                let palette = self
+                    .sample_palette
+                    .get_or_insert_with(|| wp_slope::materials::NamedPalette::new(0));
+                Ok(json!(
+                    spec.orient(palette, serde_json::from_value(a[2].clone())?)?
+                ))
+            }
+            "wrapModel" | "childModel" => {
+                let id = index(&a[1])?;
+                let wrapping = op == "wrapModel";
+                let mut model =
+                    if let Some(&child) = self.wrapped_models.get(&id).filter(|_| !wrapping) {
+                        return Ok(json!([child, self.models[child].borrow_mut().info()?]));
+                    } else {
+                        let mut source = self.models.get(id).ok_or("unknown model")?.borrow_mut();
+                        if wrapping {
+                            source.wrap(serde_json::from_value(a[2].clone())?)?
+                        } else {
+                            source.child()?
+                        }
+                    };
+                let info = model.info()?;
+                let next = self.models.len();
+                self.models.push(std::rc::Rc::new(RefCell::new(model)));
+                if wrapping {
+                    self.wrapped_models.insert(next, id);
+                } else {
+                    self.wrapped_models.insert(id, next);
+                }
+                Ok(json!([next, info]))
+            }
             "modelEntities"
             | "schemPalette"
             | "sparseModelPositions"
@@ -646,11 +696,33 @@ impl Host {
                     "cloneModel" => {
                         let duplicate = m.duplicate()?;
                         drop(m);
+                        if let Some(child) = self.wrapped_models.get(&index(&a[1])?).copied() {
+                            self.wrapped_models.insert(self.models.len(), child);
+                        }
                         self.models.push(std::rc::Rc::new(RefCell::new(duplicate)));
                         Ok(json!(self.models.len() - 1))
                     }
                     "editModel" => {
-                        m.edit(&mut self.worlds, serde_json::from_value(a[2].clone())?)?;
+                        let edit = serde_json::from_value(a[2].clone())?;
+                        m.edit_child(&mut self.worlds, 0, &edit)?;
+                        drop(m);
+                        let id = index(&a[1])?;
+                        for &parent in self.wrapped_models.keys() {
+                            let mut child = parent;
+                            let mut depth = 0;
+                            while let Some(next) = self.wrapped_models.get(&child) {
+                                child = *next;
+                                depth += 1;
+                                if child == id {
+                                    self.models[parent].borrow_mut().edit_child(
+                                        &mut self.worlds,
+                                        depth,
+                                        &edit,
+                                    )?;
+                                    break;
+                                }
+                            }
+                        }
                         Ok(Value::Null)
                     }
                     _ => Ok(json!(m.material(
