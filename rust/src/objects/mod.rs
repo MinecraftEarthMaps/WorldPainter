@@ -50,7 +50,11 @@ impl Stream {
         ["x", "y", "z"].map(|k| self.int(h, k, 0))
     }
     fn object_material(&self, p: &mut NamedPalette, h: Handle) -> Result<MaterialId> {
-        p.project_material(self, h)
+        let (state, number) = self.material_key(h)?;
+        match number {
+            Some(n) => p.exact_number(n),
+            None => p.by_identity(&state),
+        }
     }
     fn object_size(&self, h: Handle, class: &str) -> Result<Point> {
         let size = match class {
@@ -80,6 +84,16 @@ impl Stream {
         Ok(size)
     }
 }
+// Legacy schematics and the original replaceWithAir attribute use
+// Material.get(blockType, data), even on a name-based export platform.
+fn legacy_object_material(p: &mut NamedPalette, block: i64, data: i64) -> Result<MaterialId> {
+    if (0..256).contains(&block) && (0..16).contains(&data) {
+        p.exact_number((block * 16 + data) as u16)
+    } else {
+        p.legacy_material(block, data)
+    }
+}
+
 impl Object {
     pub fn attr(&self, key: &str, default: i32) -> i32 {
         self.attributes.get(key).copied().unwrap_or(default)
@@ -97,7 +111,8 @@ impl Object {
                 "WPObject.replaceWithAir" if self.replace.is_none() => {
                     if let Node::PrimitiveArray(b'I', ids) = s.node(v) {
                         if ids.len() == 8 {
-                            self.replace = Some(p.legacy_material(
+                            self.replace = Some(legacy_object_material(
+                                p,
                                 i32::from_be_bytes(ids[..4].try_into()?) as i64,
                                 i32::from_be_bytes(ids[4..].try_into()?) as i64,
                             )?);
@@ -238,7 +253,8 @@ impl Object {
                         continue;
                     }
                     let high = (add.get(i / 2).copied().unwrap_or(0) >> (4 * (i & 1))) & 15;
-                    let id = p.legacy_material(
+                    let id = legacy_object_material(
+                        p,
                         low as i64 + ((high as i64) << 8),
                         (data[i] & 15) as i64,
                     )?;
@@ -317,7 +333,8 @@ impl Object {
                         } else if m != Handle::default() {
                             s.object_material(p, m)?
                         } else {
-                            p.legacy_material(
+                            legacy_object_material(
+                                p,
                                 s.number(spec, "blockId").ok_or("missing BO2 material")?,
                                 s.number(spec, "data").unwrap_or(0),
                             )?

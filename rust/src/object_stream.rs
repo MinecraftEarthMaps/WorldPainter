@@ -9,6 +9,12 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+/// String.hashCode processes Java UTF-16 code units, including surrogate pairs.
+pub(crate) fn string_hash(text: &str) -> u32 {
+    text.encode_utf16()
+        .fold(0u32, |h, c| h.wrapping_mul(31).wrapping_add(u32::from(c)))
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Handle(usize);
 #[derive(Clone, Debug)]

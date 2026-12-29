@@ -45,18 +45,7 @@ impl Worker<'_, '_, '_> {
     pub fn translation(&mut self, global: &mut NamedPalette) -> Result<Option<&[MaterialId]>> {
         for i in self.ids.len()..self.palette.state_count() {
             let id = i as MaterialId;
-            let state = self.palette.state(id);
-            let mut mapped = global.intern(state)?;
-            if self.palette.numbered() {
-                if let Some(n) = self.palette.numbers()[i] {
-                    if global.numbers()[mapped as usize] != Some(n) {
-                        mapped = global.exact_number(n)?;
-                        if self.palette.stored(id) == id {
-                            mapped = global.stored(mapped);
-                        }
-                    }
-                }
-            }
+            let mapped = global.translate_from(&self.palette, id)?;
             self.ids.push(mapped);
         }
         Ok(self

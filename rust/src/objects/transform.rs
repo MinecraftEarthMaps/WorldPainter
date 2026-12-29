@@ -10,6 +10,7 @@ use crate::{
     random::Random,
 };
 use fastnbt::Value;
+use std::borrow::Cow;
 
 #[derive(Clone, Copy, Debug, Hash, Eq, PartialEq)]
 pub enum Mirror {
@@ -176,36 +177,21 @@ impl Transform {
         value.into()
     }
     pub fn state(self, state: &str) -> String {
-        self.apply_scheme(state, None)
+        self.apply_scheme(state, None).into_owned()
     }
 
-    /// Material.determineLegacyHorizontalOrientationsForMirroring/Rotating
-    /// checks each independent property against all alternatives. Mirroring
-    /// runs first, so rotation starts from the already mirrored material.
-    fn numbered_state(self, state: &str, specified: Option<&str>) -> String {
-        if self.mirror != Mirror::None {
-            let axes = [Mirror::X, Mirror::Y].map(|mirror| Self { mirror, turns: 0 });
-            self.legacy_step(state, &axes, specified)
+    /// Material tests the legacy representation for every possible rotation
+    /// or mirror of each scheme independently against the original state.
+    fn numbered_state<'a>(self, state: &'a str, specified: Option<&str>) -> Cow<'a, str> {
+        let axes = [Mirror::X, Mirror::Y].map(|mirror| Self { mirror, turns: 0 });
+        let turns = [1, 2, 3].map(|turns| Self { turns, ..self });
+        let alternatives: &[Self] = if self.mirror != Mirror::None {
+            &axes
         } else {
-            let turns = [1, 2, 3].map(|turns| Self { turns, ..self });
-            self.legacy_step(state, &turns, specified)
-        }
-    }
-    fn legacy_step(self, state: &str, alternatives: &[Self], specified: Option<&str>) -> String {
-        if let Some(s) = specified {
-            if alternatives
-                .iter()
-                .all(|t| crate::numbered::numeric(&t.apply_scheme(state, Some(s))).is_some())
-            {
-                return self.apply_scheme(state, Some(s));
-            }
-            return state.into();
-        }
-        let Some((_, props)) = state.split_once('[') else {
-            return state.into();
+            &turns
         };
-        let mut result = state.to_owned();
-        for scheme in [
+        let mut result = Cow::Borrowed(state);
+        let inferred = [
             "north",
             "axis",
             "facing",
@@ -214,36 +200,46 @@ impl Transform {
             "stair_corner",
             "type",
             "hinge",
-        ] {
-            let property = if scheme == "stair_corner" {
-                "shape"
-            } else {
-                scheme
+        ];
+        let schemes = specified.as_slice();
+        for &scheme in if schemes.is_empty() {
+            &inferred[..]
+        } else {
+            schemes
+        } {
+            let property = match scheme {
+                "stair_corner" => "shape",
+                "facing_asym" => "facing",
+                other => other,
             };
-            if !props
-                .split(',')
+            if !state
+                .split(['[', ','])
                 .any(|field| field.split_once('=').is_some_and(|(k, _)| k == property))
             {
                 continue;
             }
-            let target = self.apply_scheme(&result, Some(scheme));
-            if target != result
-                && alternatives.iter().all(|t| {
-                    crate::numbered::numeric(&t.apply_scheme(state, Some(scheme))).is_some()
-                })
-            {
-                result = target;
+            if let Cow::Owned(target) = self.apply_scheme(&result, Some(scheme)) {
+                if alternatives.iter().all(|t| {
+                    crate::numbered::identity_number(&t.apply_scheme(state, Some(scheme))).is_some()
+                }) {
+                    result = Cow::Owned(target);
+                }
             }
         }
         result
     }
-    fn apply_scheme(self, state: &str, scheme: Option<&str>) -> String {
+
+    // Borrowed means Java returned the very same Material instance. A
+    // property write calls Material.get even if the resulting text is
+    // unchanged, which can select a different legacy ID for replacement.
+    fn apply_scheme<'a>(self, state: &'a str, scheme: Option<&str>) -> Cow<'a, str> {
         if self.mirror == Mirror::None && self.turns == 0 {
-            return state.into();
+            return Cow::Borrowed(state);
         }
         let Some((name, props)) = state.split_once('[') else {
-            return state.into();
+            return Cow::Borrowed(state);
         };
+        let mut wrote_property = false;
         let props = props.trim_end_matches(']');
         let cardinal = SIDES
             .iter()
@@ -268,6 +264,14 @@ impl Transform {
                 fields.push(field.to_owned());
                 continue;
             }
+            // These schemes always invoke withProperty/withProperties,
+            // including a symmetric mirror or a half-turn of straight rail.
+            wrote_property |= (cardinal && group == "north")
+                || (key == "facing" && SIDES.contains(&value))
+                || (key == "shape"
+                    && self.turns != 0
+                    && matches!(value, "east_west" | "north_south"));
+            let original = (key, value);
             let key = if cardinal {
                 self.side(key).unwrap_or(key)
             } else {
@@ -306,10 +310,14 @@ impl Transform {
                 .into(),
                 _ => value.into(),
             };
+            wrote_property |= original != (key, value.as_str());
             fields.push(format!("{key}={value}"));
         }
+        if !wrote_property {
+            return Cow::Borrowed(state);
+        }
         fields.sort_unstable();
-        format!("{name}[{}]", fields.join(","))
+        Cow::Owned(format!("{name}[{}]", fields.join(",")))
     }
     pub fn entity(self, tag: &mut Value) {
         // MirroredObject and RotatedObject are only wrapped when a
@@ -395,13 +403,11 @@ impl Transform {
         let state = match (numbered, scheme) {
             (_, Some("none")) => return Ok(raw),
             (true, _) => self.numbered_state(p.state(raw), scheme),
-            (false, Some(_)) => self.apply_scheme(p.state(raw), scheme),
-            (false, None) => self.state(p.state(raw)),
+            (false, _) => self.apply_scheme(p.state(raw), scheme),
         };
-        if state == p.state(raw) {
-            Ok(raw)
-        } else {
-            p.by_identity(&state)
+        match state {
+            Cow::Borrowed(_) => Ok(raw),
+            Cow::Owned(state) => p.by_identity(&state),
         }
     }
 }

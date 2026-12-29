@@ -57,8 +57,8 @@ impl Chunk {
 
 /// Material.determineVerticalOrientation selects the first matching scheme.
 /// Material.invert only enables a legacy scheme when the opposite state
-/// can be written by the target platform. Keep the original palette ID
-/// for unchanged states, including distinct flowing and stationary fluids.
+/// can be written by the target platform. UP_DOWN resolves a new identity
+/// even when both values agree. Unoriented materials retain their exact ID.
 pub(crate) fn inversion(state: &str, numbered: bool, scheme: Option<&str>) -> Option<String> {
     let Some((name, fields)) = state.split_once('[') else {
         return None;
@@ -112,8 +112,7 @@ pub(crate) fn inversion(state: &str, numbered: bool, scheme: Option<&str>) -> Op
         return None;
     }
     let target = format!("{name}[{}]", fields.join(","));
-    (target != state && (!numbered || crate::numbered::numeric(&target).is_some()))
-        .then_some(target)
+    (!numbered || crate::numbered::identity_number(&target).is_some()).then_some(target)
 }
 fn translate(
     from: &NamedPalette,
@@ -128,10 +127,8 @@ fn translate(
             from.properties(i as MaterialId).vertical,
         ) {
             to.by_identity(&target)?
-        } else if to.numbered() && from.numbered() && from.numbers()[i].is_some() {
-            to.exact_number(from.numbers()[i].unwrap())?
         } else {
-            to.intern(original)?
+            to.translate_from(from, i as MaterialId)?
         };
         table.push(to.stored(mapped));
     }

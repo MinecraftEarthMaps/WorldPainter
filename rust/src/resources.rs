@@ -38,10 +38,7 @@ pub struct ResourcesExporter {
 /// HashMap spreads Material.hashCode, which includes both Identity.hashCode
 /// and the original numeric pair even when another key has the same name.
 fn material_hash(row: &Settings) -> u32 {
-    fn hash(s: &str) -> u32 {
-        s.encode_utf16()
-            .fold(0u32, |h, c| h.wrapping_mul(31).wrapping_add(c as u32))
-    }
+    use crate::object_stream::string_hash as hash;
     let (name, fields) = row.state.split_once('[').unwrap_or((&row.state, ""));
     let properties = fields
         .trim_end_matches(']')
@@ -59,7 +56,7 @@ fn material_hash(row: &Settings) -> u32 {
     .wrapping_add(properties);
     let legacy = row
         .exact
-        .or_else(|| crate::numbered::numeric(&row.state))
+        .or_else(|| crate::numbered::identity_number(&row.state))
         .map_or(1, |id| u32::from(id >> 4) * 17 + u32::from(id & 15));
     let h = legacy.wrapping_mul(4099).wrapping_add(identity);
     h ^ (h >> 16)
@@ -389,7 +386,7 @@ impl ResourcesExporter {
             } else if let Some(n) = row.exact.filter(|_| palette.numbered()) {
                 palette.exact_number(n)?
             } else {
-                palette.intern(state)?
+                palette.by_identity(state)?
             };
             let deep = match name {
                 "coal_ore" | "copper_ore" | "lapis_ore" | "iron_ore" | "gold_ore"

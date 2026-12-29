@@ -10,6 +10,7 @@ use std::{collections::HashMap, path::Path, sync::OnceLock};
 struct Spec {
     combined: u16,
     required: Vec<String>,
+    hash: u32,
 }
 
 #[derive(Default)]
@@ -19,31 +20,65 @@ struct LegacyTable {
     by_identity: HashMap<String, u16>,
 }
 
+// Jackson decodes each legacy spec as a Map containing two Integers,
+// a String and optionally a Map<String,String>. Java Map.hashCode sums
+// entry hashes (key XOR value), including the nested properties map.
+fn spec_hash(row: &serde_json::Value) -> u32 {
+    use crate::object_stream::string_hash;
+    let mut hash = 0u32;
+    for (key, value) in row.as_object().unwrap() {
+        let value = match value {
+            serde_json::Value::String(text) => string_hash(text),
+            serde_json::Value::Number(n) => n.as_u64().unwrap() as u32,
+            serde_json::Value::Object(properties) => properties.iter().fold(0u32, |sum, (k, v)| {
+                sum.wrapping_add(string_hash(k) ^ string_hash(v.as_str().unwrap()))
+            }),
+            _ => unreachable!("unexpected legacy block spec field"),
+        };
+        hash = hash.wrapping_add(string_hash(key) ^ value);
+    }
+    hash ^ (hash >> 16)
+}
+
 fn legacy_table() -> &'static LegacyTable {
+    const BLOCKS: &str = include_str!(
+        "../../WorldPainter/WPCore/src/main/resources/org/pepsoft/minecraft/legacy-mc-blocks.json"
+    );
     static TABLE: OnceLock<LegacyTable> = OnceLock::new();
     TABLE.get_or_init(|| {
         let mut table = LegacyTable::default();
-        let rows: Vec<serde_json::Value> = serde_json::from_str(include_str!(
-            "../../WorldPainter/WPCore/src/main/resources/org/pepsoft/minecraft/legacy-mc-blocks.json"
-        )).expect("WPCore legacy block table");
+        let rows: Vec<serde_json::Value> =
+            serde_json::from_str(BLOCKS).expect("WPCore legacy block table");
         for row in rows.into_iter().filter(|r| r.is_object()) {
             let name = row["name"].as_str().unwrap();
             let id = row["blockId"].as_u64().unwrap() as u16;
             let data = row["dataValue"].as_u64().unwrap() as u16;
             let combined = id * 16 + data;
-            let required: Vec<_> = row["properties"].as_object().into_iter().flatten()
-                .map(|(k,v)| format!("{k}={}", v.as_str().unwrap())).collect();
+            let required: Vec<_> = row["properties"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(k, v)| format!("{k}={}", v.as_str().unwrap()))
+                .collect();
             let state = crate::materials::named_state(name, required.clone());
             table.by_number.insert(combined, state);
-            table.by_name.entry(name.trim_start_matches("minecraft:").into()).or_default()
-                .push(Spec {combined, required});
+            table
+                .by_name
+                .entry(name.trim_start_matches("minecraft:").into())
+                .or_default()
+                .push(Spec {
+                    combined,
+                    required,
+                    hash: spec_hash(&row),
+                });
         }
         // Material initialises ALL_MATERIALS in ascending combined ID
-        // order. Equal identities overwrite earlier entries. The constructor
-        // for a new, non-exact identity instead scans specs in file order.
+        // order. Equal identities overwrite earlier entries.
         for n in 0..4096 {
             if let Some(state) = table.by_number.get(&n) {
-                table.by_identity.insert(state.trim_start_matches("minecraft:").into(), n);
+                table
+                    .by_identity
+                    .insert(state.trim_start_matches("minecraft:").into(), n);
             }
         }
         table
@@ -72,8 +107,30 @@ pub(crate) fn legacy_name(block: i64, data: i64) -> Option<&'static str> {
         .map(String::as_str)
 }
 
+// A transformed Material is looked up by identity first, then matched
+// against the legacy specs in Java HashSet order. Aliases used
+// when generating plants and ground cover do not participate in this check.
+pub(crate) fn identity_number(state: &str) -> Option<u16> {
+    let state = state.strip_prefix("minecraft:").unwrap_or(state);
+    exact_identity(state).or_else(|| {
+        let (name, fields) = state.split_once('[').unwrap_or((state, ""));
+        if name.starts_with("legacy:block_") {
+            numeric(state)
+        } else {
+            let specs = legacy_table().by_name.get(name)?;
+            let mask = ((specs.len() * 4).div_ceil(3).max(16).next_power_of_two() - 1) as u32;
+            // HashSet visits low buckets first, retaining insertion order
+            // within each bucket. min_by_key retains the first equal item.
+            specs
+                .iter()
+                .filter(|s| s.matches(fields.trim_end_matches(']')))
+                .min_by_key(|s| s.hash & mask)
+                .map(|s| s.combined)
+        }
+    })
+}
+
 pub(crate) fn numeric(state: &str) -> Option<u16> {
-    let table = &legacy_table().by_name;
     let (name, fields) = state.split_once('[').unwrap_or((state, ""));
     let fields = fields.trim_end_matches(']');
     if let Some(block) = name.strip_prefix("legacy:block_") {
@@ -111,16 +168,22 @@ pub(crate) fn numeric(state: &str) -> Option<u16> {
             _ => (),
         }
     }
-    table
+    legacy_table()
+        .by_name
         .get(name)?
         .iter()
-        .find(|spec| {
-            spec.required
-                .iter()
-                .all(|pair| fields.split(',').any(|f| f == pair))
-        })
+        .find(|s| s.matches(&fields))
         .map(|s| s.combined)
 }
+
+impl Spec {
+    fn matches(&self, fields: &str) -> bool {
+        self.required
+            .iter()
+            .all(|pair| fields.split(',').any(|f| f == pair))
+    }
+}
+
 fn put(bytes: &mut [i8], i: usize, n: u16) {
     bytes[i / 2] |= ((n & 15) << ((i % 2) * 4)) as i8;
 }

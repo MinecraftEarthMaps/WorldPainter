@@ -55,7 +55,8 @@ pub struct NamedPalette {
     pub(crate) terrain_state: Arc<TerrainState>,
     numbers: Option<Vec<Option<u16>>>,
     exact_ids: HashMap<u16, MaterialId>,
-    numbered_storage: Option<Vec<MaterialId>>,
+    identity_ids: HashMap<MaterialId, MaterialId>,
+    storage: Vec<MaterialId>,
     mc_region: bool,
     raised: HashMap<MaterialId, MaterialId>,
     seed: i64,
@@ -133,7 +134,8 @@ impl NamedPalette {
             numbers: None,
             legacy_path: false,
             exact_ids: HashMap::new(),
-            numbered_storage: None,
+            identity_ids: HashMap::new(),
+            storage: (0..states.len()).map(|i| i as MaterialId).collect(),
             mc_region: false,
             raised: HashMap::new(),
             seed,
@@ -165,7 +167,6 @@ impl NamedPalette {
         // Platform selection precedes project materials. The built-ins are
         // already the canonical states of their block and data pairs.
         self.mc_region = version == 0;
-        self.numbered_storage = Some((0..self.states.len()).map(|i| i as MaterialId).collect());
         self.numbers = Some(
             self.states
                 .iter()
@@ -198,13 +199,23 @@ impl NamedPalette {
         }
         let state = legacy_state((combined >> 4).into(), (combined & 15).into());
         let mut id = self.intern(&state)?;
-        if self.numbers()[id as usize] != Some(combined) {
-            let base = id as usize;
+        let canonical = match &self.numbers {
+            Some(numbers) => numbers[id as usize],
+            None => crate::numbered::exact_identity(&state),
+        };
+        if canonical != Some(combined) {
+            let base = id;
             id = self.states.len().try_into()?;
-            self.states.push(self.states[base].clone());
-            self.properties.push(self.properties[base]);
-            self.numbers.as_mut().unwrap().push(Some(combined));
-            self.register_storage(id)?;
+            self.states.push(self.states[base as usize].clone());
+            self.properties.push(self.properties[base as usize]);
+            if let Some(numbers) = &mut self.numbers {
+                numbers.push(Some(combined));
+                self.register_storage(id)?;
+            } else {
+                // WPObjectExporter compares Material instances before placement.
+                // Named chunks only need the shared state after that comparison.
+                self.storage.push(base);
+            }
         }
         self.exact_ids.insert(combined, id);
         Ok(id)
@@ -230,18 +241,65 @@ impl NamedPalette {
                 return self.exact_number(n);
             }
         }
-        self.intern(&state)
+        self.by_identity(&state)
     }
     // Material.get(Identity) is distinct from indexing LEGACY_MATERIALS
     // directly, e.g. for oak leaves with and without the decay check bit.
     pub(crate) fn by_identity(&mut self, state: &str) -> Result<MaterialId> {
-        if self.numbered() {
-            if let Some(n) = crate::numbered::exact_identity(state) {
-                return self.exact_number(n);
-            }
+        if !self.numbered() {
+            return self.intern(state);
         }
-        self.intern(state)
+        if let Some(n) = crate::numbered::exact_identity(state) {
+            return self.exact_number(n);
+        }
+        let base = self.intern(state)?;
+        if let Some(&id) = self.identity_ids.get(&base) {
+            return Ok(id);
+        }
+        // Partial matches retain their extra properties until the chunk
+        // stores the number. A direct terrain constant can use a different
+        // legacy number for the same text, so keep its palette entry intact.
+        let number = crate::numbered::identity_number(state);
+        let id = if self.numbers()[base as usize] == number {
+            base
+        } else {
+            let id = self.states.len().try_into()?;
+            self.states.push(self.state(base).to_owned());
+            self.properties.push(self.properties(base));
+            self.numbers.as_mut().unwrap().push(number);
+            self.register_storage(id)?;
+            id
+        };
+        self.identity_ids.insert(base, id);
+        Ok(id)
     }
+    // Region workers and inverted dimensions can allocate new palette
+    // entries in different orders. Keep the state and its actual number
+    // together, including property variants with no legacy encoding.
+    pub(crate) fn translate_from(&mut self, from: &Self, id: MaterialId) -> Result<MaterialId> {
+        let state = from.state(id);
+        let base = self.intern(state)?;
+        if !self.numbered() || !from.numbered() {
+            return Ok(base);
+        }
+        let number = from.numbers()[id as usize];
+        if self.numbers()[base as usize] == number {
+            return Ok(base);
+        }
+        let resolved = self.by_identity(state)?;
+        if self.numbers()[resolved as usize] == number {
+            return Ok(resolved);
+        }
+        // A direct legacy lookup can differ from both the generator's
+        // constant and the number selected by Material.get(Identity).
+        let exact = self.exact_number(number.ok_or("inconsistent legacy material mapping")?)?;
+        Ok(if from.stored(id) == id {
+            self.stored(exact)
+        } else {
+            exact
+        })
+    }
+
     pub fn intern(&mut self, state: &str) -> Result<MaterialId> {
         let state = state.strip_prefix("minecraft:").unwrap_or(state);
         if let Some(id) = self.ids.get(state) {
@@ -262,11 +320,8 @@ impl NamedPalette {
     // Keep the original identities for object transforms and replacement
     // rules. Only the placed state loses non-encodable properties.
     fn register_storage(&mut self, id: MaterialId) -> Result<()> {
-        let Some(storage) = &mut self.numbered_storage else {
-            return Ok(());
-        };
-        storage.push(id);
-        let Some(n) = self.numbers()[id as usize] else {
+        self.storage.push(id);
+        let Some(n) = self.numbers.as_ref().and_then(|ids| ids[id as usize]) else {
             return Ok(());
         };
         let encoded = if self.mc_region { n & 0xfff } else { n };
@@ -277,7 +332,7 @@ impl NamedPalette {
             self.states.push(self.state(self.basic.air).to_owned());
             self.properties.push(self.properties(self.basic.air));
             self.numbers.as_mut().unwrap().push(Some(encoded));
-            self.numbered_storage.as_mut().unwrap().push(alias);
+            self.storage.push(alias);
             alias
         } else if let Some(&stored) = self.exact_ids.get(&encoded) {
             stored
@@ -290,7 +345,7 @@ impl NamedPalette {
                 self.exact_number(encoded)?
             }
         };
-        self.numbered_storage.as_mut().unwrap()[id as usize] = stored;
+        self.storage[id as usize] = stored;
         Ok(())
     }
     pub fn properties(&self, id: MaterialId) -> Properties {
@@ -415,9 +470,7 @@ impl NamedPalette {
 
 impl TerrainPalette for NamedPalette {
     fn stored(&self, id: MaterialId) -> MaterialId {
-        self.numbered_storage
-            .as_ref()
-            .map_or(id, |ids| ids[id as usize])
+        self.storage[id as usize]
     }
     fn cover_layers(&mut self, id: MaterialId, layers: u8) -> Result<MaterialId> {
         if self.numbered() {

@@ -199,9 +199,7 @@ impl Combined {
 // Layer.hashCode is String.hashCode on the saved ID. HashMap spreads its
 // upper bits into the lower half before selecting the iteration bucket.
 fn layer_hash(id: &str) -> usize {
-    let hash = id
-        .encode_utf16()
-        .fold(0u32, |h, c| h.wrapping_mul(31).wrapping_add(u32::from(c)));
+    let hash = crate::object_stream::string_hash(id);
     (hash ^ (hash >> 16)) as usize
 }
 
