@@ -37,7 +37,7 @@ pub(crate) fn factory_theme(s: &crate::object_stream::Stream, factory: Handle) -
 }
 
 pub(crate) fn base_height(s: &crate::object_stream::Stream, factory: Handle) -> Option<f64> {
-    Heights::load(s, s.reference(factory, "heightMap"), None).map(|map| map.range()[0])
+    Heights::from_factory(s, factory, None).map(|map| map.range()[0])
 }
 
 pub(crate) struct Master {
@@ -303,7 +303,7 @@ impl HeightMapTileFactory {
         // ScalingHelper constructs a new HeightMapTileFactory, which calls
         // setSeed on the scaled map (including every child) and its theme.
         let seed = s.number(factory, "seed").unwrap_or(0);
-        let height = Heights::load(s, s.reference(factory, "heightMap"), scaled.then_some(seed));
+        let height = Heights::from_factory(s, factory, scaled.then_some(seed));
         // An unscaled saved factory retains its maps' and theme's own seeds.
         let theme_seed = if scaled {
             seed

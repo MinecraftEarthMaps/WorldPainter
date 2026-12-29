@@ -22,6 +22,20 @@ pub(super) enum Heights {
     Binary(fn(f64, f64) -> f64, Box<Self>, Box<Self>),
 }
 impl Heights {
+    pub(super) fn from_factory(s: &Stream, factory: Handle, seed: Option<i64>) -> Option<Self> {
+        let map = s.reference(factory, "heightMap");
+        if map != Handle::default() {
+            return Self::load(s, map, seed);
+        }
+        // FlatTileFactory.readObject predates the heightMap field.
+        match s.class_name(factory)? {
+            "org.pepsoft.worldpainter.FlatTileFactory" => {
+                Some(Self::Constant(s.int(factory, "height", 0) as f64))
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn load(s: &Stream, h: Handle, seed: Option<i64>) -> Option<Self> {
         Self::decode(s, h, seed, 0)
     }
