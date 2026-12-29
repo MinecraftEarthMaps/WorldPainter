@@ -75,6 +75,7 @@ pub(crate) struct Edges {
     pub tiles: BTreeSet<Coordinates>,
     noise: PerlinNoise,
     wall: bool,
+    fill_missing: bool,
 }
 impl Edges {
     pub fn new(d: &Dimension, full: bool) -> Self {
@@ -96,6 +97,17 @@ impl Edges {
         Self {
             tiles,
             wall,
+            fill_missing: full && b.size > 0,
+            noise: PerlinNoise::new(d.seed()),
+        }
+    }
+    // AbstractWorldExporter.createChunk checks NotPresent before excluding
+    // exterior borders and walls for inverted dimensions.
+    pub fn ceiling(d: &Dimension, full: bool) -> Self {
+        Self {
+            tiles: BTreeSet::new(),
+            wall: false,
+            fill_missing: full && d.border.size > 0,
             noise: PerlinNoise::new(d.seed()),
         }
     }
@@ -130,7 +142,7 @@ impl Edges {
         let b = &d.border;
         let pos = (x >> 3, z >> 3);
         let wall = if let Some(t) = d.tile(pos.0, pos.1) {
-            if self.tiles.is_empty()
+            if !self.fill_missing
                 || !t.bit(
                     NOT_PRESENT,
                     ((x & 7) * 16) as usize,

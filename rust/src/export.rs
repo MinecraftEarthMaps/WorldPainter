@@ -265,6 +265,7 @@ pub(crate) fn export_pipeline(
         c.layers.sort_by(|a, b| a.order().compare(b.order()));
     }
     let upper = ceiling.as_ref().map(|c| c.factory.dimension);
+    let ceiling_edges = upper.map(|d| crate::border::Edges::ceiling(d, selection.is_none()));
     let edges = crate::border::Edges::new(factory.dimension, selection.is_none());
     let walls = edges.walls(factory.dimension);
     let order = region_order(factory.dimension, upper, selection, &edges, &walls);
@@ -340,9 +341,14 @@ pub(crate) fn export_pipeline(
                 region.chunks.insert((x, z), chunk);
             }
         }
-        if let Some(c) = ceiling.as_mut() {
+        if let (Some(c), Some(edges)) = (ceiling.as_mut(), ceiling_edges.as_ref()) {
             for (x, z) in candidates {
-                if let Some(chunk) = c.factory.create_chunk(x, z, &mut c.palette)? {
+                let d = c.factory.dimension;
+                let chunk = match c.factory.create_chunk(x, z, &mut c.palette)? {
+                    Some(chunk) => Some(chunk),
+                    None => edges.create(&mut c.factory, d, x, z, &mut c.palette)?,
+                };
+                if let Some(chunk) = chunk {
                     if region.owns(x, z) && !region.chunks.contains_key(&(x, z)) {
                         stats.chunks += 1;
                     }
