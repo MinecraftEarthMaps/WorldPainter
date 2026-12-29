@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use std::{env, fs::File, io::BufReader, path::Path};
+use wp_slope::world_export::backup::Backup;
 use wp_slope::{anvil::Result, export_settings::WorldExportSettings, world_io::World2};
-const USAGE: &str = "usage: wp-world PROJECT.world NEW_WORLD_DIRECTORY [--name NAME] [--materials FILE_OR_DIRECTORY] [--data-pack FILE_OR_DIRECTORY] [--saved-settings | [--dimension ID] [--tile X,Y] [--skip STEP]]
+const USAGE: &str = "usage: wp-world PROJECT.world WORLD_DIRECTORY [--backup | --backup-to NEW_BACKUP_PATH] [--name NAME] [--materials FILE_OR_DIRECTORY] [--data-pack FILE_OR_DIRECTORY] [--saved-settings | [--dimension ID] [--tile X,Y] [--skip STEP]]
+Existing worlds require --backup (timestamped backup) or --backup-to (exact backup path).
+Close the existing world before replacement. Backups must be on the same filesystem.
 --name sets the Minecraft display name independently of the output directory.
 Repeat --materials to supply custom block CSVs instead of the default materials directory.
 Repeat --data-pack to supply files or directories containing referenced packs.
@@ -18,9 +21,21 @@ fn main() -> Result<()> {
     }
     let output = args.next().ok_or(USAGE)?;
     let mut saved = false;
+    let mut backup = None;
     let mut name = None;
     let mut options = WorldExportSettings::default();
     while let Some(arg) = args.next() {
+        if arg == "--backup" || arg == "--backup-to" {
+            if backup.is_some() {
+                return Err("only one backup option may be supplied".into());
+            }
+            backup = Some(if arg == "--backup" {
+                Backup::Automatic
+            } else {
+                Backup::To(args.next().ok_or(USAGE)?.into())
+            });
+            continue;
+        }
         if arg == "--saved-settings" {
             saved = true;
             continue;
@@ -68,11 +83,17 @@ fn main() -> Result<()> {
             "Missing CUSTOM_{slot} was replaced with magenta wool and the Plains biome for export."
         );
     }
-    let report = world.export_named(
-        Path::new(&output),
-        name.as_deref().unwrap_or(&world.name),
-        &options,
-    )?;
+    let name = name.as_deref().unwrap_or(&world.name);
+    let output = Path::new(&output);
+    let report = if let Some(backup) = backup {
+        let (report, previous) = world.export_with_backup(output, name, &options, &backup)?;
+        if let Some(path) = previous {
+            eprintln!("Previous world saved to {}", path.display());
+        }
+        report
+    } else {
+        world.export_named(output, name, &options)?
+    };
     for item in report.pending {
         eprintln!("Incomplete export: {item}");
     }
