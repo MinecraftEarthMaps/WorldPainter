@@ -53,7 +53,10 @@ impl World2 {
         let s = &self.stream;
         let factory = s.reference(project.source, "tileFactory");
         let theme = s.reference(factory, "theme");
-        let height = Heights::load(s, s.reference(factory, "heightMap"), 0);
+        // ScalingHelper constructs a new HeightMapTileFactory, which calls
+        // setSeed on the scaled map (including every child) and its theme.
+        let seed = s.number(factory, "seed").unwrap_or(0);
+        let height = Heights::load(s, s.reference(factory, "heightMap"), Some(seed));
         if height.is_none() {
             pending.insert(
                 "master edge heights use nearest saved terrain for unsupported tile factory".into(),
@@ -75,7 +78,7 @@ impl World2 {
                 )
             })
             .collect();
-        let theme = theme::Theme::load(self, theme, &source, pending)?;
+        let theme = theme::Theme::load(self, theme, seed, &source, pending)?;
         d.master = Some(Arc::new(Master {
             source,
             layers,

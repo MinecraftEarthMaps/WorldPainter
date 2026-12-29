@@ -22,7 +22,10 @@ pub(super) enum Heights {
     Binary(fn(f64, f64) -> f64, Box<Self>, Box<Self>),
 }
 impl Heights {
-    pub(super) fn load(s: &Stream, h: Handle, depth: u8) -> Option<Self> {
+    pub(super) fn load(s: &Stream, h: Handle, seed: Option<i64>) -> Option<Self> {
+        Self::decode(s, h, seed, 0)
+    }
+    fn decode(s: &Stream, h: Handle, seed: Option<i64>, depth: u8) -> Option<Self> {
         if depth > 32 {
             return None;
         }
@@ -33,7 +36,7 @@ impl Heights {
                 .elements(s.reference(h, "children"))
                 .nth(i)
                 .unwrap_or_else(|| s.reference(h, ["heightMap1", "heightMap2", "heightMap3"][i]));
-            Self::load(s, key, depth + 1).map(Box::new)
+            Self::decode(s, key, seed, depth + 1).map(Box::new)
         };
         let num = |key| s.int(h, key, 0);
         match name {
@@ -76,8 +79,8 @@ impl Heights {
             "ProductHeightMap" => Some(Self::Product(child(0)?, child(1)?)),
             "ConstantHeightMap" => Some(Self::Constant(height)),
             "NoiseHeightMap" => {
-                let seed = s
-                    .number(h, "seed")
+                let seed = seed
+                    .or_else(|| s.number(h, "seed"))
                     .unwrap_or(0)
                     .wrapping_add(s.number(h, "seedOffset").unwrap_or(0));
                 Some(Self::Noise(

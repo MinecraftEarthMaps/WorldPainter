@@ -16,6 +16,7 @@ impl Theme {
     pub fn load(
         w: &World2,
         h: Handle,
+        seed: i64,
         d: &Dimension,
         pending: &mut BTreeSet<String>,
     ) -> Result<Self> {
@@ -128,8 +129,7 @@ impl Theme {
             levels,
             water: s.int(h, "waterHeight", 62),
             beaches: s.int(h, "beaches", 0) != 0,
-            noise: (s.int(h, "randomise", 0) != 0)
-                .then(|| PerlinNoise::new(s.number(h, "seed").unwrap_or(0))),
+            noise: (s.int(h, "randomise", 0) != 0).then(|| PerlinNoise::new(seed)),
         })
     }
     pub fn contains(&self, l: Layer) -> bool {
