@@ -54,13 +54,17 @@ impl Renderer<'_> {
     pub fn id(&self, [x, y, z]: Point) -> MaterialId {
         self.region.block(x, y, z).unwrap_or(self.p.materials().air)
     }
-    pub fn fits_region(&self, o: &Object, place: Placement) -> bool {
-        [[0; 3], o.size.map(|v| v - 1)].into_iter().all(|local| {
+    /// Determine the placement phase from the object's own footprint, including
+    /// when rendering a neighbour in the margin. Otherwise the two sides of
+    /// the same seam can process competing objects in opposite orders.
+    pub fn fits_single_region(o: &Object, place: Placement) -> bool {
+        let region = |local| {
             place
                 .transform
                 .block(local, o.offset, place.anchor)
-                .is_some_and(|[x, y, _]| self.region.owns(x >> 4, y >> 4))
-        })
+                .map(|[x, y, _]| (x >> 9, y >> 9))
+        };
+        matches!((region([0;3]),region(o.size.map(|v|v-1))),(Some(a),Some(b)) if a==b)
     }
     pub fn room(&self, o: &Object, place: Placement) -> bool {
         let (min, max) = self.d.build_limits();

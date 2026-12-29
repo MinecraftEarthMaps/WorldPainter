@@ -138,9 +138,12 @@ pub fn export_regions(
         let z0 = oz.saturating_sub(margin);
         let x1 = (ox + 31).saturating_add(margin);
         let z1 = (oz + 31).saturating_add(margin);
-        for tile in factory.dimension.tiles() {
+        for tile in factory
+            .dimension
+            .tiles_in([x0 >> 3, z0 >> 3], [x1 >> 3, z1 >> 3])
+        {
             let (tx, tz) = (tile.x * 8, tile.y * 8);
-            if tx > x1 || tx + 7 < x0 || tz > z1 || tz + 7 < z0 {
+            if selection.is_some_and(|s| !s.contains(&(tile.x, tile.y))) {
                 continue;
             }
             for x in x0.max(tx)..=x1.min(tx + 7) {
@@ -151,9 +154,6 @@ pub fn export_regions(
         }
         candidates.sort_unstable();
         for (x, z) in candidates {
-            if selection.is_some_and(|s| !s.contains(&(x >> 3, z >> 3))) {
-                continue;
-            }
             if let Some(chunk) = factory.create_chunk(x, z, palette)? {
                 if region.owns(x, z) {
                     stats.chunks += 1;

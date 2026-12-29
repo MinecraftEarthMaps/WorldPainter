@@ -252,7 +252,7 @@ impl SecondPassLayerExporter for Bo2LayerExporter {
                         continue;
                     }
                     let block_seed = seed.wrapping_add(xx as i64 * 65537 + yy as i64);
-                    if w.fits_region(o, place) {
+                    if Renderer::fits_single_region(o, place) {
                         w.render(o, place, &mut Random::new(block_seed))?;
                     } else {
                         self.fixups.push((index, place, block_seed));

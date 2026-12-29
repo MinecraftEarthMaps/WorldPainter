@@ -90,6 +90,16 @@ impl Dimension {
     pub fn tiles(&self) -> impl Iterator<Item = &Tile> {
         self.tiles.values()
     }
+    pub(crate) fn tiles_in(
+        &self,
+        [x0, y0]: [i32; 2],
+        [x1, y1]: [i32; 2],
+    ) -> impl Iterator<Item = &Tile> {
+        self.tiles
+            .range((x0, i32::MIN)..=(x1, i32::MAX))
+            .filter(move |((_, y), _)| (y0..=y1).contains(y))
+            .map(|(_, tile)| tile)
+    }
     pub fn ensure_tile(&mut self, tx: i32, ty: i32) -> &mut Tile {
         self.tiles
             .entry((tx, ty))
