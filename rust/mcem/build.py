@@ -1,27 +1,31 @@
 """Compile isolated adapters against MCEM's runtime without modifying the installed jars."""
-from pathlib import Path
+
 import os
 import subprocess
+from pathlib import Path
 
 base = Path(__file__).resolve().parent.parent
-mc = Path(os.environ.get('MCEM', base.parents[1] / 'MCEarthMaps'))
-wp = mc / 'src/mc_earth_maps/resources/worldpainter'
-src = base.parent / 'WorldPainter/WPCore/src/main/java/org/pepsoft/worldpainter'
-out = Path(os.getenv('MCEM_BUILD',base / 'target/mcem')).resolve()
+mc = Path(os.environ.get("MCEM", base.parents[1] / "MCEarthMaps"))
+wp = mc / "src/mc_earth_maps/resources/worldpainter"
+src = base.parent / "WorldPainter/WPCore/src/main/java/org/pepsoft/worldpainter"
+out = Path(os.getenv("MCEM_BUILD", base / "target/mcem")).resolve()
 out.mkdir(parents=True, exist_ok=True)
 
 
 def patch(name, before, after):
     text = (src / name).read_text()
     if text.count(before) != 1:
-        raise RuntimeError(f'Unexpected upstream source in {name}')
+        raise RuntimeError(f"Unexpected upstream source in {name}")
     path = out / Path(name).name
     path.write_text(text.replace(before, after))
     return path
 
 
-start = '        final int tileX1 = extentInTiles.x;'
-importer = patch('importing/HeightMapImporter.java',start,"""
+start = "        final int tileX1 = extentInTiles.x;"
+importer = patch(
+    "importing/HeightMapImporter.java",
+    start,
+    """
         if (mayBeScaled || useVoidBelow || onlyRaise || extent.width%128!=0 || extent.height%128!=0)
             throw new IllegalArgumentException("Expected aligned MCEM DEM");
         int[] samples = new int[extent.width*extent.height];
@@ -30,14 +34,26 @@ importer = patch('importing/HeightMapImporter.java',start,"""
         float[] dem = org.pepsoft.worldpainter.panels.NativeMap.elevation(samples,
             imageLowLevel+((oneOnOne && !highRes)?0.4375:0),levelScale,worldLowLevel,minHeight,maxZ);
         System.out.println("Native DEM cells="+dem.length);
-""" + start)
-importer.write_text(importer.read_text().replace('final float height = calculateHeight(imageLevel);',
-    'final float height = dem[(imageY-y1)*extent.width+imageX-x1];').replace(
-    'final double imageLevel = heightMap.getHeight(imageX, imageY);',
-    'final double imageLevel = samples[(imageY-y1)*extent.width+imageX-x1];'))
+"""
+    + start,
+)
+importer.write_text(
+    importer.read_text()
+    .replace(
+        "final float height = calculateHeight(imageLevel);",
+        "final float height = dem[(imageY-y1)*extent.width+imageX-x1];",
+    )
+    .replace(
+        "final double imageLevel = heightMap.getHeight(imageX, imageY);",
+        "final double imageLevel = samples[(imageY-y1)*extent.width+imageX-x1];",
+    )
+)
 
-anchor = '        final int x1 = extent.x, y1 = extent.y;'
-mapping = patch('tools/scripts/MappingOp.java', anchor, '''
+anchor = "        final int x1 = extent.x, y1 = extent.y;"
+mapping = patch(
+    "tools/scripts/MappingOp.java",
+    anchor,
+    """
         if (Boolean.getBoolean("mcem.native")) {
             if (scale != 100 || colourMapPresent || (mode != Mode.SET && mode != Mode.SET_TERRAIN))
                 throw new ScriptException("Unsupported MCEM mapping mode");
@@ -45,17 +61,25 @@ mapping = patch('tools/scripts/MappingOp.java', anchor, '''
                 layer == null ? terrainIndex : layerValue, filter, offsetX, offsetY);
             return null;
         }
-''' + anchor)
+"""
+    + anchor,
+)
+
+
 def adapt(name, start, stop, body):
     path = out / name
-    text = (mc / 'tools' / name).read_text()
+    text = (mc / "tools" / name).read_text()
     a = text.index(start)
     b = text.index(stop, a)
     path.write_text(text[:a] + body + text[b:])
     return path
 
 
-support = adapt('WorldPainterSupport.java', '        int[] landRow', '    private static GroundCoverLayer profile', """
+support = adapt(
+    "WorldPainterSupport.java",
+    "        int[] landRow",
+    "    private static GroundCoverLayer profile",
+    """
         int[] empty = {};
         int[] decisions = org.pepsoft.worldpainter.panels.NativeMap.route(0,
             surface.getSamples(0,0,width,surface.getHeight(),0,(int[])null),
@@ -70,13 +94,22 @@ support = adapt('WorldPainterSupport.java', '        int[] landRow', '    privat
             }
         }
     }
-""")
+""",
+)
 s = support.read_text()
-support.write_text(s[:s.index('        return (x, z, strength)')] + """
+support.write_text(
+    s[: s.index("        return (x, z, strength)")]
+    + """
         return org.pepsoft.worldpainter.panels.NativeMap.mask(raster,shiftX,shiftZ);
     }
-""" + s[s.index('    public static Map<Point'):])
-floor = adapt('ForestFloor.java','        int[] pr =','    private static Raster read',"""
+"""
+    + s[s.index("    public static Map<Point") :]
+)
+floor = adapt(
+    "ForestFloor.java",
+    "        int[] pr =",
+    "    private static Raster read",
+    """
         int[] pr=plants.getSamples(0,0,width,height,0,(int[])null);
         int[] gr=ground.getSamples(0,0,width,height,0,(int[])null);
         int[] dr=props.getSamples(0,0,width,height,0,(int[])null);
@@ -97,32 +130,61 @@ floor = adapt('ForestFloor.java','        int[] pr =','    private static Raster
             if((v>>16)!=0) dimension.setBitLayerValueAt(flora[v>>16],x,z,true);
         }
     }
-""")
-for mode in ('vanilla','terralith','biomesoplenty'):
-    name = 'worldpainter_p6.js'
-    text = (wp/'scripts'/mode/name).read_text()
-    a = text.index('var _imageField = bathymetryMask')
-    b = text.index('java.lang.System.gc()', text.index('_imageField = null',a))
-    (out / (mode+'.js')).write_text(text[:a] + """
+""",
+)
+for mode in ("vanilla", "terralith", "biomesoplenty"):
+    name = "worldpainter_p6.js"
+    text = (wp / "scripts" / mode / name).read_text()
+    a = text.index("var _imageField = bathymetryMask")
+    b = text.index("java.lang.System.gc()", text.index("_imageField = null", a))
+    (out / (mode + ".js")).write_text(
+        text[:a]
+        + """
         Java.type('org.pepsoft.worldpainter.panels.NativeMap').ocean(
             world.getDimension(0),bathymetryMask,parseInt(shift_x),parseInt(shift_y),parseInt(waterlevel));
-    """ + text[b:])
-script = (wp / 'scripts/common/worldpainter_combined.js').read_text()
-(out / 'combined.js').write_text(script.replace('load("worldpainter_p6.js");',
-    "load(String(java.lang.System.getenv('MCEM_NATIVE_P6')));"))
+    """
+        + text[b:]
+    )
+script = (wp / "scripts/common/worldpainter_combined.js").read_text()
+(out / "combined.js").write_text(
+    script.replace(
+        'load("worldpainter_p6.js");',
+        "load(String(java.lang.System.getenv('MCEM_NATIVE_P6')));",
+    )
+)
 objects = out / "Bo2LayerExporter.java"
 text = (src / "layers/bo2/Bo2LayerExporter.java").read_text()
-a = text.index('            final int density =')
-b = text.index('            return fixups;',a)
-objects.write_text(text[:a]+(base/'mcem/objects.java.inc').read_text()+text[b:])
-voxels = out / 'WPObjectExporter.java'
-text = (src / 'layers/exporters/WPObjectExporter.java').read_text()
-a = text.index('            for (int dx = 0; dx < dim.x; dx++)')
-b = text.index('            List<Entity> entities', a)
-text = text[:a] + (base/'mcem/stamp.java.inc').read_text() + text[b:]
-a = text.index('        if ((placement == Placement.ON_LAND)')
-b = text.index('    private static boolean wouldConnect',a)
-voxels.write_text(text[:a] + (base/'mcem/collision.java.inc').read_text() + text[b:])
-subprocess.run(['cargo','build','--release','--lib','--locked'], cwd=base, check=True)
-subprocess.run([os.getenv('JAVAC','javac'),'--release','17','-cp',str(wp/'lib/*'),
-                '-d',out,importer,mapping,support,floor,objects,voxels,base/'mcem/NativeObjects.java',base/'mcem/NativeMap.java'],check=True)
+a = text.index("            final int density =")
+b = text.index("            return fixups;", a)
+objects.write_text(text[:a] + (base / "mcem/objects.java.inc").read_text() + text[b:])
+voxels = out / "WPObjectExporter.java"
+text = (src / "layers/exporters/WPObjectExporter.java").read_text()
+a = text.index("            for (int dx = 0; dx < dim.x; dx++)")
+b = text.index("            List<Entity> entities", a)
+text = text[:a] + (base / "mcem/stamp.java.inc").read_text() + text[b:]
+a = text.index("        if ((placement == Placement.ON_LAND)")
+b = text.index("    private static boolean wouldConnect", a)
+voxels.write_text(text[:a] + (base / "mcem/collision.java.inc").read_text() + text[b:])
+subprocess.run(
+    ["cargo", "build", "--release", "--lib", "--locked"], cwd=base, check=True
+)
+subprocess.run(
+    [
+        os.getenv("JAVAC", "javac"),
+        "--release",
+        "17",
+        "-cp",
+        str(wp / "lib/*"),
+        "-d",
+        out,
+        importer,
+        mapping,
+        support,
+        floor,
+        objects,
+        voxels,
+        base / "mcem/NativeObjects.java",
+        base / "mcem/NativeMap.java",
+    ],
+    check=True,
+)
