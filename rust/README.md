@@ -22,17 +22,40 @@ desktop app with the following POSIX command.
 JAVA_HOME="$PWD/tools/wpscript-home" mc-earth-maps
 ```
 
-The private `bin/java` adapter accepts only the backend's ScriptingTool command.
-It sets `WP_MCEM_ENGINE=1` to match the bundled WPCore patches. Imports use
-terrain seed 326. Deferred object placements wait for all regions in the
-dimension, then run in ascending region Z and X order. The setting applies
-only to the current process and is never written to the project.
-It forwards the original script and its arguments, preserves the working
-directory and configuration environment, and passes the worker count as
-`WP_THREADS`. Rust ignores the JVM heap limit and classpath. The backend still
+The private `bin/java` entry forwards the command to the native binary. It
+accepts only the backend's ScriptingTool command. The binary also recognises
+that command directly, so a private `bin/java` symlink to the release binary
+works even if the backend resolves it before launching.
+
+For a Windows build, place a copy of `wpscript.exe` in a private directory
+as `bin\java.exe`. The following PowerShell example restores
+the previous setting when the app exits. Run it from this directory after building.
+
+```powershell
+$homeDir = Join-Path $PWD 'target\wpscript-home'
+New-Item -ItemType Directory -Force (Join-Path $homeDir 'bin') | Out-Null
+Copy-Item target\release\wpscript.exe (Join-Path $homeDir 'bin\java.exe')
+$previous = $env:JAVA_HOME
+try {
+    $env:JAVA_HOME = $homeDir
+    & mc-earth-maps
+} finally {
+    $env:JAVA_HOME = $previous
+}
+```
+
+Keep these entries separate from a real Java installation. MC Earth Maps
 checks for its bundled JAR files and prioritises a bundled Java executable
-over `JAVA_HOME`. The adapter cannot run other Java applications. Keep this
-setting local to the invocation. Omit it to restore normal Java discovery.
+over `JAVA_HOME`. Neither launch method overrides an existing bundled runtime.
+The native binary does not execute JARs or load a JVM. It exposes the supplied
+classpath as `java.class.path`, ignores the heap limit and uses the backend
+worker count for the Rust thread pool and the WorldPainter threads property.
+The script receives the original arguments, working directory and environment.
+
+The backend command selects the bundled WPCore behaviour. Imports use terrain
+seed 326. Deferred object placements wait for all regions in the dimension,
+then run in ascending region Z and X order. These settings apply only to the
+current process and are never written to the project.
 
 Launchers that support a direct executable override can point straight at
 `target/release/wpscript` without the adapter. The backend's

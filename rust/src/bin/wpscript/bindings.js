@@ -1279,7 +1279,8 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     function equalityKey(value) {
         if (value?.[seedId]!=null) return "seed:"+value[seedId];
         if (value instanceof MinecraftCoords) return "chunk:"+value;
-        if (value instanceof Path) return "path:"+value.path;
+        if (value instanceof Path) return "path:"+pathKey(value.path);
+        if (value instanceof File) return "file:"+pathKey(value.path);
         if (value instanceof Tile) return "tile:"+value.x+","+value.y;
         if (value instanceof Point) return "point:"+value.x+","+value.y;
         if (value instanceof Layer) return "layer:"+value.getId();
@@ -2744,49 +2745,9 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         configurable:true,writable:true,
         value(other) { return (typeof other==="string" || other instanceof String) && String(this)===String(other); }
     });
-    class Path {
-        constructor(first,...rest) {
-            if (first==null || rest.some(p=>p==null)) throw new TypeError("Null path");
-            const raw=[first,...rest].map(String).filter(Boolean).join("/");
-            if (raw.includes("\0")) throw new Error("InvalidPathException: Nul character not allowed");
-            this.path=raw.replace(/\/{2,}/g,"/").replace(/(.)\/$/,"$1");
-            Object.freeze(this);
-        }
-        static of(first,...more) {
-            return new Path(first,...(more.length===1 && Array.isArray(more[0]) ? more[0] : more));
-        }
-        toString() { return this.path; }
-        toJSON() { return this.path; }
-        toFile() { return new File(this.path); }
-        isAbsolute() { return this.path.startsWith("/"); }
-        getRoot() { return this.isAbsolute()?new Path("/"):null; }
-        getFileName() { return this.path==="/"?null:new Path(this.path.split("/").pop()); }
-        getParent() {
-            const i=this.path.lastIndexOf("/");
-            if (i<0 || this.path==="/") return null;
-            return new Path(this.path.slice(0,i)||"/");
-        }
-        resolve(other) {
-            const child=other instanceof Path?other:new Path(other);
-            return child.isAbsolute()?child:new Path(this.path,child.path);
-        }
-        resolveSibling(other) { return (this.getParent()??new Path("")).resolve(other); }
-        normalize() {
-            const names=[];
-            for (const name of this.path.split("/")) {
-                if (!name || name===".") continue;
-                if (name==="..") {
-                    if (names.length && names.at(-1)!=="..") {names.pop();continue;}
-                    if (this.isAbsolute()) continue;
-                }
-                names.push(name);
-            }
-            return new Path((this.isAbsolute()?"/":"")+names.join("/"));
-        }
-        toAbsolutePath() { return this.isAbsolute()?this:new Path(call("absolute",this.path||".")); }
-        toRealPath() { return new Path(call("canonical",this.path||".")); }
-        equals(other) { return other instanceof Path && other.path===this.path; }
-    }
+    const {Path,File,pathKey}=__pathBindings(call,__fileSeparator);
+    delete globalThis.__pathBindings;
+    delete globalThis.__fileSeparator;
     const Paths={get:Path.of};
     const Files={
         readString:path=>call("readString",String(path)),
@@ -2799,34 +2760,6 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         isDirectory:path=>call("isDirectory",String(path)||"."),
         isRegularFile:path=>call("isFile",String(path))
     };
-    class File {
-        constructor(path, child) { this.path = child == null ? String(path) : path + "/" + child; }
-        getName() { return this.path.split(/[\\/]/).pop(); }
-        listFiles(filter) {
-            const files = call("listFiles", this.path)?.map(path => new File(path)) ?? null;
-            if (!files || filter == null) return files;
-            const accept = typeof filter === "function" ? filter : filter.accept.bind(filter);
-            return files.filter(file => accept.length > 1 ? accept(this,file.getName()) : accept(file));
-        }
-        getPath() { return this.path; }
-        getAbsolutePath() { return call("absolute",this.path); }
-        getAbsoluteFile() { return new File(this.getAbsolutePath()); }
-        getParent() {
-            const path = this.path.replace(/\/+$/, "");
-            const i = path.lastIndexOf("/");
-            return i < 0 ? null : path.slice(0,i) || "/";
-        }
-        getParentFile() { const p = this.getParent(); return p == null ? null : new File(p); }
-        exists() { return call("exists",this.path); }
-        isDirectory() { return call("isDirectory",this.path); }
-        canRead() { return call("canRead",this.path); }
-        canWrite() { return call("canWrite",this.path); }
-        mkdirs() { return call("mkdirs",this.path); }
-        isFile() { return call("isFile", this.path); }
-        getCanonicalPath() { return call("canonical", this.path); }
-        toString() { return this.path; }
-        toPath() { return new Path(this.path); }
-    }
     const inputs=__inputBindings(call,File,Files);
     delete globalThis.__inputBindings;
     globalThis.load = function load(source) {
@@ -3648,7 +3581,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             return this.aliases?.get(equalityKey(key)) ?? key;
         }
         set(key,value) {
-            if (key instanceof MinecraftCoords || key instanceof Layer || key instanceof Point || key instanceof Tile || key instanceof Path || key instanceof AttributeKey) {
+            if (key instanceof MinecraftCoords || key instanceof Layer || key instanceof Point || key instanceof Tile || key instanceof Path || key instanceof File || key instanceof AttributeKey) {
                 this.aliases ??= new Map();
                 const token=equalityKey(key);
                 if (this.aliases.has(token)) key=this.aliases.get(token);
@@ -3732,27 +3665,57 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     // ScriptingTool installs params and DataSize as Map bindings. Preserve
     // property-style reads and writes alongside calls such as params.get().
     function stringMap(entries) {
-        const data = Object.assign(Object.create(null),entries);
-        const methods = {
-            get: k => data[k] ?? null,
-            getOrDefault: (k,v) => Object.hasOwn(data,k) ? data[k] : v,
-            size: () => Object.keys(data).length,
-            isEmpty: () => Object.keys(data).length === 0,
-            containsKey: k => Object.hasOwn(data,k),
-            containsValue: v => Object.values(data).includes(v),
-            keySet: () => new HashSet(Object.keys(data)),
-            values: () => ArrayList.from(Object.values(data)),
-            entrySet: () => new HashSet(Object.keys(data).map(k => ({
-                getKey: () => k, getValue: () => data[k], setValue: v => methods.put(k,v)
+        const data=Object.create(null),keys=new Set();
+        let capacity=16;
+        function put(key,value) {
+            key=String(key);
+            const old=data[key] ?? null;
+            keys.add(key);
+            if (keys.size>capacity*0.75) capacity*=2;
+            data[key]=value;
+            return old;
+        }
+        for (const [k,v] of Array.isArray(entries)?entries:Object.entries(entries)) put(k,v);
+        function ordered() {
+            const bucket=key=>{
+                let h=0;
+                for (let i=0;i<key.length;i++) h=(Math.imul(31,h)+key.charCodeAt(i))|0;
+                return (h^(h>>>16))&(capacity-1);
+            };
+            return Array.from(keys).sort((a,b)=>bucket(a)-bucket(b));
+        }
+        const methods={
+            get:k=>data[k] ?? null,
+            getOrDefault:(k,v)=>Object.hasOwn(data,k)?data[k]:v,
+            size:()=>keys.size,
+            isEmpty:()=>keys.size===0,
+            containsKey:k=>Object.hasOwn(data,k),
+            containsValue:v=>Object.values(data).includes(v),
+            keySet:()=>new HashSet(ordered()),
+            values:()=>new ArrayList(ordered().map(k=>data[k])),
+            entrySet:()=>new HashSet(ordered().map(k=>({
+                getKey:()=>k,getValue:()=>data[k],setValue:v=>put(k,v)
             }))),
-            put(k,v) { const old = methods.get(k); data[k] = v; return old; },
-            remove(k) { const old = methods.get(k); delete data[k]; return old; },
-            clear() { for (const k of Object.keys(data)) delete data[k]; }
+            forEach(fn) { for (const key of ordered()) fn(key,data[key]); },
+            put,
+            putAll(map) {
+                if (map instanceof Map) for (const [k,v] of map) put(k,v);
+                else if (map.entrySet) for (const e of map.entrySet()) put(e.getKey(),e.getValue());
+                else for (const [k,v] of Object.entries(map)) put(k,v);
+            },
+            putIfAbsent(k,v) { return data[k] ?? put(k,v); },
+            remove(k) { const old=methods.get(k); keys.delete(String(k)); delete data[k]; return old; },
+            clear() { for (const k of keys) delete data[k]; keys.clear(); }
         };
-        return new Proxy(data,{get: (obj,key) => Object.hasOwn(obj,key) ? obj[key] : methods[key]});
+        return new Proxy(data,{
+            get:(obj,key)=>Object.hasOwn(obj,key)?obj[key]:methods[key],
+            set(obj,key,value) { put(key,value); return true; },
+            deleteProperty(obj,key) { methods.remove(key); return true; },
+            ownKeys:ordered
+        });
     }
-    globalThis.params = stringMap(globalThis.params);
-    globalThis.DataSize = stringMap(Object.fromEntries(LayerDataSize.values().map(v => [v.name(),v])));
+    globalThis.params=stringMap(globalThis.params);
+    globalThis.DataSize=stringMap(LayerDataSize.values().map(v=>[v.name(),v]));
     class Point3i {
         constructor(x=0,y=0,z=0) {
             if (typeof x==="object") [x,y,z]=Array.isArray(x) || ArrayBuffer.isView(x) ? x : [x.x,x.y,x.z];
@@ -4841,11 +4804,25 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     function arrayType(name) {
         if (!arrayTypes.has(name)) {
             const component = name.slice(0,-2);
-            if (!types.has(component) && !["boolean","java.lang.Object","java.lang.String"].includes(component))
+            if (component.endsWith("[]")) arrayType(component);
+            else if (!types.has(component) && !["boolean","java.lang.Object","java.lang.String"].includes(component))
                 throw new Error("Unknown array component "+component);
             const isBoolean = component === "boolean";
             arrayTypes.set(name,class extends Array {
                 constructor(n=0) { super(n); this.fill(isBoolean ? false : null); }
+                static get class() { return this; }
+                static getName() {
+                    if (component.endsWith("[]")) return "["+arrayDescriptor(component);
+                    return isBoolean?"[Z":"[L"+component+";";
+                }
+                static getComponentType() {
+                    if (component.endsWith("[]")) return arrayType(component);
+                    return isBoolean?"boolean":types.get(component) ?? Object;
+                }
+                static isArray() { return true; }
+                static isInstance(v) { return v instanceof this; }
+                getClass() { return this.constructor; }
+                clone() { return this.constructor.from(this); }
                 static get [Symbol.species]() { return Array; }
             });
         }
@@ -4862,13 +4839,52 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         }
         if (typeof type === "function" && !Object.hasOwn(type,"class")) Object.defineProperty(type,"class",{value:type});
     }
-    globalThis.java = {lang: {System, Integer, Boolean:types.get("java.lang.Boolean"), String:types.get("java.lang.String"), reflect: {Array: {
-        newInstance(type, n) {
-            if (typeof type === "string") return new (arrayType(type+"[]"))(n);
-            for (const [name,cls] of types) if (type === cls) return new (arrayType(name+"[]"))(n);
-            throw new Error("Unsupported array type " + type);
-        }
-    }}}, io: {File}};
+    function arrayDescriptor(name) {
+        const descriptor={"byte[]":"B","short[]":"S","int[]":"I","long[]":"J","float[]":"F","double[]":"D","char[]":"C"};
+        return descriptor[name]?"["+descriptor[name]:arrayType(name).getName();
+    }
+    const Strings=arrayType("java.lang.String[]");
+    globalThis.argv=Strings.from(argv);
+    globalThis.arguments=Strings.from(globalThis.arguments);
+    const arrayLength=value=>{
+        if (!Array.isArray(value) && !ArrayBuffer.isView(value)) throw new TypeError("Expected an array");
+        return value.length;
+    };
+    const checkIndex=(array,i)=>{
+        if (!Number.isInteger(i) || i<0 || i>=arrayLength(array)) throw new RangeError("ArrayIndexOutOfBoundsException");
+    };
+    types.set("java.lang.reflect.Array",{
+        newInstance(type,...dimensions) {
+            if (dimensions.length===1 && typeof dimensions[0]==="object") dimensions=Array.from(dimensions[0]);
+            if (!dimensions.length || dimensions.length>255) throw new RangeError("Invalid array rank");
+            if (dimensions.some(n=>!Number.isInteger(n) || n<0)) throw new RangeError("NegativeArraySizeException");
+            const component=typeof type==="string"?type:
+                Array.from(types).find(([,cls])=>type===cls)?.[0] ??
+                Array.from(arrayTypes).find(([,cls])=>type===cls)?.[0];
+            if (!component) throw new TypeError("Unsupported array type "+type);
+            function create(i) {
+                const cls=arrayType(component+"[]".repeat(dimensions.length-i));
+                const result=new cls(dimensions[i]);
+                if (i+1<dimensions.length) for (let j=0;j<result.length;j++) result[j]=create(i+1);
+                return result;
+            }
+            return create(0);
+        },
+        getLength:arrayLength,
+        get(a,i) { checkIndex(a,i); return a[i]; },
+        set(a,i,v) { checkIndex(a,i); a[i]=v; }
+    });
+    System.arraycopy=(source,start,target,dest,length)=>{
+        const n=arrayLength(source),m=arrayLength(target);
+        if (start<0 || dest<0 || length<0 || start+length>n || dest+length>m)
+            throw new RangeError("ArrayIndexOutOfBoundsException");
+        if ((ArrayBuffer.isView(source) || ArrayBuffer.isView(target)) && source.constructor!==target.constructor)
+            throw new TypeError("ArrayStoreException");
+        if (ArrayBuffer.isView(source)) target.set(source.subarray(start,start+length),dest);
+        else if (source===target) target.copyWithin(dest,start,start+length);
+        else for (let i=0;i<length;i++) target[dest+i]=source[start+i];
+    };
+    globalThis.java={lang:{System},io:{File}};
     // Nashorn exposes registered classes by fully qualified package paths too.
     for (const [name,type] of types) {
         const path = name.split(".");

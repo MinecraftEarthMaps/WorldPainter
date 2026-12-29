@@ -19,7 +19,8 @@ use wp_slope::{
 // The backend also sets MCEM_EXPORT_DIRECTORY to an empty string for
 // editable projects. Its presence identifies the patched importer.
 fn mcem_engine() -> bool {
-    env::var_os("MCEM_EXPORT_DIRECTORY").is_some()
+    super::launcher::backend()
+        || env::var_os("MCEM_EXPORT_DIRECTORY").is_some()
         || env::var("WP_MCEM_ENGINE").as_deref() == Ok("1")
 }
 
@@ -1497,9 +1498,16 @@ impl Host {
                 let path = Path::new(string(&a[1])?);
                 Ok(json!(!path.exists() && fs::create_dir_all(path).is_ok()))
             }
-            "absolute" => Ok(json!(std::path::absolute(string(&a[1])?)?)),
+            "absolute" => {
+                let name = string(&a[1])?;
+                let path = std::path::absolute(if name.is_empty() { "." } else { name })?;
+                Ok(json!(super::script_paths::display(&path)))
+            }
             "isFile" => Ok(json!(Path::new(string(&a[1])?).is_file())),
-            "canonical" => Ok(json!(fs::canonicalize(string(&a[1])?)?)),
+            "canonical" | "realPath" => Ok(json!(super::script_paths::canonical(
+                string(&a[1])?,
+                op == "realPath"
+            )?)),
             "createFile" => {
                 // Files.createFile must fail atomically if the path already exists.
                 File::create_new(string(&a[1])?)?;

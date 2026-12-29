@@ -6,7 +6,7 @@ use rquickjs::{
     function::{Func, MutFn},
     CatchResultExt, Context, Ctx, Runtime, Value,
 };
-use std::{cell::RefCell, collections::BTreeMap, env, fs, path::Path, rc::Rc};
+use std::{cell::RefCell, fs, path::Path, rc::Rc};
 use wp_slope::anvil::Result;
 mod assets;
 mod bitmap;
@@ -20,11 +20,13 @@ mod forest;
 mod heights;
 mod host;
 mod inputs;
+mod launcher;
 mod mapping;
 mod models;
 mod nashorn;
 mod preview;
 mod save;
+mod script_paths;
 mod volume;
 
 // Nashorn's Source distinguishes Reader input (ScriptingTool), File
@@ -126,15 +128,13 @@ fn launch(args: &[String]) -> Result<String> {
     } else {
         eprintln!("Executing script \"{name}\" with no arguments.\n");
     }
-    Ok(path
-        .parent()
-        .ok_or("missing script directory")?
-        .to_string_lossy()
-        .into_owned())
+    Ok(script_paths::display(
+        path.parent().ok_or("missing script directory")?,
+    ))
 }
 
 fn run(args: Vec<String>, dir: String) -> Result<()> {
-    if let Ok(count) = env::var("WP_THREADS") {
+    if let Some(count) = launcher::threads() {
         let count = count.parse::<usize>()?;
         if count == 0 {
             return Err("invalid WP_THREADS".into());
@@ -145,21 +145,22 @@ fn run(args: Vec<String>, dir: String) -> Result<()> {
     }
     let script = args[0].clone();
     let mut argv = Vec::new();
-    let mut params = BTreeMap::new();
+    // Preserve insertion order for colliding HashMap keys and repeat flags.
+    let mut params = Vec::new();
     for arg in args {
         if let Some(flag) = arg
             .strip_prefix("--")
             .filter(|s| !s.is_empty() && !s.starts_with('-'))
         {
             let (key, value) = flag.split_once('=').unwrap_or((flag, "true"));
-            params.insert(key.to_owned(), value.to_owned());
+            params.push((key.to_owned(), value.to_owned()));
         } else if arg.starts_with('-')
             && !arg.starts_with("--")
             && arg.len() > 1
             && arg.parse::<i32>().is_err()
         {
             for key in arg[1..].chars() {
-                params.insert(key.to_string(), "true".into());
+                params.push((key.to_string(), "true".into()));
             }
         } else {
             argv.push(arg)
@@ -174,6 +175,7 @@ fn run(args: Vec<String>, dir: String) -> Result<()> {
         let globals = ctx.globals();
         globals.set("argv", argv)?;
         globals.set("scriptDir", dir)?;
+        globals.set("__fileSeparator", std::path::MAIN_SEPARATOR_STR)?;
         globals.set("params", ctx.json_parse(serde_json::to_string(&params)?)?)?;
         globals.set("__version", version())?;
         globals.set("__print", Func::from(|line: String| println!("{line}")))?;
@@ -327,6 +329,7 @@ fn run(args: Vec<String>, dir: String) -> Result<()> {
             ctx.eval::<(), _>(include_str!("properties.js"))?;
             ctx.eval::<(), _>(include_str!("attributes.js"))?;
             ctx.eval::<(), _>(include_str!("undo.js"))?;
+            ctx.eval::<(), _>(include_str!("paths.js"))?;
             ctx.eval::<(), _>(include_str!("inputs.js"))?;
             ctx.eval::<(), _>(include_str!("project_io.js"))?;
             ctx.eval::<(), _>(include_str!("operations.js"))?;
@@ -351,7 +354,10 @@ This is free software distributed under the terms of the GPL, version 3, a copy
 of which you can find in the installation directory.\n",
         version()
     );
-    let args = env::args().skip(1).collect::<Vec<_>>();
+    let args = launcher::arguments().unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(1)
+    });
     let dir = launch(&args).unwrap_or_else(|e| {
         eprintln!("{e}");
         std::process::exit(1)

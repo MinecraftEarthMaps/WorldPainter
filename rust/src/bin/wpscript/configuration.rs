@@ -59,7 +59,10 @@ pub fn properties() -> serde_json::Value {
             }
         }
     }
-    if let Ok(threads) = env::var("WP_THREADS") {
+    if let Some(cp) = super::launcher::classpath() {
+        props["java.class.path"] = json!(cp);
+    }
+    if let Some(threads) = super::launcher::threads() {
         props["org.pepsoft.worldpainter.threads"] = json!(threads);
     }
     props
