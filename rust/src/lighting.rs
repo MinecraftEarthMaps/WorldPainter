@@ -116,6 +116,16 @@ impl BlockPropertiesCalculator {
         }
         Ok(())
     }
+    fn opacity(&self, props: crate::block_properties::Properties) -> u8 {
+        if props.opacity == 15 || !props.contains_water {
+            props.opacity
+        } else if self.numbered {
+            3
+        } else {
+            1
+        }
+    }
+
     fn light(&self, r: &mut Region, p: &NamedPalette) -> Result<()> {
         let Some(first) = r.chunks.values().next() else {
             return Ok(());
@@ -160,17 +170,9 @@ impl BlockPropertiesCalculator {
                     let at = base + j + 1;
                     let props = p.properties(id);
                     let water = p.name(id) == "water";
-                    let loss = if props.opacity == 15 {
-                        15
-                    } else if self.numbered && props.contains_water {
-                        3
-                    } else if props.contains_water {
-                        1
-                    } else {
-                        props.opacity
-                    };
+                    let loss = self.opacity(props);
                     opacity[at] = loss.max(1);
-                    if direct && (loss == 0 || (water && empty_above)) {
+                    if direct && (loss == 0 || (!self.numbered && water && empty_above)) {
                         light[at] = 15;
                         daylight[index] = j + 1;
                     }
