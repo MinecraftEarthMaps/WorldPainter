@@ -36,6 +36,7 @@ fn flood_level(s: &Stream, h: Handle) -> i32 {
         level
     }
 }
+#[derive(Clone)]
 struct Tunnel {
     shape: Arc<Shape>,
     first: First,

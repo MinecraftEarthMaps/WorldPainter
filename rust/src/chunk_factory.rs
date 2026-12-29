@@ -164,7 +164,8 @@ impl Chunk {
     }
 }
 
-pub trait FirstPassLayerExporter {
+dyn_clone::clone_trait_object!(FirstPassLayerExporter);
+pub trait FirstPassLayerExporter: dyn_clone::DynClone + Send {
     fn layer(&self) -> Layer;
     fn priority(&self) -> i32;
     fn order(&self) -> crate::layer_order::LayerOrder<&str> {
@@ -220,6 +221,7 @@ pub(crate) enum ColumnMode {
     CaveFloor,
     Floating(i32),
 }
+#[derive(Clone)]
 pub struct WorldPainterChunkFactory<'a> {
     pub dimension: &'a Dimension,
     pub roof: Option<MaterialId>,

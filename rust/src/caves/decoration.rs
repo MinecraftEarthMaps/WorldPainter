@@ -5,6 +5,7 @@ use crate::{mixed_material::NoiseHeightMap, object_stream::Node, random::Random}
 use std::ops::RangeInclusive;
 
 type Limits = Option<RangeInclusive<i32>>;
+#[derive(Clone)]
 struct Patch {
     levels: Limits,
     noise: NoiseHeightMap,
@@ -18,7 +19,7 @@ impl Patch {
 fn enabled(l: &Limits, z: i32) -> bool {
     l.as_ref().is_some_and(|range| range.contains(&z))
 }
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Decorations {
     mushrooms: Limits,
     lichen: Limits,

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
+#[derive(Clone)]
 pub(super) struct Floating {
     shape: Arc<Shape>,
     walls: shape::Walls,

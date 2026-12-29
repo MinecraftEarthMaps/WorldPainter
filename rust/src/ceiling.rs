@@ -8,6 +8,7 @@ use crate::{
 };
 use fastnbt::Value;
 
+#[derive(Clone)]
 pub struct Ceiling<'a> {
     pub factory: WorldPainterChunkFactory<'a>,
     pub palette: NamedPalette,

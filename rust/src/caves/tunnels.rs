@@ -4,6 +4,7 @@ use super::*;
 use crate::{random::Random, tile::CAVES};
 use std::collections::BTreeSet;
 
+#[derive(Clone)]
 pub(super) struct Tunnels {
     bottom: i32,
     top: i32,

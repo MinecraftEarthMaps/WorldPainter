@@ -21,6 +21,7 @@ const DIR: [(i32, i32, &str); 4] = [
     (-1, 0, "west"),
 ];
 
+#[derive(Clone)]
 pub struct TreesExporter {
     layer: Layer,
     priority: i32,

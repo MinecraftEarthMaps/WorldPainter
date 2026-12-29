@@ -6,6 +6,7 @@ use crate::{
 };
 use std::cmp::Ordering;
 
+#[derive(Clone)]
 pub struct LayerOrder<S> {
     pub(crate) index: Option<i32>,
     pub(crate) priority: i32,

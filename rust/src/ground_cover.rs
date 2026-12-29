@@ -12,18 +12,20 @@ use crate::{
 };
 use std::f64::consts::PI;
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 enum Edge {
     Sheer,
     Linear,
     Smooth,
     Rounded,
 }
+#[derive(Clone)]
 enum Anchor {
     Bedrock,
     Terrain,
     Top,
 }
+#[derive(Clone)]
 pub struct GroundCover {
     layer: Layer,
     order: crate::layer_order::LayerOrder<String>,

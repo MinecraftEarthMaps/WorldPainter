@@ -2,9 +2,10 @@
 use std::{env, fs::File, io::BufReader, path::Path};
 use wp_slope::world_export::backup::Backup;
 use wp_slope::{anvil::Result, export_settings::WorldExportSettings, world_io::World2};
-const USAGE: &str = "usage: wp-world PROJECT.world WORLD_DIRECTORY [--backup | --backup-to NEW_BACKUP_PATH] [--name NAME] [--no-block-rules] [--materials FILE_OR_DIRECTORY] [--data-pack FILE_OR_DIRECTORY] [--saved-settings | [--dimension ID] [--tile X,Y] [--skip STEP]]
+const USAGE: &str = "usage: wp-world PROJECT.world WORLD_DIRECTORY [--backup | --backup-to NEW_BACKUP_PATH] [--threads N] [--name NAME] [--no-block-rules] [--materials FILE_OR_DIRECTORY] [--data-pack FILE_OR_DIRECTORY] [--saved-settings | [--dimension ID] [--tile X,Y] [--skip STEP]]
 Existing worlds require --backup (timestamped backup) or --backup-to (exact backup path).
 Close the existing world before replacement. Backups must be on the same filesystem.
+--threads overrides the automatic CPU and memory limit for concurrent regions. Use 1 for serial export.
 --name sets the Minecraft display name independently of the output directory.
 --no-block-rules allows invalid plant foundations and disables block post-processing.
 Repeat --materials to supply custom block CSVs instead of the default materials directory.
@@ -56,6 +57,9 @@ fn main() -> Result<()> {
         }
         let value = value.to_str().ok_or(USAGE)?;
         match arg.to_str() {
+            Some("--threads") => {
+                options.threads = Some(value.parse::<std::num::NonZeroUsize>()?.get())
+            }
             Some("--name") => name = Some(value.to_owned()),
             Some("--dimension") => {
                 options.dimensions.insert(value.parse()?);
@@ -82,6 +86,7 @@ fn main() -> Result<()> {
         options = world.saved_export_settings()?;
         options.data_packs = supplied.data_packs;
         options.materials = supplied.materials;
+        options.threads = supplied.threads;
         options.disable_block_rules = supplied.disable_block_rules;
     }
     for (slot, _) in &world.repaired_terrains {

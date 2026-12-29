@@ -1,0 +1,207 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! AbstractWorldExporter.parallelExportRegions and ThreadUtils.chooseThreadCountForExport.
+use super::*;
+use crate::{border::Edges, ceiling::Ceiling, objects::layer::ObjectFixup};
+
+pub(super) fn worker_count(
+    regions: usize,
+    height: i32,
+    ceiling: bool,
+    limit: Option<usize>,
+) -> usize {
+    if regions < 2 {
+        return 1;
+    }
+    if let Some(n) = limit {
+        return n.clamp(1, regions);
+    }
+    let cpus = std::thread::available_parallelism().map_or(1, usize::from);
+    let Ok(mut system) = sysinfo::System::new() else {
+        return 1;
+    };
+    system.refresh_memory();
+    let mut available = system.available_memory();
+    if let Some(group) = system.cgroup_limits() {
+        available = available.min(group.free_memory);
+    }
+    // Java budgets 250 MB per region. Allow extra space for tall dimensions,
+    // light buffers, the inverted world and the coordinator's fixup window.
+    let volume = 34 * 34 * 256 * height as u64;
+    let bytes = 250_000_000u64.max(volume * if ceiling { 8 } else { 5 });
+    let capacity = (available / bytes).saturating_sub(1);
+    regions.min(cpus).min(capacity as usize).max(1)
+}
+
+pub(super) struct Worker<'a, 'b, 'c> {
+    pub factory: WorldPainterChunkFactory<'a>,
+    pub palette: NamedPalette,
+    pub layers: Vec<Box<dyn SecondPassLayerExporter + 'b>>,
+    pub ceiling: Option<Ceiling<'c>>,
+    pub ids: Vec<MaterialId>,
+}
+impl Worker<'_, '_, '_> {
+    /// Each worker starts with identical project and object IDs. Only states
+    /// created during rendering need translation before sharing a fixup store.
+    pub fn translation(&mut self, global: &mut NamedPalette) -> Result<Option<&[MaterialId]>> {
+        for i in self.ids.len()..self.palette.state_count() {
+            let id = i as MaterialId;
+            let state = self.palette.state(id);
+            let mut mapped = global.intern(state)?;
+            if self.palette.numbered() {
+                if let Some(n) = self.palette.numbers()[i] {
+                    if global.numbers()[mapped as usize] != Some(n) {
+                        mapped = global.exact_number(n)?;
+                    }
+                }
+            }
+            self.ids.push(mapped);
+        }
+        Ok(self
+            .ids
+            .iter()
+            .enumerate()
+            .any(|(i, &id)| i != id as usize)
+            .then_some(self.ids.as_slice()))
+    }
+}
+
+pub(super) struct Plan<'a> {
+    pub selection: Option<&'a HashSet<Coordinates>>,
+    pub edges: &'a Edges,
+    pub walls: &'a BTreeSet<Coordinates>,
+    pub ceiling_edges: Option<&'a Edges>,
+    pub post: Option<&'a crate::post_process::PostProcessor>,
+    pub properties: Option<&'a crate::lighting::BlockPropertiesCalculator>,
+}
+pub(super) struct Rendered {
+    pub region: Region,
+    pub stats: ExportStats,
+    pub jobs: Vec<ObjectFixup>,
+}
+impl Plan<'_> {
+    pub fn render(
+        &self,
+        (rx, rz): Coordinates,
+        factory: &mut WorldPainterChunkFactory<'_>,
+        palette: &mut NamedPalette,
+        layers: &mut [Box<dyn SecondPassLayerExporter + '_>],
+        mut ceiling: Option<&mut Ceiling<'_>>,
+    ) -> Result<Rendered> {
+        let Self {
+            selection,
+            edges,
+            walls,
+            ceiling_edges,
+            post,
+            properties,
+        } = *self;
+        let upper = ceiling.as_ref().map(|c| c.factory.dimension);
+        let mut stats = ExportStats::default();
+        let mut jobs = Vec::new();
+        let mut region = Region::new((rx, rz));
+        let origin = |r: i32| {
+            r.checked_mul(32)
+                .filter(|&v| v > i32::MIN && v <= i32::MAX - 32)
+                .ok_or("region margin overflow")
+        };
+        let (ox, oz) = (origin(rx)?, origin(rz)?);
+
+        // Large objects can reach past the default one-chunk border. Limit the
+        // expanded pass to present tiles and retain chunk X/Y iteration order.
+        let mut candidates = Vec::new();
+        let x0 = ox.saturating_sub(1);
+        let z0 = oz.saturating_sub(1);
+        let x1 = (ox + 31).saturating_add(1);
+        let z1 = (oz + 31).saturating_add(1);
+        let view = factory.dimension.region_view([x0, z0], [x1, z1]);
+        let dimension = view.as_ref();
+        let extra = |set: &BTreeSet<Coordinates>| {
+            set.range((x0 >> 3, i32::MIN)..=(x1 >> 3, i32::MAX))
+                .copied()
+                .filter(|&(_, y)| (z0 >> 3..=z1 >> 3).contains(&y))
+                .collect::<Vec<_>>()
+        };
+        for (a, b) in std::iter::once(dimension)
+            .chain(upper)
+            .flat_map(|d| d.tiles_in([x0 >> 3, z0 >> 3], [x1 >> 3, z1 >> 3]))
+            .map(|t| (t.x, t.y))
+            .chain(extra(&edges.tiles))
+            .chain(extra(&walls))
+        {
+            let (tx, tz) = (a * 8, b * 8);
+            if selection.is_some_and(|s| !s.contains(&(a, b))) {
+                continue;
+            }
+            for x in x0.max(tx)..=x1.min(tx + 7) {
+                for z in z0.max(tz)..=z1.min(tz + 7) {
+                    candidates.push((x, z));
+                }
+            }
+        }
+        candidates.sort_unstable();
+        candidates.dedup();
+        for &(x, z) in &candidates {
+            let chunk = match factory.create_chunk_in(dimension, x, z, palette)? {
+                Some(c) => Some(c),
+                None => edges.create(factory, dimension, x, z, palette)?,
+            };
+            if let Some(chunk) = chunk {
+                if region.owns(x, z) {
+                    stats.chunks += 1;
+                    stats.land_area += u64::from(chunk.land_area);
+                    stats.water_area += u64::from(chunk.water_area);
+                    stats.surface_area += 256;
+                }
+                region.chunks.insert((x, z), chunk);
+            }
+        }
+        // AbstractWorldExporter.exportRegion runs features for either pass,
+        // but returns the surface pass's chunksGenerated flag to the saver.
+        let save_region = stats.chunks != 0;
+        let mut ceiling_generated = false;
+        if let (Some(c), Some(edges)) = (ceiling.as_mut(), ceiling_edges) {
+            for (x, z) in candidates {
+                let d = c.factory.dimension;
+                let chunk = match c.factory.create_chunk(x, z, &mut c.palette)? {
+                    Some(chunk) => Some(chunk),
+                    None => edges.create(&mut c.factory, d, x, z, &mut c.palette)?,
+                };
+                if let Some(chunk) = chunk {
+                    if region.owns(x, z) {
+                        ceiling_generated = true;
+                        if save_region && !region.chunks.contains_key(&(x, z)) {
+                            stats.chunks += 1;
+                        }
+                    }
+                    c.merge(&mut region, palette, chunk, dimension.bottomless)?;
+                }
+            }
+        }
+        if save_region || ceiling_generated {
+            let mut active = region.active_exporters(dimension, layers);
+            for stage in [Stage::Carve, Stage::AddFeatures] {
+                for layer in active.iter_mut().filter(|l| l.supports(stage)) {
+                    layer.render(stage, dimension, &mut region, palette)?;
+                }
+            }
+            if let Some(c) = ceiling.as_mut() {
+                c.features(&mut region, palette)?;
+            }
+
+            for layer in active {
+                layer.take_objects(&mut jobs);
+            }
+            if let Some(post) = post {
+                post.apply(&mut region, palette)?;
+            }
+            if let Some(calc) = properties {
+                calc.calculate(&mut region, palette)?;
+            }
+        }
+        Ok(Rendered {
+            region,
+            stats,
+            jobs,
+        })
+    }
+}

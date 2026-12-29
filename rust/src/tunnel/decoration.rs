@@ -75,12 +75,14 @@ impl crate::dimension::FeatureDimension for TunnelDimension<'_> {
         }
     }
 }
+#[derive(Clone)]
 enum Kind {
     Cover(Box<GroundCover>),
     Plants(PlantLayer),
     Trees(TreesExporter),
     Objects(Box<Bo2LayerExporter>),
 }
+#[derive(Clone)]
 struct Item {
     kind: Kind,
     min: i32,
@@ -89,7 +91,7 @@ struct Item {
     variation: Option<NoiseHeightMap>,
     hash: i64,
 }
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Decorations {
     floor: Vec<Item>,
     roof: Vec<Item>,

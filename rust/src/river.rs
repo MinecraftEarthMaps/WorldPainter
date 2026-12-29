@@ -17,6 +17,7 @@ const MAX_DEPTH: i32 = 7;
 const MIN_DEPTH: i32 = 4;
 const CONNECTION: i32 = 10;
 
+#[derive(Clone)]
 pub(crate) struct River {
     floor: PerlinNoise,
     bed: MixedMaterial,

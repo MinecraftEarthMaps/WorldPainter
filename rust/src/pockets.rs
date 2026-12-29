@@ -12,10 +12,12 @@ use crate::{
     tile::{Layer, Tile, VOID},
     world_io::World2,
 };
+#[derive(Clone)]
 enum Source {
     Mixed(MixedMaterial),
     Terrain(Terrain),
 }
+#[derive(Clone)]
 pub(crate) struct Pockets {
     layer: Layer,
     order: crate::layer_order::LayerOrder<String>,

@@ -11,14 +11,17 @@ use crate::{
     tile::{Layer, ANNOTATIONS, VOID},
     world_io::World2,
 };
+#[derive(Clone)]
 struct VoidEdge {
     inverted: bool,
     noise: PerlinNoise,
 }
+#[derive(Clone)]
 struct Cliff {
     layer: Layer,
     order: crate::layer_order::LayerOrder<String>,
 }
+#[derive(Clone)]
 struct Annotations;
 
 pub(crate) fn load(

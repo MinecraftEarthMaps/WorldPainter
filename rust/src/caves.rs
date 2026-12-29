@@ -13,6 +13,7 @@ use crate::{
     tile::{Layer, CAVERNS, CHASMS, VOID},
 };
 
+#[derive(Clone)]
 pub struct Carver {
     layer: Layer,
     minimum: i32,

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Disk-backed intermediate chunks for WPObjectFixup. Only the owner writes
 //! each chunk. Synthetic margin chunks never become part of the stored world.
-use super::{Chunk, Coordinates, Region, Result};
+use super::{Chunk, Coordinates, MaterialId, Region, Result};
 use fastnbt::{ByteArray, IntArray, Value};
 use flate2::{read::DeflateDecoder, write::DeflateEncoder, Compression};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -162,6 +163,21 @@ impl Record {
         })
     }
 }
+pub(super) struct CompressedRegion {
+    coords: Coordinates,
+    chunks: Vec<(Coordinates, Vec<u8>)>,
+}
+impl CompressedRegion {
+    pub fn decode(self) -> Result<Region> {
+        let mut region = Region::new(self.coords);
+        for (key, bytes) in self.chunks {
+            let record: Record = fastnbt::from_reader(DeflateDecoder::new(bytes.as_slice()))?;
+            region.chunks.insert(key, record.unpack(key)?);
+        }
+        Ok(region)
+    }
+}
+
 pub(super) struct Store {
     file: File,
     index: BTreeMap<Coordinates, (u64, u64)>,
@@ -173,15 +189,68 @@ impl Store {
             index: BTreeMap::new(),
         })
     }
-    pub fn put(&mut self, c: Chunk) -> Result<()> {
-        let key = (c.x, c.z);
+    pub fn put_region(
+        &mut self,
+        region: Region,
+        pool: &rayon::ThreadPool,
+        translation: Option<&[MaterialId]>,
+    ) -> Result<()> {
+        let coords = region.coords;
+        let chunks = region
+            .chunks
+            .into_values()
+            .filter(|c| (c.x >> 5, c.z >> 5) == coords)
+            .collect::<Vec<_>>();
+        // Compress independently, then append in coordinate order so the
+        // coordinator can safely read and update the index during fixups.
+        let encoded = pool.install(|| {
+            chunks
+                .into_par_iter()
+                .map(|mut c| {
+                    if let Some(ids) = translation {
+                        for id in c.columns.iter_mut().flatten() {
+                            *id = ids[*id as usize];
+                        }
+                    }
+                    let key = (c.x, c.z);
+                    Self::encode(c)
+                        .map(|bytes| (key, bytes))
+                        .map_err(|e| format!("staging chunk {key:?}: {e}"))
+                })
+                .collect::<std::result::Result<Vec<_>, String>>()
+        })?;
+        for (key, bytes) in encoded {
+            self.append(key, &bytes)?;
+        }
+        Ok(())
+    }
+    fn encode(c: Chunk) -> Result<Vec<u8>> {
         let mut out = DeflateEncoder::new(Vec::new(), Compression::fast());
         fastnbt::to_writer(&mut out, &Record::pack(c))?;
-        let bytes = out.finish()?;
+        Ok(out.finish()?)
+    }
+    pub fn put(&mut self, c: Chunk) -> Result<()> {
+        self.append((c.x, c.z), &Self::encode(c)?)
+    }
+    fn append(&mut self, key: Coordinates, bytes: &[u8]) -> Result<()> {
         let offset = self.file.seek(SeekFrom::End(0))?;
-        self.file.write_all(&bytes)?;
+        self.file.write_all(bytes)?;
         self.index.insert(key, (offset, bytes.len() as u64));
         Ok(())
+    }
+    pub fn read_owner(&mut self, coords: Coordinates) -> Result<CompressedRegion> {
+        let mut chunks = Vec::new();
+        let x = coords.0 * 32;
+        for (&key, &(offset, len)) in self.index.range((x, i32::MIN)..=(x + 31, i32::MAX)) {
+            if key.1 >> 5 != coords.1 {
+                continue;
+            }
+            let mut bytes = vec![0; len.try_into()?];
+            self.file.seek(SeekFrom::Start(offset))?;
+            self.file.read_exact(&mut bytes)?;
+            chunks.push((key, bytes));
+        }
+        Ok(CompressedRegion { coords, chunks })
     }
     pub fn load(&mut self, r: &mut Region, [x0, z0, x1, z1]: [i32; 4]) -> Result<()> {
         for (&key, &(offset, len)) in self.index.range((x0, i32::MIN)..=(x1, i32::MAX)) {

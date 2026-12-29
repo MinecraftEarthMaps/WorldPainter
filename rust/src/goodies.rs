@@ -37,6 +37,7 @@ const ITEMS: [(&str, i16, i8); 24] = [
     ("ender_eye", 381, 12),
 ];
 
+#[derive(Clone)]
 pub(crate) struct GoodiesChest {
     position: [i32; 3],
     version: i32,

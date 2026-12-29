@@ -17,6 +17,7 @@ use crate::{
 };
 use std::{collections::HashMap, sync::Arc};
 
+#[derive(Clone)]
 pub struct Bo2LayerExporter {
     layer: Layer,
     order: crate::layer_order::LayerOrder<String>,
@@ -343,6 +344,7 @@ impl SecondPassLayerExporter for Bo2LayerExporter {
 }
 
 /// WPObjectFixup keeps the chosen object and transform across region passes.
+#[derive(Clone)]
 pub struct ObjectFixup {
     object: Arc<Object>,
     place: Placement,

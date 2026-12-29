@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! AbstractWorldExporter region scheduling and landscape passes.
+mod parallel;
 mod store;
 use crate::{
     anvil::{self, Result},
@@ -8,6 +9,7 @@ use crate::{
     materials::NamedPalette,
     tile::Layer,
 };
+use rayon::prelude::*;
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     path::Path,
@@ -158,7 +160,8 @@ pub enum Stage {
     Carve,
     AddFeatures,
 }
-pub trait SecondPassLayerExporter {
+dyn_clone::clone_trait_object!(SecondPassLayerExporter);
+pub trait SecondPassLayerExporter: dyn_clone::DynClone + Send {
     /// None for minimum layers and unconditional passes such as the spawn chest.
     fn required_layer(&self) -> Option<Layer> {
         None
@@ -252,11 +255,33 @@ pub fn export_with_ceiling(
     palette: &mut NamedPalette,
     layers: &mut [Box<dyn SecondPassLayerExporter + '_>],
     ceiling: Option<&mut crate::ceiling::Ceiling<'_>>,
-    save: impl FnMut(&mut Region, &mut NamedPalette) -> Result<()>,
+    mut save: impl FnMut(&mut Region, &mut NamedPalette) -> Result<()>,
 ) -> Result<ExportStats> {
     export_pipeline(
-        factory, selection, palette, layers, ceiling, None, None, save,
+        factory,
+        selection,
+        palette,
+        layers,
+        ceiling,
+        None,
+        None,
+        Some(1),
+        Output::Callback(&mut save),
     )
+}
+
+type FileWriter<'a> = dyn Fn(&mut Region, &NamedPalette) -> Result<()> + Sync + 'a;
+pub(crate) enum Output<'a> {
+    Callback(&'a mut dyn FnMut(&mut Region, &mut NamedPalette) -> Result<()>),
+    Files(&'a FileWriter<'a>),
+}
+impl Output<'_> {
+    fn write(&mut self, r: &mut Region, p: &mut NamedPalette) -> Result<()> {
+        match self {
+            Self::Callback(save) => save(r, p),
+            Self::Files(save) => save(r, p),
+        }
+    }
 }
 pub(crate) fn export_pipeline(
     factory: &mut WorldPainterChunkFactory<'_>,
@@ -266,7 +291,8 @@ pub(crate) fn export_pipeline(
     mut ceiling: Option<&mut crate::ceiling::Ceiling<'_>>,
     post: Option<&crate::post_process::PostProcessor>,
     properties: Option<&crate::lighting::BlockPropertiesCalculator>,
-    mut save: impl FnMut(&mut Region, &mut NamedPalette) -> Result<()>,
+    threads: Option<usize>,
+    mut output: Output<'_>,
 ) -> Result<ExportStats> {
     let properties = properties.filter(|p| p.enabled());
     let mut stats = ExportStats::default();
@@ -297,246 +323,265 @@ pub(crate) fn export_pipeline(
     let mut batches = BTreeMap::<usize, Vec<_>>::new();
     let mut cache = std::collections::HashMap::new();
     let mut generated = Vec::new();
-    for (index, (rx, rz)) in order.into_iter().enumerate() {
-        let mut region = Region::new((rx, rz));
-        let origin = |r: i32| {
-            r.checked_mul(32)
-                .filter(|&v| v > i32::MIN && v <= i32::MAX - 32)
-                .ok_or("region margin overflow")
-        };
-        let (ox, oz) = (origin(rx)?, origin(rz)?);
-        let before = stats.chunks;
-        // Large objects can reach past the default one-chunk border. Limit the
-        // expanded pass to present tiles and retain chunk X/Y iteration order.
-        let mut candidates = Vec::new();
-        let x0 = ox.saturating_sub(1);
-        let z0 = oz.saturating_sub(1);
-        let x1 = (ox + 31).saturating_add(1);
-        let z1 = (oz + 31).saturating_add(1);
-        let view = factory.dimension.region_view([x0, z0], [x1, z1]);
-        let dimension = view.as_ref();
-        let extra = |set: &BTreeSet<Coordinates>| {
-            set.range((x0 >> 3, i32::MIN)..=(x1 >> 3, i32::MAX))
-                .copied()
-                .filter(|&(_, y)| (z0 >> 3..=z1 >> 3).contains(&y))
-                .collect::<Vec<_>>()
-        };
-        for (a, b) in std::iter::once(dimension)
-            .chain(upper)
-            .flat_map(|d| d.tiles_in([x0 >> 3, z0 >> 3], [x1 >> 3, z1 >> 3]))
-            .map(|t| (t.x, t.y))
-            .chain(extra(&edges.tiles))
-            .chain(extra(&walls))
-        {
-            let (tx, tz) = (a * 8, b * 8);
-            if selection.is_some_and(|s| !s.contains(&(a, b))) {
-                continue;
-            }
-            for x in x0.max(tx)..=x1.min(tx + 7) {
-                for z in z0.max(tz)..=z1.min(tz + 7) {
-                    candidates.push((x, z));
-                }
-            }
+    let plan = parallel::Plan {
+        selection,
+        edges: &edges,
+        walls: &walls,
+        ceiling_edges: ceiling_edges.as_ref(),
+        post,
+        properties,
+    };
+    let (min, max) = factory.dimension.build_limits();
+    let count = parallel::worker_count(order.len(), max - min, ceiling.is_some(), threads);
+    let pool = if count > 1 {
+        Some(
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(count)
+                .thread_name(|i| format!("exporting-{i}"))
+                .build()?,
+        )
+    } else {
+        None
+    };
+    let direct = match &output {
+        Output::Files(write) if staged.is_none() && pool.is_some() => Some(*write),
+        _ => None,
+    };
+    let mut workers = Vec::new();
+    if pool.is_some() {
+        for _ in 0..count {
+            workers.push(parallel::Worker {
+                factory: factory.clone(),
+                palette: palette.clone(),
+                layers: layers.to_vec(),
+                ceiling: ceiling.as_deref().cloned(),
+                ids: (0..palette.state_count())
+                    .map(|i| i as MaterialId)
+                    .collect(),
+            });
         }
-        candidates.sort_unstable();
-        candidates.dedup();
-        for &(x, z) in &candidates {
-            let chunk = match factory.create_chunk_in(dimension, x, z, palette)? {
-                Some(c) => Some(c),
-                None => edges.create(factory, dimension, x, z, palette)?,
-            };
-            if let Some(chunk) = chunk {
-                if region.owns(x, z) {
-                    stats.chunks += 1;
-                    stats.land_area += u64::from(chunk.land_area);
-                    stats.water_area += u64::from(chunk.water_area);
-                    stats.surface_area += 256;
-                }
-                region.chunks.insert((x, z), chunk);
-            }
-        }
-        // AbstractWorldExporter.exportRegion runs features for either pass,
-        // but returns the surface pass's chunksGenerated flag to the saver.
-        let save_region = stats.chunks != before;
-        let mut ceiling_generated = false;
-        if let (Some(c), Some(edges)) = (ceiling.as_mut(), ceiling_edges.as_ref()) {
-            for (x, z) in candidates {
-                let d = c.factory.dimension;
-                let chunk = match c.factory.create_chunk(x, z, &mut c.palette)? {
-                    Some(chunk) => Some(chunk),
-                    None => edges.create(&mut c.factory, d, x, z, &mut c.palette)?,
-                };
-                if let Some(chunk) = chunk {
-                    if region.owns(x, z) {
-                        ceiling_generated = true;
-                        if save_region && !region.chunks.contains_key(&(x, z)) {
-                            stats.chunks += 1;
-                        }
-                    }
-                    c.merge(&mut region, palette, chunk, dimension.bottomless)?;
-                }
-            }
-        }
-        if save_region || ceiling_generated {
-            let mut active = region.active_exporters(dimension, layers);
-            for stage in [Stage::Carve, Stage::AddFeatures] {
-                for layer in active.iter_mut().filter(|l| l.supports(stage)) {
-                    layer.render(stage, dimension, &mut region, palette)?;
-                }
-            }
-            if let Some(c) = ceiling.as_mut() {
-                c.features(&mut region, palette)?;
-            }
-            let mut jobs = Vec::new();
-            for layer in active {
-                layer.take_objects(&mut jobs);
-            }
-            if let Some(post) = post {
-                post.apply(&mut region, palette)?;
-            }
-            if let Some(calc) = properties {
-                calc.calculate(&mut region, palette)?;
-            }
-            if let Some(store) = staged.as_mut() {
-                if save_region {
-                    generated.push(region.coords);
-                }
-                if !jobs.is_empty() {
-                    // Wait for the eight scheduled neighbours. A displaced or oversized
-                    // object may also need chunks beyond that ring for light samples.
-                    let mut ready = index;
-                    for dx in -1..=1 {
-                        for dy in -1..=1 {
-                            if let Some(&i) = sequence.get(&(rx + dx, rz + dy)) {
-                                ready = ready.max(i);
+    }
+    // Indexed collection keeps object fixups and output in the same order
+    // regardless of which worker completes first. Bound resident regions to one batch.
+    for (batch, coords) in order.chunks(count).enumerate() {
+        let results = if let Some(pool) = &pool {
+            pool.install(|| {
+                workers
+                    .par_iter_mut()
+                    .zip(coords.par_iter())
+                    .map(|(w, &pos)| {
+                        plan.render(
+                            pos,
+                            &mut w.factory,
+                            &mut w.palette,
+                            &mut w.layers,
+                            w.ceiling.as_mut(),
+                        )
+                        .and_then(|mut result| {
+                            if let Some(write) = direct {
+                                if result.stats.chunks != 0 {
+                                    write(&mut result.region, &w.palette)?;
+                                }
+                                result.region.chunks.clear();
                             }
-                        }
+                            Ok(result)
+                        })
+                        .map_err(|e| format!("region {pos:?}: {e}"))
+                    })
+                    .collect::<Vec<_>>()
+            })
+        } else {
+            vec![Ok(plan.render(
+                coords[0],
+                factory,
+                palette,
+                layers,
+                ceiling.as_deref_mut(),
+            )?)]
+        };
+        for (slot, result) in results.into_iter().enumerate() {
+            let index = batch * count + slot;
+            let parallel::Rendered {
+                mut region,
+                stats: totals,
+                jobs,
+            } = result?;
+            let (rx, rz) = region.coords;
+            let save_region = totals.chunks != 0;
+            stats.chunks += totals.chunks;
+            stats.land_area += totals.land_area;
+            stats.water_area += totals.water_area;
+            stats.surface_area += totals.surface_area;
+            if save_region || !jobs.is_empty() {
+                if let Some(store) = staged.as_mut() {
+                    if save_region {
+                        generated.push(region.coords);
                     }
-                    for job in &jobs {
-                        // A displaced entity may depend on a region beyond both
-                        // the neighbour ring and the object's lighting samples.
-                        for (cx, cy) in job.entity_chunks(factory.dimension.build_limits()) {
-                            if let Some(&i) = sequence.get(&(cx >> 5, cy >> 5)) {
-                                ready = ready.max(i);
-                            }
-                        }
-                        let (lo, hi) = job.bounds()?;
-                        let [a, b] = [lo[0], lo[1]].map(|v| v.saturating_sub(17) >> 9);
-                        let [c, d] = [hi[0], hi[1]].map(|v| v.saturating_add(17) >> 9);
-                        if a < rx - 1 || b < rz - 1 || c > rx + 1 || d > rz + 1 {
-                            for (&(_, y), &i) in sequence.range((a, i32::MIN)..=(c, i32::MAX)) {
-                                if (b..=d).contains(&y) {
+                    if !jobs.is_empty() {
+                        // Wait for the eight scheduled neighbours. A displaced or oversized
+                        // object may also need chunks beyond that ring for light samples.
+                        let mut ready = index;
+                        for dx in -1..=1 {
+                            for dy in -1..=1 {
+                                if let Some(&i) = sequence.get(&(rx + dx, rz + dy)) {
                                     ready = ready.max(i);
                                 }
                             }
                         }
+                        for job in &jobs {
+                            // A displaced entity may depend on a region beyond both
+                            // the neighbour ring and the object's lighting samples.
+                            for (cx, cy) in job.entity_chunks(factory.dimension.build_limits()) {
+                                if let Some(&i) = sequence.get(&(cx >> 5, cy >> 5)) {
+                                    ready = ready.max(i);
+                                }
+                            }
+                            let (lo, hi) = job.bounds()?;
+                            let [a, b] = [lo[0], lo[1]].map(|v| v.saturating_sub(17) >> 9);
+                            let [c, d] = [hi[0], hi[1]].map(|v| v.saturating_add(17) >> 9);
+                            if a < rx - 1 || b < rz - 1 || c > rx + 1 || d > rz + 1 {
+                                for (&(_, y), &i) in sequence.range((a, i32::MIN)..=(c, i32::MAX)) {
+                                    if (b..=d).contains(&y) {
+                                        ready = ready.max(i);
+                                    }
+                                }
+                            }
+                        }
+                        batches
+                            .entry(ready)
+                            .or_default()
+                            .push((region.coords, jobs));
                     }
-                    batches
-                        .entry(ready)
-                        .or_default()
-                        .push((region.coords, jobs));
-                }
-                if save_region {
-                    for (_, chunk) in region.chunks {
-                        if (chunk.x >> 5, chunk.z >> 5) == (rx, rz) {
-                            store.put(chunk)?;
+                    if save_region {
+                        if let Some(pool) = &pool {
+                            let translation = workers[slot].translation(palette)?;
+                            store.put_region(region, pool, translation)?;
+                        } else {
+                            for (_, chunk) in region.chunks {
+                                if (chunk.x >> 5, chunk.z >> 5) == (rx, rz) {
+                                    store.put(chunk)?;
+                                }
+                            }
                         }
                     }
+                } else if save_region && direct.is_none() {
+                    output.write(&mut region, palette)?;
                 }
-            } else if save_region {
-                save(&mut region, palette)?;
             }
-        }
-        // Even an empty region can release waiting batches. Break ties in
-        // generation order so overlapping fixups see earlier accepted writes.
-        if let Some(ready) = batches.remove(&index) {
-            let store = staged.as_mut().expect("only staged regions queue fixups");
-            for (coords, jobs) in ready {
-                let mut window = Region::new(coords);
-                let mut touched = HashSet::new();
-                // Reuse master terrain for the region and its usual object overhang.
-                let (x, y) = (coords.0 * 32, coords.1 * 32);
-                let view = factory
-                    .dimension
-                    .region_view([x - 2, y - 2], [x + 33, y + 33]);
-                for job in jobs {
-                    let (lo, hi) = job.bounds()?;
-                    let x0 = lo[0].saturating_sub(1) >> 4;
-                    let y0 = lo[1].saturating_sub(1) >> 4;
-                    let x1 = hi[0].saturating_add(1) >> 4;
-                    let y1 = hi[1].saturating_add(1) >> 4;
-                    let margin = i32::from(properties.is_some());
-                    store.load(
-                        &mut window,
-                        [x0 - margin, y0 - margin, x1 + margin, y1 + margin],
-                    )?;
-                    // Entities can lie outside the block footprint. Load just their
-                    // destinations without enlarging the lighting or frost passes.
-                    let entity_chunks = job.entity_chunks(factory.dimension.build_limits());
-                    for &(cx, cy) in &entity_chunks {
-                        if !window.chunks.contains_key(&(cx, cy)) {
-                            store.load(&mut window, [cx, cy, cx, cy])?;
+            // Even an empty region can release waiting batches. Break ties in
+            // generation order so overlapping fixups see earlier accepted writes.
+            if let Some(ready) = batches.remove(&index) {
+                let store = staged.as_mut().expect("only staged regions queue fixups");
+                for (coords, jobs) in ready {
+                    let mut window = Region::new(coords);
+                    let mut touched = HashSet::new();
+                    // Reuse master terrain for the region and its usual object overhang.
+                    let (x, y) = (coords.0 * 32, coords.1 * 32);
+                    let view = factory
+                        .dimension
+                        .region_view([x - 2, y - 2], [x + 33, y + 33]);
+                    for job in jobs {
+                        let (lo, hi) = job.bounds()?;
+                        let x0 = lo[0].saturating_sub(1) >> 4;
+                        let y0 = lo[1].saturating_sub(1) >> 4;
+                        let x1 = hi[0].saturating_add(1) >> 4;
+                        let y1 = hi[1].saturating_add(1) >> 4;
+                        let margin = i32::from(properties.is_some());
+                        store.load(
+                            &mut window,
+                            [x0 - margin, y0 - margin, x1 + margin, y1 + margin],
+                        )?;
+                        // Entities can lie outside the block footprint. Load just their
+                        // destinations without enlarging the lighting or frost passes.
+                        let entity_chunks = job.entity_chunks(factory.dimension.build_limits());
+                        for &(cx, cy) in &entity_chunks {
+                            if !window.chunks.contains_key(&(cx, cy)) {
+                                store.load(&mut window, [cx, cy, cx, cy])?;
+                            }
+                        }
+                        let [ax, ay] = job.anchor_chunk();
+                        let start = [x0.min(ax), y0.min(ay)];
+                        let end = [x1.max(ax), y1.max(ay)];
+                        let mut extended;
+                        let d = if start[0] >= x - 2
+                            && start[1] >= y - 2
+                            && end[0] <= x + 33
+                            && end[1] <= y + 33
+                        {
+                            &view
+                        } else {
+                            extended = factory.dimension.region_view([x0, y0], [x1, y1]);
+                            // A displaced anchor may be far from the footprint. Frost only
+                            // needs its tile, so avoid expanding every intervening tile.
+                            if let std::borrow::Cow::Owned(ref mut v) = extended {
+                                factory.dimension.copy_export_tile(v, ax >> 3, ay >> 3);
+                            }
+                            &extended
+                        };
+                        if job.apply(d, &mut window, palette, &mut cache)? {
+                            touched.extend(entity_chunks);
+                            for layer in layers.iter_mut() {
+                                layer.after_fixups(d, &mut window, palette)?;
+                            }
+                            window.object_fixups.clear();
+                            if let Some(post) = post {
+                                post.after_object(&mut window, palette, lo, hi)?;
+                            }
+                            if let Some(calc) = properties {
+                                calc.after_object(
+                                    &mut window,
+                                    palette,
+                                    [x0, y0, x1, y1],
+                                    lo[2],
+                                    hi[2],
+                                )?;
+                            }
+                            touched.extend(
+                                window
+                                    .chunks
+                                    .range((x0, i32::MIN)..=(x1, i32::MAX))
+                                    .filter_map(|(&key, _)| {
+                                        (y0..=y1).contains(&key.1).then_some(key)
+                                    }),
+                            );
                         }
                     }
-                    let [ax, ay] = job.anchor_chunk();
-                    let start = [x0.min(ax), y0.min(ay)];
-                    let end = [x1.max(ax), y1.max(ay)];
-                    let mut extended;
-                    let d = if start[0] >= x - 2
-                        && start[1] >= y - 2
-                        && end[0] <= x + 33
-                        && end[1] <= y + 33
-                    {
-                        &view
-                    } else {
-                        extended = factory.dimension.region_view([x0, y0], [x1, y1]);
-                        // A displaced anchor may be far from the footprint. Frost only
-                        // needs its tile, so avoid expanding every intervening tile.
-                        if let std::borrow::Cow::Owned(ref mut v) = extended {
-                            factory.dimension.copy_export_tile(v, ax >> 3, ay >> 3);
+                    for (key, c) in window.chunks {
+                        if touched.contains(&key) {
+                            store.put(c)?;
                         }
-                        &extended
-                    };
-                    if job.apply(d, &mut window, palette, &mut cache)? {
-                        touched.extend(entity_chunks);
-                        for layer in layers.iter_mut() {
-                            layer.after_fixups(d, &mut window, palette)?;
-                        }
-                        window.object_fixups.clear();
-                        if let Some(post) = post {
-                            post.after_object(&mut window, palette, lo, hi)?;
-                        }
-                        if let Some(calc) = properties {
-                            calc.after_object(
-                                &mut window,
-                                palette,
-                                [x0, y0, x1, y1],
-                                lo[2],
-                                hi[2],
-                            )?;
-                        }
-                        touched.extend(
-                            window
-                                .chunks
-                                .range((x0, i32::MIN)..=(x1, i32::MAX))
-                                .filter_map(|(&key, _)| (y0..=y1).contains(&key.1).then_some(key)),
-                        );
-                    }
-                }
-                for (key, c) in window.chunks {
-                    if touched.contains(&key) {
-                        store.put(c)?;
                     }
                 }
             }
         }
     }
+    drop(workers);
     if let Some(mut store) = staged {
-        for coords in generated {
-            let mut region = Region::new(coords);
-            let (x, y) = (coords.0 * 32, coords.1 * 32);
-            store.load(&mut region, [x - 1, y - 1, x + 32, y + 32])?;
-            save(&mut region, palette)?;
+        if let (Some(pool), Output::Files(write)) = (&pool, &output) {
+            // Only the final owner chunks are encoded. Stage reads share a
+            // cursor, while inflation, normalisation and writing are independent.
+            let source = std::sync::Mutex::new(store);
+            pool.install(|| {
+                generated.par_iter().try_for_each(|&coords| {
+                    let records = source
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .read_owner(coords)
+                        .map_err(|e| format!("reading region {coords:?}: {e}"))?;
+                    let mut region = records
+                        .decode()
+                        .map_err(|e| format!("decoding region {coords:?}: {e}"))?;
+                    write(&mut region, palette)
+                        .map_err(|e| format!("saving region {coords:?}: {e}"))
+                })
+            })?;
+        } else {
+            for coords in generated {
+                let mut region = Region::new(coords);
+                let (x, y) = (coords.0 * 32, coords.1 * 32);
+                store.load(&mut region, [x - 1, y - 1, x + 32, y + 32])?;
+                output.write(&mut region, palette)?;
+            }
         }
     }
     Ok(stats)

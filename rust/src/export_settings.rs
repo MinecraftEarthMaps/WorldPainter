@@ -35,6 +35,8 @@ pub struct WorldExportSettings {
     pub skip: HashSet<Step>,
     /// Equivalent to org.pepsoft.worldpainter.enforceBlockRules=false.
     pub disable_block_rules: bool,
+    /// Maximum simultaneous regions. None uses available memory and CPU count.
+    pub threads: Option<usize>,
     /// Local files or directories to search for data packs referenced by the project.
     pub data_packs: Vec<std::path::PathBuf>,
     /// CSV files or directories overriding WorldPainter's materials directory.

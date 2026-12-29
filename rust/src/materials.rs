@@ -9,8 +9,9 @@ use crate::{
     terrain::Terrain,
 };
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
+#[derive(Clone)]
 pub struct NamedPalette {
     pub(crate) definitions: Arc<CustomMaterials>,
     numbers: Option<Vec<Option<u16>>>,
@@ -24,7 +25,7 @@ pub struct NamedPalette {
     basic: Materials,
     noise: HashMap<i64, PerlinNoise>,
     stone_seed: i64,
-    stone_rng: Random,
+    stone_rng: Arc<Mutex<Random>>,
     mesa: HashMap<i64, [&'static str; 64]>,
     custom: HashMap<Terrain, crate::mixed_material::MixedMaterial>,
 }
@@ -105,7 +106,7 @@ impl NamedPalette {
             },
             noise: HashMap::new(),
             stone_seed: seed,
-            stone_rng: Random::new(seed),
+            stone_rng: Arc::new(Mutex::new(Random::new(seed))),
             mesa: HashMap::new(),
             custom: HashMap::new(),
         }
@@ -244,9 +245,15 @@ impl NamedPalette {
         // terrain is sampled with a different seed, even within a chunk.
         if self.stone_seed != seed {
             self.stone_seed = seed;
-            self.stone_rng = Random::new(seed);
+            self.stone_rng = Arc::new(Mutex::new(Random::new(seed)));
         }
-        let upper = z >= 0 || (z >= -4 && z >= -self.stone_rng.bounded(5));
+        let upper = z >= 0
+            || (z >= -4
+                && z >= -self
+                    .stone_rng
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .bounded(5));
         let variety = [145827825, 59606124, 87772192]
             .iter()
             .position(|&offset| self.field(seed, offset).sample(x, y, z) > 0.22964191)

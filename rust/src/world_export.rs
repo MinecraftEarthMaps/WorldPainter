@@ -689,7 +689,8 @@ impl World2 {
                 ceiling.as_mut(),
                 (!options.disable_block_rules).then_some(&post),
                 Some(&properties),
-                |region, p| {
+                options.threads,
+                crate::export::Output::Files(&|region, p| {
                     for c in region.chunks.values_mut() {
                         crate::block_entities::normalise(c, p);
                     }
@@ -706,7 +707,7 @@ impl World2 {
                     } else {
                         writer.write_region(&dir, region, p, time.as_secs() as u32)
                     }
-                },
+                }),
             )?;
             dimensions.insert(a.dim, stats);
         }

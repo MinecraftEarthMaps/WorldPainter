@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
 const MATERIAL_SEED: i64 = 0x688b2af137c77e0c;
+#[derive(Clone)]
 pub(super) struct Carve {
     floor: Option<MixedMaterial>,
     wall: Option<MixedMaterial>,

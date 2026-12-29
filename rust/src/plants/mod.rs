@@ -33,12 +33,14 @@ pub(crate) fn surface(
         .collect()
 }
 
+#[derive(Clone)]
 struct Choice {
     name: &'static str,
     end: i32,
     from: i32,
     to: i32,
 }
+#[derive(Clone)]
 pub(crate) struct PlantLayer {
     layer: Layer,
     order: crate::layer_order::LayerOrder<String>,

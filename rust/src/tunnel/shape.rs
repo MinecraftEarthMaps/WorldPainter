@@ -264,6 +264,7 @@ impl Shape {
 
 /// Dimension.getDistancesToEdge and getEdgeHeights, baked one tile at a
 /// time. Include the neighbours in the source scan even across tile seams.
+#[derive(Clone)]
 struct WallTile {
     distance: Vec<f32>,
     height: Option<Vec<f32>>,
@@ -326,7 +327,7 @@ impl WallTile {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Walls(std::collections::BTreeMap<(i32, i32), WallTile>);
 impl Walls {
     fn sample(&mut self, shape: &Shape, d: &Dimension, x: i32, y: i32) -> (f32, f32) {

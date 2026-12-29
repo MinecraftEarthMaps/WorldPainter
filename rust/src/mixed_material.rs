@@ -9,9 +9,11 @@ use crate::{
     random::Random,
     terrain::Terrain,
 };
+use std::sync::{Arc, Mutex};
 
 const LAYER_NOISE_OFFSET: i64 = 55904327;
 
+#[derive(Clone)]
 pub struct NoiseHeightMap {
     seed: i64,
     noise: PerlinNoise,
@@ -96,12 +98,14 @@ struct Row {
     count: i32,
     scale: f32,
 }
+#[derive(Clone)]
 struct Blob {
     material: MaterialId,
     noise: PerlinNoise,
     chance: f32,
     scale: f32,
 }
+#[derive(Clone)]
 struct Pattern {
     ends: Vec<(i32, MaterialId)>,
     height: i32,
@@ -111,9 +115,10 @@ impl Pattern {
         self.ends[self.ends.partition_point(|&(end, _)| end <= i)].1
     }
 }
+#[derive(Clone)]
 enum Mode {
     Simple(MaterialId),
-    Noise(Pattern, Random),
+    Noise(Pattern, Arc<Mutex<Random>>),
     Blobs(Vec<Blob>, MaterialId, i64),
     Layered {
         pattern: Pattern,
@@ -122,6 +127,7 @@ enum Mode {
         variation: Option<Box<NoiseHeightMap>>,
     },
 }
+#[derive(Clone)]
 pub struct MixedMaterial(Mode);
 impl MixedMaterial {
     pub fn simple(id: MaterialId) -> Self {
@@ -182,11 +188,12 @@ impl MixedMaterial {
         };
         match mode {
             "NOISE" => {
-                // Java creates an independent Random for each mixed material.
-                let entropy = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)?
-                    .as_nanos() as i64;
-                Ok(Self(Mode::Noise(pattern, Random::new(entropy))))
+                // One stream per MixedMaterial. Worker copies must not repeat
+                // the same random pattern at every region boundary.
+                Ok(Self(Mode::Noise(
+                    pattern,
+                    Arc::new(Mutex::new(Random::unseeded())),
+                )))
             }
             "LAYERED" => {
                 let repeat = s.int(h, "repeat", 0) != 0;
@@ -283,7 +290,10 @@ impl MixedMaterial {
     pub fn sample(&mut self, x: i32, y: i32, mut z: f32) -> MaterialId {
         match &mut self.0 {
             Mode::Simple(id) => *id,
-            Mode::Noise(pattern, rng) => pattern.at(rng.bounded(pattern.height)),
+            Mode::Noise(pattern, rng) => pattern.at(rng
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .bounded(pattern.height)),
             Mode::Blobs(blobs, base, _) => {
                 for blob in blobs {
                     let scale = |v: f32| v / 4.099 / blob.scale;
