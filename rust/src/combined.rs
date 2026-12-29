@@ -22,7 +22,9 @@ impl Stream {
         self.int(h, "org.pepsoft.worldpainter.layers.CustomLayer#version", 0)
     }
     pub fn exports_custom_layer(&self, h: Handle) -> bool {
-        self.custom_layer_version(h) < 3 || self.int(h, "export", 1) != 0
+        // CustomAnnotationLayer overrides isExport regardless of the base field.
+        self.class_name(h) != Some("org.pepsoft.worldpainter.layers.CustomAnnotationLayer")
+            && (self.custom_layer_version(h) < 3 || self.int(h, "export", 1) != 0)
     }
     pub(crate) fn layer_id(&self, h: Handle) -> Result<&str> {
         self.string_field(h, "id")

@@ -577,6 +577,32 @@ impl World2 {
         }
         self.copy_data_packs(path, options, &mut pending)?;
         let mut used = BTreeSet::new();
+        // Built-in layers are decoded by world_io::layer. Some (for
+        // example GardenCategory) supply input to other exporters. Java's
+        // Layer.getExporter also returns null for editor-only masks.
+        for (id, (layer, key)) in &self.layers {
+            if matches!(layer.id, crate::tile::LayerId::Builtin(_)) {
+                continue;
+            }
+            let class = s
+                .class_name(*key)
+                .and_then(|name| name.strip_prefix("org.pepsoft.worldpainter.layers."));
+            match class {
+                Some("CustomAnnotationLayer" | "NotPresentBlock" | "Dirty" | "Delete") => (),
+                Some(
+                    "CliffCarver"
+                    | "Bo2Layer"
+                    | "CombinedLayer"
+                    | "groundcover.GroundCoverLayer"
+                    | "pockets.UndergroundPocketsLayer"
+                    | "plants.PlantLayer"
+                    | "tunnel.TunnelLayer",
+                ) => (),
+                _ => {
+                    pending.insert(format!("layer {id} has no dedicated exporter"));
+                }
+            }
+        }
         for (a, project) in &self.dimensions {
             if !options.includes(a.dim) {
                 continue;
@@ -656,39 +682,6 @@ impl World2 {
                 } else {
                     None
                 };
-            for (id, (_, key)) in &self.layers {
-                if !matches!(
-                    s.class_name(*key).and_then(|n| n.rsplit('.').next()),
-                    Some(
-                        "Resources"
-                            | "Frost"
-                            | "Caverns"
-                            | "Chasms"
-                            | "Caves"
-                            | "Annotations"
-                            | "River"
-                            | "CliffCarver"
-                            | "Bo2Layer"
-                            | "CombinedLayer"
-                            | "GroundCoverLayer"
-                            | "UndergroundPocketsLayer"
-                            | "PlantLayer"
-                            | "TunnelLayer"
-                            | "PineForest"
-                            | "DeciduousForest"
-                            | "SwampLand"
-                            | "Jungle"
-                            | "Biome"
-                            | "FloodWithLava"
-                            | "NotPresent"
-                            | "ReadOnly"
-                            | "Populate"
-                            | "Void"
-                    )
-                ) {
-                    pending.insert(format!("layer {id} has no dedicated exporter"));
-                }
-            }
             let writer = AnvilWriter {
                 custom_biomes: project.custom_biomes.clone(),
             };

@@ -3,7 +3,7 @@
 use crate::{
     anvil::Result,
     export::Coordinates,
-    object_stream::{Handle, Stream},
+    object_stream::Handle,
     world_io::{Anchor, World2},
 };
 use std::{collections::HashSet, str::FromStr};
@@ -43,38 +43,6 @@ pub struct WorldExportSettings {
     pub materials: Vec<std::path::PathBuf>,
 }
 
-impl Stream {
-    pub(crate) fn set_elements(&self, mut h: Handle) -> Result<Vec<Handle>> {
-        for _ in 0..32 {
-            match self.class_name(h) {
-                Some("java.util.Collections$SingletonSet") => {
-                    return Ok(vec![self.reference(h, "element")])
-                }
-                Some(
-                    "java.util.Collections$UnmodifiableSet"
-                    | "java.util.Collections$SynchronizedSet"
-                    | "java.util.Collections$UnmodifiableSortedSet",
-                ) => h = self.reference(h, "c"),
-                Some(
-                    "java.util.EnumSet$SerializationProxy"
-                    | "com.google.common.collect.ImmutableSet$SerializedForm",
-                ) => h = self.reference(h, "elements"),
-                Some("java.util.TreeSet") => return Ok(self.elements(h).skip(1).collect()),
-                Some("java.util.Collections$EmptySet") => return Ok(vec![]),
-                Some("java.util.HashSet" | "java.util.LinkedHashSet" | "java.util.CollSer") => {
-                    return Ok(self.elements(h).collect())
-                }
-                None if h == Handle::default()
-                    || matches!(self.node(h), crate::object_stream::Node::Objects(_)) =>
-                {
-                    return Ok(self.elements(h).collect())
-                }
-                other => return Err(format!("unsupported serialized set {other:?}").into()),
-            }
-        }
-        Err("cyclic set wrapper".into())
-    }
-}
 impl World2 {
     pub fn saved_export_settings(&self) -> Result<WorldExportSettings> {
         let s = &self.stream;

@@ -6,26 +6,6 @@ use crate::{
 };
 use fastnbt::{ByteArray, IntArray, LongArray, Value};
 impl Stream {
-    pub fn list(&self, mut h: Handle) -> Result<Vec<Handle>> {
-        for _ in 0..32 {
-            match self.class_name(h) {
-                Some(
-                    "java.util.Collections$UnmodifiableList"
-                    | "java.util.Collections$UnmodifiableRandomAccessList"
-                    | "java.util.Collections$SynchronizedList",
-                ) => h = self.reference(h, "list"),
-                Some("java.util.Arrays$ArrayList") => h = self.reference(h, "a"),
-                Some("java.util.Collections$SingletonList") => {
-                    return Ok(vec![self.reference(h, "element")])
-                }
-                Some("com.google.common.collect.ImmutableList$SerializedForm") => {
-                    h = self.reference(h, "elements")
-                }
-                _ => return Ok(self.elements(h).collect()),
-            }
-        }
-        Err("cyclic or excessively nested list wrapper".into())
-    }
     pub fn nbt(&self, h: Handle) -> Result<Value> {
         self.tag(h, 0)
     }

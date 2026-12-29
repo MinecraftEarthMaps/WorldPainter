@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Data-only Java Object Serialization reader for WorldIO. Handles are arena
 //! indices, so cyclic World2/Dimension references never require recursive copies.
+mod collections;
 use crate::anvil::Result;
 use std::{collections::BTreeMap, io::Read, sync::Arc};
 

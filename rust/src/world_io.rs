@@ -55,41 +55,6 @@ impl Stream {
     pub(crate) fn int(&self, h: Handle, name: &str, default: i32) -> i32 {
         self.number(h, name).map_or(default, |n| n as i32)
     }
-    pub fn entries(&self, mut h: Handle) -> Result<Vec<(Handle, Handle)>> {
-        for _ in 0..32 {
-            if !matches!(
-                self.class_name(h),
-                Some(
-                    "java.util.Collections$UnmodifiableMap"
-                        | "java.util.Collections$SynchronizedMap"
-                )
-            ) {
-                break;
-            }
-            h = self.reference(h, "m");
-        }
-        // Guava ImmutableMap.SerializedForm stores two parallel Object arrays.
-        if let (Node::Objects(keys), Node::Objects(values)) = (
-            self.node(self.reference(h, "keys")),
-            self.node(self.reference(h, "values")),
-        ) {
-            if keys.len() != values.len() {
-                return Err("unequal serialized map arrays".into());
-            }
-            return Ok(keys.iter().copied().zip(values.iter().copied()).collect());
-        }
-        if self.class_name(h) == Some("java.util.Collections$SingletonMap") {
-            return Ok(vec![(self.reference(h, "k"), self.reference(h, "v"))]);
-        }
-        let items = self.elements(h).collect::<Vec<_>>();
-        if items.len() % 2 != 0 {
-            return Err("incomplete map entry".into());
-        }
-        Ok(items
-            .chunks_exact(2)
-            .map(|pair| (pair[0], pair[1]))
-            .collect())
-    }
     pub(crate) fn array(&self, h: Handle, name: &str, code: u8) -> Result<&[u8]> {
         match self.node(self.reference(h, name)) {
             Node::PrimitiveArray(kind, bytes) if *kind == code => Ok(bytes),
