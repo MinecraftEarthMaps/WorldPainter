@@ -13,7 +13,7 @@ use std::{collections::HashMap, path::Path};
 const DATA_VERSION: i32 = 2860;
 
 // Minecraft1_21Biomes.MODERN_IDS, including legacy aliases.
-fn modern_id(id: u8) -> Option<&'static str> {
+pub(crate) fn modern_id(id: u8) -> Option<&'static str> {
     Some(match id {
         0 => "minecraft:ocean",
         1 => "minecraft:plains",

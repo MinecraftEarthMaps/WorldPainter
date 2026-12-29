@@ -126,11 +126,25 @@ impl World2 {
             (1, "minecraft:the_nether", "minecraft:nether"),
             (2, "minecraft:the_end", "minecraft:end"),
         ] {
+            if let Some(project) = self.detail(id) {
+                if let Some(flat) = project.dimension.border.endless_dimension(
+                    key,
+                    &project.dimension,
+                    s.string_field(project.source, "roofType"),
+                ) {
+                    dims.insert(key.to_owned(), flat);
+                    continue;
+                }
+            }
             let generator = self
                 .detail(id)
                 .map(|d| s.reference(d.source, "generator"))
                 .unwrap_or_default();
             let settings = match s.string_field(generator, "type") {
+                Some("FLAT") => {
+                    dims.insert(key.to_owned(), crate::border::preset(s, generator, key)?);
+                    continue;
+                }
                 Some("LARGE_BIOMES") => "minecraft:large_biomes",
                 Some("AMPLIFIED") => "minecraft:amplified",
                 None | Some("DEFAULT" | "NETHER" | "END") => preset,
@@ -238,9 +252,6 @@ impl World2 {
                 } else {
                     None
                 };
-            if surface.border.endless {
-                pending.insert(format!("dimension {} endless border generator", a.dim));
-            }
             for (id, (_, key)) in &self.layers {
                 if !matches!(
                     s.class_name(*key).and_then(|n| n.rsplit('.').next()),

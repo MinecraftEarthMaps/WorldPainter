@@ -255,3 +255,137 @@ impl Edges {
         Ok(Some(c))
     }
 }
+
+use fastnbt::{nbt, Value};
+
+// SuperflatPreset.toMinecraft1_18_0 and Java118Level.setGenerator
+fn flat(key: &str, biome: &str, layers: Vec<(&str, i32)>, features: bool, lakes: bool) -> Value {
+    let layers = layers
+        .into_iter()
+        .map(|(block, height)| nbt!({"block":block,"height":height}))
+        .collect::<Vec<_>>();
+    nbt!({"type":key,"generator":{"type":"minecraft:flat","settings":{
+    "biome":biome,"features":(features as i8),"lakes":(lakes as i8),"layers":layers,
+    "structures":{"stronghold":{},"structures":{}}
+    }}})
+}
+
+pub(crate) fn preset(s: &Stream, generator: Handle, key: &str) -> Result<Value> {
+    let p = s.reference(generator, "settings");
+    if p == Handle::default() {
+        return Ok(flat(
+            key,
+            "minecraft:plains",
+            vec![
+                ("minecraft:bedrock", 1),
+                ("minecraft:dirt", 2),
+                ("minecraft:grass_block", 1),
+            ],
+            false,
+            false,
+        ));
+    }
+    let biome = s
+        .string_field(p, "biomeName")
+        .or_else(|| {
+            u8::try_from(s.int(p, "biome", -1))
+                .ok()
+                .and_then(crate::mc118::modern_id)
+        })
+        .unwrap_or("minecraft:plains");
+    let mut layers = Vec::new();
+    for layer in s.list(s.reference(p, "layers"))? {
+        layers.push((
+            s.string_field(layer, "materialName")
+                .ok_or("missing Superflat layer material")?,
+            s.int(layer, "thickness", 1),
+        ));
+    }
+    Ok(flat(
+        key,
+        biome,
+        layers,
+        s.int(p, "features", 0) != 0,
+        s.int(p, "lakes", 0) != 0,
+    ))
+}
+
+impl Border {
+    pub(crate) fn endless_dimension(
+        &self,
+        key: &str,
+        d: &Dimension,
+        roof: Option<&str>,
+    ) -> Option<Value> {
+        if !self.endless {
+            return None;
+        }
+        let kind = self.kind?;
+        let biome = match (d.realm, kind) {
+            (Realm::Nether, _) => "minecraft:nether_wastes",
+            (Realm::End, _) => "minecraft:the_end",
+            (_, Kind::Water) => "minecraft:ocean",
+            (_, Kind::Lava) => "minecraft:plains",
+            _ => "minecraft:the_void",
+        };
+        let (min, max) = d.build_limits();
+        let height = max - min;
+        let wet = matches!(kind, Kind::Water | Kind::Lava);
+        let mut layers = Vec::new();
+        match kind {
+            Kind::Water | Kind::Lava => {
+                let level = self.level - min + 1;
+                let ocean = (level / 2).clamp(1, 20);
+                let bedrock = i32::from(!d.bottomless);
+                let ground = (level - ocean - bedrock).max(0);
+                let rock = (ground - 5).max(0);
+                let slate = if min < 0 { rock.min(64 - bedrock) } else { 0 };
+                for (block, depth) in [
+                    ("minecraft:bedrock", bedrock),
+                    ("minecraft:deepslate", slate),
+                    ("minecraft:stone", rock - slate),
+                    ("minecraft:dirt", ground - rock),
+                    (
+                        if matches!(kind, Kind::Water) {
+                            "minecraft:water"
+                        } else {
+                            "minecraft:lava"
+                        },
+                        ocean,
+                    ),
+                ] {
+                    if depth > 0 {
+                        layers.push((block, depth));
+                    }
+                }
+            }
+            Kind::Void => layers.push(("minecraft:air", 1)),
+            Kind::Barrier => {
+                let bedrock = roof == Some("BEDROCK");
+                layers.push(("minecraft:barrier", height - i32::from(bedrock)));
+                if bedrock {
+                    layers.push(("minecraft:bedrock", 1));
+                }
+            }
+        }
+        if let Some(r) = roof.filter(|_| !matches!(kind, Kind::Barrier)) {
+            let depth = layers.iter().map(|l| l.1).sum::<i32>();
+            layers.push(("minecraft:air", height - depth - 1));
+            layers.push((
+                if r == "BEDROCK" {
+                    "minecraft:bedrock"
+                } else {
+                    "minecraft:barrier"
+                },
+                1,
+            ));
+        }
+        Some(flat(
+            key,
+            biome,
+            layers,
+            wet && d.realm == Realm::Normal,
+            false,
+        ))
+    }
+}
