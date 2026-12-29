@@ -247,6 +247,14 @@ filters and `Terrain.getMaterial()` use a separate registry populated by
 `Terrain.setCustomMaterial()`. Export loads that registry from the selected
 world. `Terrain.getColour()` uses the configured colour when one is present.
 
+`Terrain.getAllMaterials()` reports the declared surface and underlying
+materials, including WorldPainter's defaults for procedural terrain.
+`CustomTerrainHelper` resolves custom slots against the script registry.
+Terrain samples distinguish flowing and stationary water and lava.
+Scripts can use `MaterialUtils.gatherAllMaterials(world, platform)` for a
+material inventory and `MaterialUtils.gatherBlocksWithoutIds(world, platform)`
+to find where blocks without legacy IDs are used.
+
 `Terrain.getSurfaceObject()` shares the exporter's Rust selection logic for
 plants, snow and fire. `ScriptCatalog.java` collects terrain descriptions and
 the original icon PNGs for embedding in the executable. Custom terrain icons

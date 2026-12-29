@@ -223,8 +223,8 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
     delete globalThis.__createTerrain;
     const terrainColumn=globalThis.__terrainColumn;
     delete globalThis.__terrainColumn;
-    function subsurfaceBoundary(d,x,y,h,steep) {
-        let top=(h-d.getTopLayerDepth(x,y,h))|0;
+    function subsurfaceBoundary(d,x,y,h,steep,depth=d.getTopLayerDepth(x,y,h)) {
+        let top=(h-depth)|0;
         if (steep) top=Math.min(top,d.getIntHeightAt(x-1,y,2147483647),d.getIntHeightAt(x+1,y,2147483647),
             d.getIntHeightAt(x,y-1,2147483647),d.getIntHeightAt(x,y+1,2147483647));
         return top;
@@ -301,8 +301,7 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
                     }
                     const h=tile.getIntHeight(u,v),water=tile.getWaterLevel(u,v);
                     if (tile.getBitLayerValue(builtins.get("Void"),u,v)) return null;
-                    if (this.base>min) chunk.setMaterial(i,min,j,Material.BEDROCK);
-                    this.renderColumn(tile,chunk,u,v,x,y,h,water,min,random);
+                    this.renderColumn(tile,chunk,u,v,x,y,h,water,min,random,true);
                     return [h,water];
                 },
                 finish(i,j,h) {
@@ -324,11 +323,13 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
             stats.surfaceArea=256;
             return result;
         }
-        renderColumn(tile,chunk,u,v,x,y,h,water,bottom,random) {
+        renderColumn(tile,chunk,u,v,x,y,h,water,bottom,random,surface=false) {
             const {platform,seed}=this,i=u&15,j=v&15,terrain=tile.getTerrain(u,v);
+            const lava=water>h && tile.getBitLayerValue(builtins.get("FloodWithLava"),u,v);
+            if (surface && this.base>this.min) chunk.setMaterial(i,this.min,j,Material.BEDROCK);
             this.applySubSurface(tile,chunk,u,v,bottom);
             this.applyTopLayer(tile,chunk,u,v,bottom,false);
-            if (water>h && tile.getBitLayerValue(builtins.get("FloodWithLava"),u,v)) return;
+            if (lava) return;
             let object=null;
             if (water<=h && this.caneTerrains.includes(terrain) && this.cane(x,y)
                 && (this.isAdjacentWater(tile,h,u-1,v) || this.isAdjacentWater(tile,h,u+1,v)
@@ -365,14 +366,16 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
             this.column(tile,chunk,u,v,minZ,false,false);
         }
         column(tile,chunk,u,v,minZ,top,onlyWhereSolid) {
-            const {dimension:d,platform,seed}=this, x=(tile.getX()<<7)|u,y=(tile.getY()<<7)|v;
+            const {dimension:d,platform,seed}=this;
             const terrain=top ? tile.getTerrain(u,v) : this.sub;
+            const x=(tile.getX()<<7)|u,y=(tile.getY()<<7)|v;
             const height=top ? tile.getHeight(u,v) : tile.getIntHeight(u,v), surface=Math.round(height);
             const water=top ? tile.getWaterLevel(u,v) : surface;
-            const lava=water>surface && tile.getBitLayerValue(builtins.get("FloodWithLava"),u,v);
+            const depth=d.getTopLayerDepth(x,y,surface);
             const pattern=top ? (this.relative ? patternHeight(terrain) : null) : this.subPattern;
-            const offset=pattern==null ? 0 : pattern-1-surface;
-            const boundary=subsurfaceBoundary(d,x,y,surface,this.steep);
+            const offset=pattern==null ? 0 : (pattern-1-surface)|0;
+            const lava=water>surface && tile.getBitLayerValue(builtins.get("FloodWithLava"),u,v);
+            const boundary=subsurfaceBoundary(d,x,y,surface,this.steep,depth);
             // Java constrains the top layer only. The subsurface ends at the calculated boundary.
             const max=top ? this.max : 2147483647;
             terrainColumn({height,surface,water,offset,boundary,max,base:Math.max(minZ,this.base)},top,
@@ -634,7 +637,7 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
             if (!surface.getBitLayerValue(layer,u,v) || tile.getBitLayerValue(builtins.get("Void"),u,v)) continue;
             const h=tile.getIntHeight(u,v),floor=helper.calculateFloorLevel(x,y,h,bed,max-1);
             const bottom=helper.calculateBottomLevel(x,y,bed,max-1,floor,helper.getDistanceToWall(x,y));
-            factory.renderColumn(tile,chunk,u,v,x,y,h,tile.getWaterLevel(u,v),bottom,random);
+            factory.renderColumn(tile,chunk,u,v,x,y,tile.getIntHeight(u,v),tile.getWaterLevel(u,v),bottom,random);
             if (!volume) continue;
             // FloatingLayerExporter.applyBiomes samples at chunk-local coordinates.
             const height=d.getIntHeightAt(i,j),start=(height-d.getTopLayerDepth(i,j,height))|0;

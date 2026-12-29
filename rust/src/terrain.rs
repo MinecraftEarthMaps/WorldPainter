@@ -588,3 +588,76 @@ impl Terrain {
         }
     }
 }
+
+impl Terrain {
+    /// Fixed surface and underlying materials in Terrain.java declaration
+    /// order. Overridden samplers and custom slots have no fixed output.
+    pub fn fixed_layers(self) -> Option<[&'static str; 2]> {
+        let surface = match self {
+            Terrain::GRASS => "grass_block[snowy=false]",
+            Terrain::DIRT => "dirt",
+            Terrain::SAND => "sand",
+            Terrain::SANDSTONE => "sandstone",
+            Terrain::STONE => "stone",
+            Terrain::WATER => "water[level=0]",
+            Terrain::LAVA => "lava[level=0]",
+            Terrain::DEEP_SNOW => "snow_block",
+            Terrain::GRAVEL => "gravel",
+            Terrain::CLAY => "clay",
+            Terrain::COBBLESTONE => "cobblestone",
+            Terrain::MOSSY_COBBLESTONE => "mossy_cobblestone",
+            Terrain::NETHERRACK => "netherrack",
+            Terrain::SOUL_SAND => "soul_sand",
+            Terrain::OBSIDIAN => "obsidian",
+            Terrain::BEDROCK => "bedrock",
+            Terrain::DESERT => "sand",
+            Terrain::MYCELIUM => "mycelium[snowy=false]",
+            Terrain::END_STONE => "end_stone",
+            Terrain::BARE_GRASS => "grass_block[snowy=false]",
+            Terrain::PERMADIRT => "coarse_dirt",
+            Terrain::PODZOL => "podzol[snowy=false]",
+            Terrain::RED_SAND => "red_sand",
+            Terrain::HARDENED_CLAY => "terracotta",
+            Terrain::WHITE_STAINED_CLAY => "white_terracotta",
+            Terrain::ORANGE_STAINED_CLAY => "orange_terracotta",
+            Terrain::MAGENTA_STAINED_CLAY => "magenta_terracotta",
+            Terrain::LIGHT_BLUE_STAINED_CLAY => "light_blue_terracotta",
+            Terrain::YELLOW_STAINED_CLAY => "yellow_terracotta",
+            Terrain::LIME_STAINED_CLAY => "lime_terracotta",
+            Terrain::PINK_STAINED_CLAY => "pink_terracotta",
+            Terrain::GREY_STAINED_CLAY => "gray_terracotta",
+            Terrain::LIGHT_GREY_STAINED_CLAY => "light_gray_terracotta",
+            Terrain::CYAN_STAINED_CLAY => "cyan_terracotta",
+            Terrain::PURPLE_STAINED_CLAY => "purple_terracotta",
+            Terrain::BLUE_STAINED_CLAY => "blue_terracotta",
+            Terrain::BROWN_STAINED_CLAY => "brown_terracotta",
+            Terrain::GREEN_STAINED_CLAY => "green_terracotta",
+            Terrain::RED_STAINED_CLAY => "red_terracotta",
+            Terrain::BLACK_STAINED_CLAY => "black_terracotta",
+            Terrain::RED_DESERT => "red_sand",
+            Terrain::RED_SANDSTONE => "red_sandstone",
+            Terrain::GRANITE => "granite",
+            Terrain::DIORITE => "diorite",
+            Terrain::ANDESITE => "andesite",
+            Terrain::MAGMA => "magma_block",
+            Terrain::DEEPSLATE => "deepslate[axis=y]",
+            Terrain::TUFF => "tuff",
+            Terrain::BASALT => "basalt",
+            Terrain::BLACKSTONE => "blackstone",
+            Terrain::SOUL_SOIL => "soul_soil",
+            Terrain::WARPED_NYLIUM => "warped_nylium",
+            Terrain::CRIMSON_NYLIUM => "crimson_nylium",
+            Terrain::CALCITE => "calcite",
+            Terrain::MUD => "mud",
+            Terrain::MOSS => "moss_block",
+            Terrain::PALE_MOSS => "pale_moss_block",
+            _ => return None,
+        };
+        let below = match self {
+            Self::MYCELIUM | Self::PODZOL => "dirt",
+            Self::WARPED_NYLIUM | Self::CRIMSON_NYLIUM => "netherrack",
+            _ => surface,
+        };
+        Some([surface, below])
+    }
+}

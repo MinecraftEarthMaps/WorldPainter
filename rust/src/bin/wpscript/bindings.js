@@ -84,12 +84,53 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     }
     const terrainHash=__terrainHash;
     delete globalThis.__terrainHash;
-    const terrainValues = call("terrainCatalog").trimEnd().split("\n").map((line,ordinal) => {
+    class CustomTerrainHelper {
+        constructor(index) { this.index=index|0; }
+        getClass() { return CustomTerrainHelper; }
+        getCustomTerrainIndex() { return this.index; }
+        getName() { return Terrain.getCustomMaterial(this.index)?.getName() ?? "Custom "+(this.index+1); }
+        isConfigured() { return Terrain.isCustomMaterialConfigured(this.index); }
+        getDefaultBiome() { return Terrain.getCustomMaterial(this.index).getBiome(); }
+        getIcon(scheme) {
+            const mix=Terrain.getCustomMaterial(this.index);
+            return mix==null ? terrainIcon("unknown_pattern") : mix.getIcon(scheme);
+        }
+        getMaterial(seed,x,y,z,height,integer=Number.isInteger(z)) {
+            z=integer ? z|0 : Math.fround(z);
+            height|=0;
+            if (integer ? ((z-height)|0)>0 : Math.fround(z-Math.fround(height))>=0.5) return Material.AIR;
+            const mix=Terrain.getCustomMaterial(this.index);
+            if (mix==null) throw new MissingCustomTerrainException("Custom terrain "+this.index+" not configured",this.index);
+            return mix.getMaterial(seed,x,y,z);
+        }
+        getColour(seed,x,y,z,height,scheme,integer=Number.isInteger(z)) {
+            const mix=Terrain.getCustomMaterial(this.index);
+            if (mix==null) return 0xff00ff;
+            return mix.getColour() ?? scheme.getColour(this.getMaterial(seed,x,y,z,height,integer));
+        }
+        "getMaterial(long,int,int,int,int)"(...args) { return this.getMaterial(...args,true); }
+        "getMaterial(long,int,int,float,int)"(...args) { return this.getMaterial(...args,false); }
+        "getColour(long,int,int,int,int,org.pepsoft.worldpainter.ColourScheme)"(...args) { return this.getColour(...args,true); }
+        "getColour(long,int,int,float,int,org.pepsoft.worldpainter.ColourScheme)"(...args) { return this.getColour(...args,false); }
+    }
+    const [terrainCatalog,terrainLayers]=call("terrainCatalog");
+    const terrainValues = terrainCatalog.trimEnd().split("\n").map((line,ordinal) => {
         const [key,label,biome,pick,description] = line.split("\t");
         const index = key.startsWith("CUSTOM_") ? Number(key.slice(7))-1 : -1;
+        const helper=index<0 ? null : new CustomTerrainHelper(index);
+        const fixed=terrainLayers[ordinal];
+        let declared;
+        function declaredLayers() {
+            // Terrain.getAllMaterials uses the constructor fields even when
+            // getMaterial is overridden. Such terrains declare STONE twice.
+            return declared ??= fixed ? fixed.map(stateMaterial) : [Material.STONE,Material.STONE];
+        }
+        function getAllMaterials() {
+            const [surface,below]=declaredLayers();
+            return surface===below ? fixedSet(surface) : fixedSet(surface,below);
+        }
         function getIcon(scheme) {
-            if (index<0) return terrainIcon(key.toLowerCase());
-            return customMaterials[index]?.getIcon(scheme) ?? terrainIcon("unknown_pattern");
+            return helper ? helper.getIcon(scheme) : terrainIcon(key.toLowerCase());
         }
         function getScaledIcon(size,scheme) {
             const icon=getIcon(scheme);
@@ -118,40 +159,42 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             return Plants.ALL_PLANTS[plant].realise(growth,platform);
         }
         function sample(platform,seed,x,y,z,height,integer=Number.isInteger(z)) {
+            if (helper) return helper.getMaterial(seed,x,y,z,height,integer);
             z=integer ? z|0 : Math.fround(z);
             height|=0;
-            if (index>=0) {
-                if (integer ? ((z-height)|0)>0 : Math.fround(z-Math.fround(height))>=0.5) return Material.AIR;
-                const mix=customMaterials[index];
-                if (mix==null) throw new MissingCustomTerrainException("Custom terrain "+index+" not configured",index);
-                return mix.getMaterial(seed,x,y,z);
+            // The float overload delegates to the integer one after Math.round
+            // except for MESA and custom terrains. Use Java int subtraction.
+            const rounded=integer ? z : Math.max(-2147483648,Math.min(2147483647,Math.round(z)))|0;
+            const dz=(rounded-height)|0;
+            if (fixed) return dz>0 ? Material.AIR : declaredLayers()[dz===0 ? 0 : 1];
+            if (key==="GRASS_PATH") {
+                if (dz!==0) return Material.GRASS_BLOCK;
+                return platform===DefaultPlugin.JAVA_MCREGION || platform===DefaultPlugin.JAVA_ANVIL ||
+                    platform===DefaultPlugin.JAVA_ANVIL_1_15 ? Material.GRASS_PATH : Material.DIRT_PATH;
             }
-            // GRASS_PATH is the only built-in whose material depends on platform.
-            if (key==="GRASS_PATH" && Math.round(z)===height &&
-                    (platform===DefaultPlugin.JAVA_MCREGION || platform===DefaultPlugin.JAVA_ANVIL ||
-                     platform===DefaultPlugin.JAVA_ANVIL_1_15)) return Material.GRASS_PATH;
-            return stateMaterial(call("sampleTerrain",String(seed),[ordinal,x|0,y|0,z,height]));
+            const state=call("sampleTerrain",String(seed),[ordinal,x|0,y|0,key==="MESA" ? z : rounded,height]);
+            // RESOURCES and NETHERLIKE return active fluids. Named lookups
+            // alone collapse these states onto stationary legacy IDs 9 and 11.
+            if (state==="water[level=0]") return Material.WATER;
+            if (state==="lava[level=0]") return Material.LAVA;
+            return stateMaterial(state);
         }
         function colour(seed,x,y,z,height,platform,scheme,integer=Number.isInteger(z)) {
-            if (index>=0) {
-                const mix=customMaterials[index];
-                if (mix==null) return 0xff00ff;
-                if (mix.getColour()!=null) return mix.getColour();
-            }
+            if (helper) return helper.getColour(seed,x,y,z,height,scheme,integer);
             if (integer && key==="SNOW") return scheme.getColour(Material.SNOW);
             return scheme.getColour(sample(platform,seed,x,y,z,height,integer));
         }
         return Object.freeze({
             name: () => key, ordinal: () => ordinal, hashCode:()=>terrainHash(ordinal), toString: () => label,
-            getMaterial:sample, getColour:colour, getSurfaceObject,
+            getMaterial:sample, getColour:colour, getSurfaceObject, getAllMaterials,
             getDescription:()=>description, getIcon, getScaledIcon,
             "getMaterial(org.pepsoft.worldpainter.Platform,long,int,int,int,int)":(...args)=>sample(...args,true),
             "getMaterial(org.pepsoft.worldpainter.Platform,long,int,int,float,int)":(...args)=>sample(...args,false),
             "getColour(long,int,int,int,int,org.pepsoft.worldpainter.Platform,org.pepsoft.worldpainter.ColourScheme)":(...args)=>colour(...args,true),
             "getColour(long,int,int,float,int,org.pepsoft.worldpainter.Platform,org.pepsoft.worldpainter.ColourScheme)":(...args)=>colour(...args,false),
-            getName: () => index < 0 ? label : (customMaterials[index]?.getName() ?? label),
-            getDefaultBiome: () => index < 0 ? Number(biome) : customMaterials[index].getBiome(),
-            isConfigured: () => index < 0 || customMaterials[index] != null,
+            getName: () => helper ? helper.getName() : label,
+            getDefaultBiome: () => helper ? helper.getDefaultBiome() : Number(biome),
+            isConfigured: () => !helper || helper.isConfigured(),
             pick: Number(pick),
             isCustom: () => index >= 0,
             getCustomTerrainIndex() {
@@ -199,6 +242,84 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         if (!terrain) throw new RangeError("Invalid custom terrain index");
         return terrain;
     };
+
+    function visitLayerMaterials(layer,platform,visit) {
+        if (layer instanceof Bo2Layer) {
+            for (const object of layer.getObjectProvider().getAllObjects())
+                visit(object,object.getAllMaterials());
+        } else if (layer instanceof PlantLayer) {
+            for (const plant of layer.getConfiguredPlants().keySet())
+                visit(plant,plant.realise(plant.getMaxGrowth(),platform).getAllMaterials());
+        }
+    }
+    class MaterialUtils {
+        static gatherAllMaterials(world,platform) {
+            const result=new HashSet();
+            for (const mix of materialManager.getMaterials())
+                for (const row of mix.getRows()) result.add(row.material);
+            for (const dimension of world.getDimensions()) {
+                for (const layer of dimension.getAllLayers(true))
+                    visitLayerMaterials(layer,platform,(_,materials)=>result.addAll(materials));
+                dimension.visitTiles().andDo(tile=>{
+                    for (const terrain of tile.getAllTerrains()) result.addAll(terrain.getAllMaterials());
+                });
+                result.addAll(dimension.getSubsurfaceMaterial().getAllMaterials());
+            }
+            return result;
+        }
+        static gatherBlocksWithoutIds(world,platform) {
+            const result=new HashMap();
+            function record(name,description) {
+                if (!result.has(name)) result.set(name,new HashSet());
+                result.get(name).add(description);
+            }
+            function checkMix(mix,description) {
+                if (mix==null) return;
+                for (const {material} of mix.getRows())
+                    if (material.blockType===-1) record(material.name,description);
+            }
+            for (const mix of materialManager.getMaterials()) checkMix(mix,"custom material "+mix.getName());
+            for (const dimension of world.getDimensions()) {
+                const layers=dimension.getAllLayers(true);
+                layers.addAll(dimension.getMinimumLayers());
+                for (const layer of layers) {
+                    if (layer instanceof Bo2Layer || layer instanceof PlantLayer) {
+                        const byName=new Map(), kind=layer instanceof PlantLayer ? "plant" : "object";
+                        visitLayerMaterials(layer,platform,(object,materials)=>{
+                            for (const material of materials) {
+                                if (material.blockType!==-1) continue;
+                                if (!byName.has(material.name)) byName.set(material.name,[]);
+                                byName.get(material.name).push(object.getName());
+                            }
+                        });
+                        for (const [name,names] of byName) {
+                            const list=names.length<=3 ? names.join(", ") :
+                                names.slice(0,2).join(", ")+" and "+(names.length-2)+" more";
+                            record(name,kind+(names.length===1 ? " " : "s ")+list+" in layer "+layer.getName());
+                        }
+                    } else if (layer===builtins.get("Resources")) {
+                        const settings=dimension.getLayerSettings(layer);
+                        for (const material of settings.getMaterials()) {
+                            if (settings.getChance(material)<=0) continue;
+                            if (material.blockType===-1) record(material.name,"Resources layer");
+                            else if (material===Material.GOLD_ORE && dimension.getAnchor().dim===1)
+                                record(Material.NETHER_GOLD_ORE.name,"Resources layer");
+                        }
+                    } else if (layer instanceof UndergroundPocketsLayer) {
+                        checkMix(layer.getMaterial(),"Custom Underground Pockets layer "+layer.getName());
+                    } else if (layer instanceof GroundCoverLayer) {
+                        checkMix(layer.getMaterial(),"Custom Ground Cover layer "+layer.getName());
+                    } else if (layer instanceof tunnels.TunnelLayer) {
+                        const description="Custom Cave/Tunnel layer "+layer.getName();
+                        checkMix(layer.getFloorMaterial(),description);
+                        checkMix(layer.getRoofMaterial(),description);
+                        checkMix(layer.getWallMaterial(),description);
+                    }
+                }
+            }
+            return result;
+        }
+    }
     class Point {
         constructor(x=0,y=0) { this.x=Number(x); this.y=Number(y); }
         getX() { return this.x; }
@@ -5027,6 +5148,8 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         ["org.pepsoft.worldpainter.layers.bo2.Structure", Structure],
         ["org.pepsoft.worldpainter.plugins.CustomObjectManager", CustomObjectManager],
         ["org.pepsoft.worldpainter.Terrain", Terrain],
+        ["org.pepsoft.worldpainter.util.MaterialUtils",MaterialUtils],
+        ["org.pepsoft.worldpainter.CustomTerrainHelper",CustomTerrainHelper],
         ["org.pepsoft.worldpainter.MissingCustomTerrainException",MissingCustomTerrainException],
         ["org.pepsoft.worldpainter.Tile", Tile],
         ["org.pepsoft.worldpainter.Tile$Listener",events.TileListener],
@@ -5241,7 +5364,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     }
     for (const [name,type] of types) {
         if (type===Layer || type?.prototype instanceof Layer || type===Filter ||
-            type?.prototype instanceof Filter || type===FilterBuilder || type===LayerValue) {
+            type?.prototype instanceof Filter || type===FilterBuilder || type===LayerValue || type===CustomTerrainHelper || type===MaterialUtils) {
             Object.defineProperties(type,{
                 getName:{value:()=>name},
                 getSimpleName:{value:()=>name.split(/[.$]/).pop()},

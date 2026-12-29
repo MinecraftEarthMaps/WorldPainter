@@ -911,7 +911,13 @@ impl Host {
                 .map(|t| t.0)
                 .collect::<Vec<_>>())),
             "materialCatalog" => Ok(json!(include_str!("materials.tsv"))),
-            "terrainCatalog" => Ok(json!(include_str!("terrain.tsv"))),
+            "terrainCatalog" => {
+                let catalog = include_str!("terrain.tsv");
+                let layers: Vec<_> = catalog.lines().enumerate()
+                    .map(|(i, _)| wp_slope::terrain::Terrain(i as u8).fixed_layers())
+                    .collect();
+                Ok(json!([catalog, layers]))
+            }
             "listFiles" => {
                 let Ok(files) = fs::read_dir(string(&a[1])?) else {
                     return Ok(Value::Null);
