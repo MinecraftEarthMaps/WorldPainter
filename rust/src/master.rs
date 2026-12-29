@@ -162,7 +162,9 @@ impl Master {
                         continue;
                     }
                 }
-                let mut missing = 0;
+                // ScalingHelper starts from a fully themed factory tile. Complete
+                // this chunk before overlaying saved layers so a later theme
+                // sample cannot clear a BIT_PER_CHUNK painted by the overlay.
                 for u in cx * 16..cx * 16 + 16 {
                     for v in cy * 16..cy * 16 + 16 {
                         for &l in &old {
@@ -172,6 +174,31 @@ impl Master {
                         }
                         let x = (tx * 128 + u as i32) as f32 / 16.;
                         let y = (ty * 128 + v as i32) as f32 / 16.;
+                        let base = self
+                            .height
+                            .as_ref()
+                            .map_or_else(
+                                || d.height_at(x as i32, y as i32),
+                                |map| map.sample_scaled(x, y) as f32,
+                            )
+                            .clamp(min as f32, (max - 1) as f32);
+                        t.set_height(u, v, base);
+                        if self.lava {
+                            t.set_value(FLOOD_WITH_LAVA, u, v, 1);
+                        }
+                        self.theme.apply(&mut t, u, v, &mut rng);
+                    }
+                }
+                let mut missing = 0;
+                for u in cx * 16..cx * 16 + 16 {
+                    for v in cy * 16..cy * 16 + 16 {
+                        let x = (tx * 128 + u as i32) as f32 / 16.;
+                        let y = (ty * 128 + v as i32) as f32 / 16.;
+                        // Java casts scaled coordinates towards zero for discrete samples.
+                        let Some((src, i, j)) = d.at(x as i32, y as i32) else {
+                            missing += 1;
+                            continue;
+                        };
                         let local = |v: f32, origin: i32| {
                             let offset = if v == 0. { 0. } else { v.signum() * 0.5 };
                             (v - offset - origin as f32 + 2.).clamp(1., 10.)
@@ -179,20 +206,6 @@ impl Master {
                         let (a, b) = (local(x, x0), local(y, y0));
                         let h = heights.sample(a, b) as f32;
                         t.set_height(u, v, h);
-                        if self.lava {
-                            t.set_value(FLOOD_WITH_LAVA, u, v, 1);
-                        }
-                        // Java casts scaled coordinates towards zero for discrete samples.
-                        let src = d.at(x as i32, y as i32);
-                        let base = self.height.as_ref().map_or(h, |map| {
-                            (map.sample_scaled(x, y) as f32).clamp(min as f32, (max - 1) as f32)
-                        });
-                        self.theme
-                            .apply(&mut t, u, v, base, src.is_none(), &mut rng);
-                        let Some((src, i, j)) = src else {
-                            missing += 1;
-                            continue;
-                        };
                         t.set_water_level(u, v, src.water_level(i, j));
                         t.set_terrain(u, v, src.terrain(i, j));
                         for (l, grid) in &maps {

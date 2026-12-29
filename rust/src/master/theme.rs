@@ -149,26 +149,22 @@ impl Theme {
     pub fn contains(&self, l: Layer) -> bool {
         self.levels.iter().any(|(key, _)| *key == l)
     }
-    pub fn apply(&self, t: &mut Tile, u: usize, v: usize, h: f32, missing: bool, rng: &mut Random) {
+    pub fn apply(&self, t: &mut Tile, u: usize, v: usize, rng: &mut Random) {
         let max = self.min + self.terrain.len() as i32 - 1;
-        let z = ((h + 0.5).floor() as i32).clamp(self.min, max);
-        if missing {
-            t.set_height(u, v, h);
-            t.set_water_level(u, v, self.water);
-            let terrain = if self.beaches && (self.water - 2..=self.water + 1).contains(&z) {
-                Terrain::BEACHES
-            } else {
-                let mut a = z;
-                if let Some(noise) = &self.noise {
-                    for scale in [16.411, 4.099] {
-                        a = (a as f32 + noise.scaled(u as i32, v as i32, a, scale, scale) * 5.)
-                            as i32;
-                    }
+        let z = t.int_height(u, v).clamp(self.min, max);
+        t.set_water_level(u, v, self.water);
+        let terrain = if self.beaches && (self.water - 2..=self.water + 1).contains(&z) {
+            Terrain::BEACHES
+        } else {
+            let mut a = z;
+            if let Some(noise) = &self.noise {
+                for scale in [16.411, 4.099] {
+                    a = (a as f32 + noise.scaled(u as i32, v as i32, a, scale, scale) * 5.) as i32;
                 }
-                self.terrain[(a.clamp(self.min, max) - self.min) as usize]
-            };
-            t.set_terrain(u, v, terrain.0);
-        }
+            }
+            self.terrain[(a.clamp(self.min, max) - self.min) as usize]
+        };
+        t.set_terrain(u, v, terrain.0);
         for (l, values) in &self.levels {
             let level = values[(z - self.min) as usize];
             let value = match l.size {
