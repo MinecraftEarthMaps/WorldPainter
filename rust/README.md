@@ -48,8 +48,10 @@ Keep these entries separate from a real Java installation. MC Earth Maps
 checks for its bundled JAR files and prioritises a bundled Java executable
 over `JAVA_HOME`. Neither launch method overrides an existing bundled runtime.
 The native binary does not execute JARs or load a JVM. It exposes the supplied
-classpath as `java.class.path`, ignores the heap limit and uses the backend
-worker count for the Rust thread pool and the WorldPainter threads property.
+classpath as `java.class.path` and uses the backend worker count for the Rust
+thread pool and the WorldPainter threads property. The backend's `-Xmx` value
+limits each decoded TIFF raster. Total native process memory can exceed that
+value when multiple rasters and world tiles are in memory.
 The script receives the original arguments, working directory and environment.
 
 The backend command selects the bundled WPCore behaviour. Imports use terrain

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Native implementation of the WorldPainterSupport.finish script extension.
-use super::bitmap::Bitmap;
+use super::bitmap::{mask_runs, Bitmap};
 use std::path::Path;
 use wp_slope::{
     anvil::Result,
@@ -76,20 +76,33 @@ pub fn prepare(dir: &str, origin: [i32; 2]) -> Result<Finish> {
     })
 }
 
+const SURFACES: [T; 10] = [
+    T::STONE,
+    T::STONE,
+    T::STONE,
+    T::SANDSTONE,
+    T::DESERT,
+    T::MESA,
+    T::SAND,
+    T::GRAVEL,
+    T::CLAY,
+    T::STONE,
+];
+
+fn surface(land: i32) -> Result<Option<u8>> {
+    if land <= 0 {
+        return Ok(None);
+    }
+    Ok(Some(
+        SURFACES
+            .get(land as usize - 1)
+            .ok_or("invalid surface code")?
+            .0,
+    ))
+}
+
 impl Finish {
     pub fn next(&mut self) -> Result<Option<(i32, i32, Option<u8>, i32)>> {
-        const SURFACES: [T; 10] = [
-            T::STONE,
-            T::STONE,
-            T::STONE,
-            T::SANDSTONE,
-            T::DESERT,
-            T::MESA,
-            T::SAND,
-            T::GRAVEL,
-            T::CLAY,
-            T::STONE,
-        ];
         while self.y < self.surface.height as i32 && self.surface.width != 0 {
             let (x, y) = (self.x, self.y);
             self.x += 1;
@@ -102,16 +115,7 @@ impl Finish {
             if land <= 0 && code == 0 {
                 continue;
             }
-            let terrain = if land > 0 {
-                Some(
-                    SURFACES
-                        .get(land as usize - 1)
-                        .ok_or("invalid surface code")?
-                        .0,
-                )
-            } else {
-                None
-            };
+            let terrain = surface(land)?;
             return Ok(Some((
                 self.origin[0].wrapping_add(x),
                 self.origin[1].wrapping_add(y),
@@ -130,6 +134,47 @@ impl Finish {
         changes: &mut u64,
     ) -> Result<()> {
         let mut profiles = [None; 256];
+        // Resolve a tile once per nonempty span. Creating a profile mutates
+        // the world registry, so reacquire that tile after its first use.
+        if let Some(runs) = mask_runs([&self.surface, &self.beds], self.origin) {
+            for (wx, wy, [land, beds]) in runs {
+                let mut target = world
+                    .dimensions
+                    .get_mut(anchor)
+                    .ok_or("missing dimension")?
+                    .dimension
+                    .at_mut(wx, wy);
+                for (i, (&terrain, &code)) in land.iter().zip(beds).enumerate() {
+                    if let Some(ordinal) = surface(i32::from(terrain))? {
+                        if let Some((tile, u, v)) = &mut target {
+                            tile.set_terrain(*u + i, *v, ordinal);
+                            *changes += 1;
+                        }
+                    }
+                    if code == 0 {
+                        continue;
+                    }
+                    let slot = &mut profiles[usize::from(code)];
+                    let layer = if let Some(layer) = *slot {
+                        layer
+                    } else {
+                        let layer = profile(world, usize::from(code), sediment)?;
+                        *slot = Some(layer);
+                        target = world
+                            .dimensions
+                            .get_mut(anchor)
+                            .ok_or("missing dimension")?
+                            .dimension
+                            .at_mut(wx, wy);
+                        layer
+                    };
+                    if let Some((tile, u, v)) = &mut target {
+                        *changes += u64::from(tile.write_layer_value(layer, *u + i, *v, 1));
+                    }
+                }
+            }
+            return Ok(());
+        }
         let mut d = &mut world
             .dimensions
             .get_mut(anchor)

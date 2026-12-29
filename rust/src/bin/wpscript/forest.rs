@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Native ForestFloor.apply binding. Build actual WP layers so the usual
 //! exporters handle overlap, placement rules, rotations and region fixups.
-use super::bitmap::Bitmap;
+use super::bitmap::{mask_runs, Bitmap};
 use std::path::Path;
 use wp_slope::{
     anvil::Result,
     dimension::Dimension,
     terrain::Terrain as T,
-    tile::Layer,
+    tile::{Layer, Tile},
     world_io::{
         scripted::{GenericObject, Material, ObjectLayer, PlantSettings, Plants},
         World2,
@@ -281,6 +281,14 @@ pub fn prepare(world: &mut World2, dir: &str, origin: [i32; 2]) -> Result<Forest
     })
 }
 
+fn eligible(tile: &Tile, u: usize, v: usize) -> bool {
+    tile.water_level(u, v) <= tile.int_height(u, v)
+        && matches!(
+            T(tile.terrain(u, v)),
+            T::GRASS | T::BARE_GRASS | T::DIRT | T::PODZOL
+        )
+}
+
 impl Forest {
     // Sample the next eligible pixel only after the previous pixel's writes.
     // A script's tile listener can change terrain or water farther down the row.
@@ -302,12 +310,7 @@ impl Forest {
             let (tile, u, v) = d
                 .at(wx, wy)
                 .ok_or("NullPointerException: missing forest terrain")?;
-            if tile.water_level(u, v) <= tile.int_height(u, v)
-                && matches!(
-                    T(tile.terrain(u, v)),
-                    T::GRASS | T::BARE_GRASS | T::DIRT | T::PODZOL
-                )
-            {
+            if eligible(tile, u, v) {
                 return Ok(Some([wx, wy, g, r, p]));
             }
         }
@@ -315,35 +318,61 @@ impl Forest {
     }
 
     pub fn apply(&mut self, d: &mut Dimension, changes: &mut u64) -> Result<()> {
+        if let Some(runs) = mask_runs(self.masks.each_ref(), self.origin) {
+            for (wx, wy, [ground, props, plants]) in runs {
+                let (tile, u, v) = d
+                    .at_mut(wx, wy)
+                    .ok_or("NullPointerException: missing forest terrain")?;
+                for i in 0..ground.len() {
+                    let [g, r, p] = [ground[i], props[i], plants[i]];
+                    if g | r | p != 0 && eligible(tile, u + i, v) {
+                        self.paint(tile, u + i, v, [g, r, p].map(i32::from), changes)?;
+                    }
+                }
+            }
+            return Ok(());
+        }
         while let Some([wx, wy, g, r, p]) = self.next(d)? {
             let (tile, u, v) = d.at_mut(wx, wy).ok_or("missing forest tile")?;
-            let mut write = |layer, value| {
-                *changes += u64::from(tile.write_layer_value(layer, u, v, value));
-            };
-            if g > 0 {
-                write(
-                    *self
-                        .soils
-                        .get(g as usize - 1)
-                        .ok_or("invalid forest soil")?,
-                    1,
-                );
-            }
-            if r > 15 {
-                return Err("invalid forest detail intensity".into());
-            }
-            if r > 0 {
-                write(self.details, r as u8);
-            }
-            if p > 0 {
-                write(
-                    *self
-                        .flora
-                        .get(p as usize - 1)
-                        .ok_or("invalid forest flora")?,
-                    1,
-                );
-            }
+            self.paint(tile, u, v, [g, r, p], changes)?;
+        }
+        Ok(())
+    }
+
+    fn paint(
+        &self,
+        tile: &mut Tile,
+        u: usize,
+        v: usize,
+        [g, r, p]: [i32; 3],
+        changes: &mut u64,
+    ) -> Result<()> {
+        let mut write = |layer, value| {
+            *changes += u64::from(tile.write_layer_value(layer, u, v, value));
+        };
+        if g > 0 {
+            write(
+                *self
+                    .soils
+                    .get(g as usize - 1)
+                    .ok_or("invalid forest soil")?,
+                1,
+            );
+        }
+        if r > 15 {
+            return Err("invalid forest detail intensity".into());
+        }
+        if r > 0 {
+            write(self.details, r as u8);
+        }
+        if p > 0 {
+            write(
+                *self
+                    .flora
+                    .get(p as usize - 1)
+                    .ok_or("invalid forest flora")?,
+                1,
+            );
         }
         Ok(())
     }

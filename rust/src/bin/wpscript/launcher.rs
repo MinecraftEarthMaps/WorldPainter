@@ -6,12 +6,17 @@ use wp_slope::anvil::Result;
 
 struct Backend {
     threads: String,
+    heap_bytes: usize,
     classpath: String,
 }
 static BACKEND: OnceLock<Backend> = OnceLock::new();
 
 pub fn backend() -> bool {
     BACKEND.get().is_some()
+}
+
+pub fn raster_budget() -> Option<usize> {
+    BACKEND.get().map(|b| b.heap_bytes)
 }
 
 pub fn threads() -> Option<String> {
@@ -52,11 +57,14 @@ pub fn arguments() -> Result<Vec<String>> {
     };
     let positive =
         |s: &str| s.bytes().all(|b| b.is_ascii_digit()) && s.parse::<u32>().is_ok_and(|n| n > 0);
-    if !heap
+    let heap_bytes = heap
         .strip_prefix("-Xmx")
         .and_then(|s| s.strip_suffix('M'))
-        .is_some_and(positive)
-        || headless != "-Djava.awt.headless=true"
+        .filter(|s| positive(s))
+        .and_then(|s| s.parse::<usize>().ok())
+        .and_then(|mb| mb.checked_mul(1024 * 1024))
+        .ok_or("Invalid MC Earth Maps heap size")?;
+    if headless != "-Djava.awt.headless=true"
         || cp != "-cp"
         || main != "org.pepsoft.worldpainter.tools.ScriptingTool"
     {
@@ -69,6 +77,7 @@ pub fn arguments() -> Result<Vec<String>> {
     BACKEND
         .set(Backend {
             threads: threads.into(),
+            heap_bytes,
             classpath: classpath.clone(),
         })
         .map_err(|_| "ScriptingTool command already initialised")?;

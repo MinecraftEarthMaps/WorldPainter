@@ -17,6 +17,72 @@ pub struct Bitmap {
     pub alpha: bool,
 }
 
+/// Co-registered byte masks in scanline order. Each slice belongs to a
+/// single WorldPainter tile, even when the image starts at a negative offset.
+pub(super) fn mask_runs<const N: usize>(
+    masks: [&Bitmap; N],
+    [dx, dy]: [i32; 2],
+) -> Option<impl Iterator<Item = (i32, i32, [&[u8]; N])>> {
+    let (width, height) = (masks[0].width, masks[0].height);
+    let mut data: [&[u8]; N] = [&[]; N];
+    for (dst, mask) in data.iter_mut().zip(masks) {
+        let DecodingResult::U8(samples) = &mask.samples else {
+            return None;
+        };
+        if mask.stride != 1 || (mask.width, mask.height) != (width, height) {
+            return None;
+        }
+        *dst = samples;
+    }
+    let (mut x, mut y) = (0, 0);
+    Some(std::iter::from_fn(move || {
+        while y < height && width != 0 {
+            let (wx, wy) = (dx.wrapping_add(x as i32), dy.wrapping_add(y as i32));
+            let len = (width - x).min(128 - (wx as usize & 127));
+            let start = y * width + x;
+            let rows = data.map(|bytes| &bytes[start..start + len]);
+            x += len;
+            if x == width {
+                x = 0;
+                y += 1;
+            }
+            // Empty spans also skip copy-on-write tile access.
+            if rows.iter().any(|row| *row != &[0u8; 128][..len]) {
+                return Some((wx, wy, rows));
+            }
+        }
+        None
+    }))
+}
+
+// A single MC Earth Maps elevation grid can exceed the decoder's
+// 256 MiB default. Retain the strip, metadata and signed index limits.
+fn budget_tiff<R: std::io::Read + std::io::Seek>(
+    mut image: Decoder<R>,
+    w: u32,
+    h: u32,
+    bands: u16,
+) -> Result<Decoder<R>> {
+    let Some(budget) = super::launcher::raster_budget() else {
+        return Ok(image);
+    };
+    let pixels = u64::from(w) * u64::from(h);
+    if bands == 0 || pixels > i32::MAX as u64 / u64::from(bands) {
+        return Err("TIFF exceeds Java raster sample capacity".into());
+    }
+    // Packed sample masks expand to one byte per sample after decoding.
+    let bytes = image.image_buffer_layout()?.complete_len;
+    if bytes > budget || pixels * u64::from(bands) > budget as u64 {
+        return Err(format!("TIFF {w}x{h} exceeds the {budget}-byte raster budget").into());
+    }
+    let mut limits = tiff::decoder::Limits::default();
+    if bytes > limits.decoding_buffer_size {
+        limits.decoding_buffer_size = bytes;
+        image = image.with_limits(limits);
+    }
+    Ok(image)
+}
+
 impl Bitmap {
     pub fn load(file: &str, channel: Option<usize>) -> Result<Self> {
         Self::decode(reader(file)?, channel)
@@ -44,6 +110,7 @@ impl Bitmap {
                 let (w, h) = image.dimensions()?;
                 let color = image.colortype()?;
                 let bits = color.bit_depth();
+                let mut image = budget_tiff(image, w, h, color.num_samples())?;
                 let samples = match image.read_image()? {
                     DecodingResult::U8(raw) if bits < 8 => unpack(raw, w, bits)?,
                     DecodingResult::I32(raw) => {
