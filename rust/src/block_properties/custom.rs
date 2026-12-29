@@ -156,6 +156,17 @@ impl CustomMaterials {
                 u32::from_str_radix(colour, 16)?;
             }
             let props = Properties {
+                vertical: get("vertical_orientation_scheme").and_then(|v| {
+                    match v.to_ascii_lowercase().as_str() {
+                        "none" => Some("none"),
+                        "half" => Some("half"),
+                        "up" => Some("up"),
+                        "up_down" => Some("up_down"),
+                        "type" => Some("type"),
+                        "vertical_direction" => Some("vertical_direction"),
+                        _ => None,
+                    }
+                }),
                 horizontal: get("horizontal_orientation_schemes").map(|v| {
                     match v.trim().to_ascii_lowercase().as_str() {
                         "cardinal_directions" => "north",

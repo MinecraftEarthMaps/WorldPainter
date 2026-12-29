@@ -35,7 +35,11 @@ impl InvertedWorld {
     fn extend(&mut self, palette: &mut NamedPalette) -> Result<()> {
         for i in self.materials.len()..palette.state_count() {
             let id = i as MaterialId;
-            let inverted = match crate::ceiling::inversion(palette.state(id), palette.numbered()) {
+            let inverted = match crate::ceiling::inversion(
+                palette.state(id),
+                palette.numbered(),
+                palette.properties(id).vertical,
+            ) {
                 Some(state) => palette.intern(&state)?,
                 None => id,
             };

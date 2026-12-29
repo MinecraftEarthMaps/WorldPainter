@@ -21,12 +21,15 @@ pub struct Ceiling<'a> {
 /// Material.invert only enables a legacy scheme when the opposite state
 /// can be written by the target platform. Keep the original palette ID
 /// for unchanged states, including distinct flowing and stationary fluids.
-pub(crate) fn inversion(state: &str, numbered: bool) -> Option<String> {
+pub(crate) fn inversion(state: &str, numbered: bool, scheme: Option<&str>) -> Option<String> {
     let Some((name, fields)) = state.split_once('[') else {
         return None;
     };
     let mut fields: Vec<_> = fields.trim_end_matches(']').split(',').collect();
     let find = |key: &str, values: &[&str]| {
+        if scheme.is_some_and(|s| s != key && !(s == "up_down" && matches!(key, "up" | "down"))) {
+            return None;
+        }
         fields.iter().position(|field| {
             field
                 .split_once('=')
@@ -81,7 +84,11 @@ fn translate(
 ) -> Result<()> {
     for i in table.len()..from.state_count() {
         let original = from.state(i as MaterialId);
-        if let Some(target) = inversion(original, to.numbered()) {
+        if let Some(target) = inversion(
+            original,
+            to.numbered(),
+            from.properties(i as MaterialId).vertical,
+        ) {
             table.push(to.intern(&target)?);
         } else if to.numbered() && from.numbered() && from.numbers()[i].is_some() {
             table.push(to.exact_number(from.numbers()[i].unwrap())?);
