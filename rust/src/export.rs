@@ -99,21 +99,19 @@ fn region_order(
     edges: &crate::border::Edges,
     walls: &BTreeSet<Coordinates>,
 ) -> Vec<Coordinates> {
-    let mut regions = d
-        .coords()
-        .chain(ceiling.into_iter().flat_map(|c| c.coords()))
-        .filter(|t| selection.is_none_or(|s| s.contains(t)))
-        .map(|(x, y)| (x >> 2, y >> 2))
-        .chain(
-            edges
-                .tiles
-                .iter()
-                .chain(walls)
-                .map(|&(x, y)| (x >> 2, y >> 2)),
-        )
-        .collect::<HashSet<_>>()
-        .into_iter()
-        .collect::<Vec<_>>();
+    let region = |(x, y): Coordinates| (x >> 2, y >> 2);
+    // AbstractWorldExporter schedules selected tiles directly, including empty
+    // neighbours. Avoid expanding all master tiles for a partial export.
+    let targets: HashSet<_> = if let Some(tiles) = selection {
+        tiles.iter().copied().map(region).collect()
+    } else {
+        d.coords()
+            .chain(ceiling.into_iter().flat_map(|c| c.coords()))
+            .chain(edges.tiles.iter().chain(walls).copied())
+            .map(region)
+            .collect()
+    };
+    let mut regions: Vec<_> = targets.into_iter().collect();
     if let Some(first) = regions.iter().map(|p| p.1).min() {
         // Interleave the first two rows so neighbouring regions are ready for fixups.
         regions.sort_unstable_by_key(|&(x, z)| {
