@@ -14,7 +14,8 @@ pub(super) enum Heights {
     Shelving(Box<Self>, f64, f64),
     Slope(Box<Self>, f64),
     Displacement(Box<Self>, Box<Self>, Box<Self>),
-    Transform(Box<Self>, [i32; 2], [f64; 2], f64),
+    Translate(Box<Self>, [i32; 2]),
+    Transform(Box<Self>, [[f64; 3]; 2]),
     Bicubic(Box<Self>, [i32; 2], bool),
     Product(Box<Self>, Box<Self>),
     Constant(f64),
@@ -104,12 +105,32 @@ impl Heights {
             )),
             "SlopeHeightMap" => Some(Self::Slope(child(0)?, s.real(h, "verticalScaling", 1.))),
             "DisplacementHeightMap" => Some(Self::Displacement(child(0)?, child(1)?, child(2)?)),
-            "TransformingHeightMap" => Some(Self::Transform(
-                child(0)?,
-                [num("offsetX"), num("offsetY")],
-                ["scaleX", "scaleY"].map(|k| (1f32 / s.real(h, k, 1.) as f32) as f64),
-                -s.real(h, "rotation", 0.),
-            )),
+            "TransformingHeightMap" => {
+                let offsets = [num("offsetX"), num("offsetY")];
+                let transform = s.reference(h, "transform");
+                let [sx, sy] =
+                    ["scaleX", "scaleY"].map(|k| f64::from(1f32 / s.real(h, k, 1.) as f32));
+                let angle = -s.real(h, "rotation", 0.);
+                if num("translateOnly") != 0
+                    || (transform == Handle::default() && sx == 1. && sy == 1. && angle == 0.)
+                {
+                    return Some(Self::Translate(child(0)?, offsets));
+                }
+                // Point2D.Float is transformed by the saved java.awt.geom
+                // matrix. Reconstruct it only for streams lacking the matrix.
+                let matrix = if s.class_name(transform) == Some("java.awt.geom.AffineTransform") {
+                    [["m00", "m01", "m02"], ["m10", "m11", "m12"]]
+                        .map(|row| row.map(|field| s.real(transform, field, 0.)))
+                } else {
+                    let (sin, cos) = angle.sin_cos();
+                    let [dx, dy] = offsets.map(|n| f64::from(n.wrapping_neg()));
+                    [
+                        [sx * cos, -sx * sin, sx * dx],
+                        [sy * sin, sy * cos, sy * dy],
+                    ]
+                };
+                Some(Self::Transform(child(0)?, matrix))
+            }
             "BicubicHeightMap" => {
                 let size = [num("width"), num("height")];
                 let repeat = num("repeat") != 0;
@@ -153,9 +174,10 @@ impl Heights {
             Self::Mandelbrot => [0., 255.],
             Self::Slope(..) => [0., 90.],
             Self::Banded(..) => [0., 1.],
-            Self::Transform(base, ..) | Self::Bicubic(base, ..) | Self::Displacement(base, ..) => {
-                base.range()
-            }
+            Self::Translate(base, ..)
+            | Self::Transform(base, ..)
+            | Self::Bicubic(base, ..)
+            | Self::Displacement(base, ..) => base.range(),
             Self::Shelving(base, period, strength) => {
                 // ShelvingHeightMap returns just its transformed upper bound.
                 let h = base.range()[1];
@@ -263,18 +285,17 @@ impl Heights {
                     .tan()
                     .to_degrees()
             }
-            Self::Transform(base, [ox, oy], [sx, sy], rotation) => {
-                if *sx == 1. && *sy == 1. && *rotation == 0. {
-                    if integer {
-                        return base
-                            .sample((x as i32).wrapping_sub(*ox), (y as i32).wrapping_sub(*oy));
-                    }
-                    return point(base, u - *ox as f32, v - *oy as f32);
+            Self::Translate(base, [ox, oy]) => {
+                if integer {
+                    base.sample((x as i32).wrapping_sub(*ox), (y as i32).wrapping_sub(*oy))
+                } else {
+                    point(base, u - *ox as f32, v - *oy as f32)
                 }
-                let (sin, cos) = rotation.sin_cos();
-                let tx = sx * cos * u as f64 - sx * sin * v as f64 - sx * (*ox as f64);
-                let ty = sy * sin * u as f64 + sy * cos * v as f64 - sy * (*oy as f64);
-                point(base, tx as f32, ty as f32)
+            }
+            Self::Transform(base, matrix) => {
+                let [tx, ty] =
+                    matrix.map(|[a, b, c]| (a * f64::from(u) + b * f64::from(v) + c) as f32);
+                point(base, tx, ty)
             }
             Self::Bicubic(base, [w, h], repeat) => {
                 if integer {
