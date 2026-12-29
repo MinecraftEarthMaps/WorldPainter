@@ -104,7 +104,7 @@ impl Carve {
             if let Some(id) = r.block(x, y, z) {
                 let props = p.properties(id);
                 if !props.empty && !props.insubstantial {
-                    r.set_block(x, y, z, block);
+                    r.set_block(x, y, z, p.stored(block));
                 }
             }
         };
@@ -176,7 +176,7 @@ impl Carve {
                 self.fill.sample(x, y, z as f32)
             };
             if z < chunk.write_limit() {
-                chunk.columns[idx][(z - chunk.min) as usize] = block;
+                chunk.columns[idx][(z - chunk.min) as usize] = p.stored(block);
             }
             if let Some(b) = id {
                 shape.set_biome(chunk, x, y, z, b)?;
@@ -186,7 +186,7 @@ impl Carve {
             chunk.columns[idx][0] = if water > floor {
                 stationary
             } else {
-                self.fill.sample(x, y, floor as f32)
+                p.stored(self.fill.sample(x, y, floor as f32))
             };
         }
         Ok(())

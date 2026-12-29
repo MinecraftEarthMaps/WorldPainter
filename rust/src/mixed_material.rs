@@ -29,6 +29,64 @@ impl Stream {
             _ => default,
         }
     }
+    fn mixed_mode(&self, h: Handle, count: usize) -> &str {
+        self.string_field(h, "mode").unwrap_or(if count == 1 {
+            "SIMPLE"
+        } else if self.int(h, "noise", 0) != 0 {
+            "NOISE"
+        } else {
+            "BLOBS"
+        })
+    }
+    // MixedMaterialManager.register compares pre-UUID materials by settings.
+    // NoiseSettings.equals excludes seed. Row.equals uses floatToIntBits.
+    pub(crate) fn same_material_settings(&self, a: Handle, b: Handle) -> Result<bool> {
+        let scale = |h| {
+            let f = self.real(h, "scale", 1.) as f32;
+            if f.is_nan() {
+                f32::NAN.to_bits()
+            } else {
+                f.to_bits()
+            }
+        };
+        let variation = |h| {
+            let v = self.reference(h, "variation");
+            (v != Handle::default()).then(|| {
+                (
+                    self.int(v, "range", 0),
+                    self.int(v, "roughness", 0),
+                    scale(v),
+                )
+            })
+        };
+        if ["biome", "repeat"]
+            .iter()
+            .any(|k| self.int(a, k, 0) != self.int(b, k, 0))
+            || ["scale", "layerXSlope", "layerYSlope"]
+                .iter()
+                .any(|k| self.real(a, k, 0.) != self.real(b, k, 0.))
+            || variation(a) != variation(b)
+        {
+            return Ok(false);
+        }
+        let rows = |h| self.elements(self.reference(h, "rows")).collect::<Vec<_>>();
+        let (left, right) = (rows(a), rows(b));
+        if left.len() != right.len()
+            || self.mixed_mode(a, left.len()) != self.mixed_mode(b, right.len())
+        {
+            return Ok(false);
+        }
+        for (x, y) in left.into_iter().zip(right) {
+            if self.int(x, "occurrence", 0) != self.int(y, "occurrence", 0)
+                || scale(x) != scale(y)
+                || self.material_state(self.reference(x, "material"))?
+                    != self.material_state(self.reference(y, "material"))?
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
     pub fn custom_terrains(&self, world: Handle) -> impl Iterator<Item = (Terrain, Handle)> + '_ {
         // World2 version zero used a sparse Material[] with the same slot
         // indices. Keep the empty slots when resolving the terrain ordinal.
@@ -155,13 +213,7 @@ impl MixedMaterial {
                 scale: s.real(row, "scale", 1.) as f32,
             });
         }
-        let mode = s.string_field(h, "mode").unwrap_or(if rows.len() == 1 {
-            "SIMPLE"
-        } else if s.int(h, "noise", 0) != 0 {
-            "NOISE"
-        } else {
-            "BLOBS"
-        });
+        let mode = s.mixed_mode(h, rows.len());
         if mode == "SIMPLE" && rows.len() == 1 {
             return Ok(Self(Mode::Simple(rows[0].material)));
         }
@@ -190,10 +242,14 @@ impl MixedMaterial {
             "NOISE" => {
                 // One stream per MixedMaterial. Worker copies must not repeat
                 // the same random pattern at every region boundary.
-                Ok(Self(Mode::Noise(
-                    pattern,
-                    Arc::new(Mutex::new(Random::unseeded())),
-                )))
+                let rng = s
+                    .material_noise
+                    .lock()
+                    .map_err(|_| "material registry poisoned")?
+                    .entry(h)
+                    .or_insert_with(|| Arc::new(Mutex::new(Random::unseeded())))
+                    .clone();
+                Ok(Self(Mode::Noise(pattern, rng)))
             }
             "LAYERED" => {
                 let repeat = s.int(h, "repeat", 0) != 0;

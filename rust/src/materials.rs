@@ -16,6 +16,7 @@ pub struct NamedPalette {
     pub(crate) definitions: Arc<CustomMaterials>,
     numbers: Option<Vec<Option<u16>>>,
     exact_ids: HashMap<u16, MaterialId>,
+    region_storage: Option<Vec<MaterialId>>,
     raised: HashMap<MaterialId, MaterialId>,
     seed: i64,
     legacy_path: bool,
@@ -91,6 +92,7 @@ impl NamedPalette {
             numbers: None,
             legacy_path: false,
             exact_ids: HashMap::new(),
+            region_storage: None,
             raised: HashMap::new(),
             seed,
             properties: states.iter().map(|s| definitions.resolve(s)).collect(),
@@ -116,6 +118,10 @@ impl NamedPalette {
         self.legacy_path = version <= 2230;
         if version > 1343 {
             return;
+        }
+        // Platform selection precedes project materials. All built-ins fit in a byte.
+        if version == 0 {
+            self.region_storage = Some((0..self.states.len()).map(|i| i as MaterialId).collect());
         }
         self.numbers = Some(
             self.states
@@ -155,6 +161,7 @@ impl NamedPalette {
             self.states.push(self.states[base].clone());
             self.properties.push(self.properties[base]);
             self.numbers.as_mut().unwrap().push(Some(combined));
+            self.register_storage(id)?;
         }
         self.exact_ids.insert(combined, id);
         Ok(id)
@@ -197,7 +204,20 @@ impl NamedPalette {
         self.properties.push(self.definitions.resolve(state));
         self.states.push(state.to_owned());
         self.ids.insert(state.to_owned(), id);
+        self.register_storage(id)?;
         Ok(id)
+    }
+    // MCRegionChunk.setBlockType casts to byte. Keep the source intact for
+    // comparisons and rotations, then use the read-back identity on placement.
+    fn register_storage(&mut self, id: MaterialId) -> Result<()> {
+        if let Some(storage) = &mut self.region_storage {
+            storage.push(id);
+            if let Some(n) = self.numbers()[id as usize].filter(|&n| n > 0xfff) {
+                let stored = self.exact_number(n & 0xfff)?;
+                self.region_storage.as_mut().unwrap()[id as usize] = stored;
+            }
+        }
+        Ok(())
     }
     pub fn properties(&self, id: MaterialId) -> Properties {
         self.properties[id as usize]
@@ -332,6 +352,11 @@ impl NamedPalette {
 }
 
 impl TerrainPalette for NamedPalette {
+    fn stored(&self, id: MaterialId) -> MaterialId {
+        self.region_storage
+            .as_ref()
+            .map_or(id, |ids| ids[id as usize])
+    }
     fn cover_layers(&mut self, id: MaterialId, layers: u8) -> Result<MaterialId> {
         if self.numbered() {
             // GroundCoverLayerExporter replaces the entire legacy data nibble.

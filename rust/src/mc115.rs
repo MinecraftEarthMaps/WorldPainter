@@ -257,6 +257,12 @@ pub(crate) fn level_settings(
             let options = if platform_version <= 1343 {
                 Value::String(flat.legacy_string())
             } else {
+                if flat.layers.is_empty() {
+                    crate::jnbt::EmptyList::compounds(
+                        empty_lists,
+                        &["Data", "generatorOptions", "layers"],
+                    );
+                }
                 flat.compound()
             };
             data.insert("generatorOptions".into(), options);

@@ -385,11 +385,11 @@ impl FirstPassLayerExporter for ResourcesExporter {
                             >= deposit.threshold[intensity]
                         {
                             let block = &mut column[(y - chunk.min) as usize];
-                            *block = if palette.properties(*block).deepslate {
+                            *block = palette.stored(if palette.properties(*block).deepslate {
                                 deposit.deep
                             } else {
                                 deposit.normal
-                            };
+                            });
                             break;
                         }
                     }

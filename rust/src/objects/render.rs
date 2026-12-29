@@ -215,12 +215,12 @@ impl Renderer<'_> {
                     }
                     if self.p.properties(other).connecting {
                         let updated = self.p.with_property(other, reverse, "true")?;
-                        self.region.set_block(u, v, z, updated);
+                        self.region.set_block(u, v, z, self.p.stored(updated));
                     }
                 }
             }
         }
-        self.region.set_block(x, y, z, id);
+        self.region.set_block(x, y, z, self.p.stored(id));
         Ok(())
     }
     pub fn render(&mut self, o: &Object, place: Placement) -> Result<()> {

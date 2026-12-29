@@ -32,6 +32,9 @@ pub struct Materials {
 
 /// A terrain palette owns the platform-specific states and procedural materials.
 pub trait TerrainPalette {
+    fn stored(&self, id: MaterialId) -> MaterialId {
+        id
+    }
     fn materials(&self) -> Materials;
     fn properties(&self, id: MaterialId) -> crate::block_properties::Properties;
     fn with_property(&mut self, id: MaterialId, key: &str, value: &str) -> Result<MaterialId>;
@@ -161,10 +164,10 @@ impl Chunk {
                 let existing = &mut col[(y - self.min) as usize + dy];
                 if palette.properties(*existing).water {
                     if let Some(submerged) = palette.submerged(id)? {
-                        *existing = submerged;
+                        *existing = palette.stored(submerged);
                     }
                 } else {
-                    *existing = id;
+                    *existing = palette.stored(id);
                 }
             }
         }
@@ -414,7 +417,7 @@ impl<'a> WorldPainterChunkFactory<'a> {
                     },
                 )?;
                 if z < limit {
-                    col[(z - min) as usize] = id;
+                    col[(z - min) as usize] = palette.stored(id);
                 }
             }
         }
@@ -445,7 +448,7 @@ impl<'a> WorldPainterChunkFactory<'a> {
                 }
             };
             if z < limit {
-                col[(z - min) as usize] = block;
+                col[(z - min) as usize] = palette.stored(block);
             }
         }
         if !only_solid && !lava && (min..max).contains(&h) {

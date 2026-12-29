@@ -221,7 +221,7 @@ impl SecondPassLayerExporter for Cliff {
                                 surface: z - 1,
                             },
                         )?;
-                        r.set_block(a, b, z - 1, id);
+                        r.set_block(a, b, z - 1, p.stored(id));
                     }
                 }
             }

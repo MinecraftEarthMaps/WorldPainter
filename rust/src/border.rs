@@ -245,7 +245,7 @@ impl Edges {
                         col[(y - min) as usize] = if y == min && !d.bottomless {
                             ids.bedrock
                         } else if y <= surface {
-                            p.material_at_seed(
+                            let id = p.material_at_seed(
                                 d.seed(),
                                 Sample {
                                     terrain: if y <= sub {
@@ -258,7 +258,8 @@ impl Edges {
                                     z: y as f32,
                                     surface,
                                 },
-                            )?
+                            )?;
+                            p.stored(id)
                         } else if y <= b.level {
                             fluid
                         } else {

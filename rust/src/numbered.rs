@@ -206,9 +206,6 @@ fn region_chunk(c: &Chunk, ids: &[Option<u16>], p: &NamedPalette) -> Result<Valu
                 let state = col[y as usize * 16 + j];
                 let n = ids[state as usize]
                     .ok_or_else(|| format!("no numeric block ID for {}", p.state(state)))?;
-                if n >> 4 > 255 {
-                    return Err(format!("MCRegion block ID {} exceeds eight bits", n >> 4).into());
-                }
                 blocks[base + j] = (n >> 4) as i8;
                 put(&mut data, base + j, n);
                 let idx = j * 128 + i / 2;
@@ -218,7 +215,7 @@ fn region_chunk(c: &Chunk, ids: &[Option<u16>], p: &NamedPalette) -> Result<Valu
             }
         }
     }
-    let heights = ByteArray::new(c.heights.iter().map(|&h| h.clamp(0, 255) as i8).collect());
+    let heights = ByteArray::new(c.heights.iter().map(|&h| h.min(255) as i8).collect());
     let ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_millis() as i64;
@@ -237,10 +234,11 @@ pub(crate) fn height_files(path: &Path, max: i32) -> Result<()> {
         return Err("invalid MCRegion build height".into());
     }
     let exp = max.ilog2();
+    let date = chrono::Utc::now().format("%a %b %d %T UTC %Y").to_string();
     std::fs::write(
         path.join("maxheight.txt"),
-        format!("#DynamicHeight Save Format 2\nheight={exp}\n"),
+        format!("#DynamicHeight Save Format 2\n#{date}\nheight={exp}\n"),
     )?;
-    std::fs::write(path.join("Height.txt"),format!("#HeightMod 1.5\nheight={exp}\nversion=1\nmidheight={max}.0\nwaterlevel={}.0\ngenheight={max}.0\n",max/2-2))?;
+    std::fs::write(path.join("Height.txt"),format!("#HeightMod 1.5\n#{date}\nheight={exp}\nversion=1\nmidheight={max}.0\nwaterlevel={}.0\ngenheight={max}.0\n",max/2-2))?;
     Ok(())
 }

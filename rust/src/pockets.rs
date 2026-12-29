@@ -181,7 +181,7 @@ impl FirstPassLayerExporter for Pockets {
                             )?,
                         };
                         if z < c.write_limit() {
-                            c.columns[idx][(z - c.min) as usize] = block;
+                            c.columns[idx][(z - c.min) as usize] = p.stored(block);
                         }
                     }
                 }

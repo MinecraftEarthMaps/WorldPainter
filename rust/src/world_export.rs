@@ -347,26 +347,29 @@ impl World2 {
                 .unwrap_or((default_generator, seed, Handle::default()));
             // The dimension type identifies the destination. JavaLevel selects
             // both noise settings and biome source from the generator itself.
+            let path: &[&str] = if version == MC_26_1 {
+                &["data", "dimensions", key, "generator"]
+            } else {
+                &["Data", "WorldGenSettings", "dimensions", key, "generator"]
+            };
             let (preset, settings) = match kind {
                 "CUSTOM"
                     if s.class_name(s.reference(generator, "settings"))
                         == Some("org.jnbt.CompoundTag") =>
                 {
-                    let path: &[&str] = if version == MC_26_1 {
-                        &["data", "dimensions", key, "generator"]
-                    } else {
-                        &["Data", "WorldGenSettings", "dimensions", key, "generator"]
-                    };
                     let custom =
                         s.nbt_at(s.reference(generator, "settings"), path, &mut empty_lists)?;
                     dims.insert(key.to_owned(), nbt!({"type":key,"generator":custom}));
                     continue;
                 }
                 "FLAT" => {
-                    dims.insert(
-                        key.to_owned(),
-                        crate::superflat::Preset::load(self, generator, version)?.dimension(key),
-                    );
+                    let flat = crate::superflat::Preset::load(self, generator, version)?;
+                    if flat.layers.is_empty() {
+                        let mut layers = path.to_vec();
+                        layers.extend(["settings", "layers"]);
+                        crate::jnbt::EmptyList::compounds(&mut empty_lists, &layers);
+                    }
+                    dims.insert(key.to_owned(), flat.dimension(key));
                     continue;
                 }
                 "LARGE_BIOMES" => ("minecraft:overworld", "minecraft:large_biomes"),

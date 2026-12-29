@@ -3,7 +3,11 @@
 //! indices, so cyclic World2/Dimension references never require recursive copies.
 mod collections;
 use crate::anvil::Result;
-use std::{collections::BTreeMap, io::Read, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    io::Read,
+    sync::{Arc, Mutex},
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Handle(usize);
@@ -70,12 +74,18 @@ impl Node {
 pub struct Stream {
     nodes: Vec<Node>,
     pub roots: Vec<Handle>,
+    materials: Vec<Handle>,
+    material_ids: HashMap<(i64, i64), usize>,
+    pub(crate) material_noise: Mutex<HashMap<Handle, Arc<Mutex<crate::random::Random>>>>,
 }
 impl Stream {
     pub fn read(input: impl Read) -> Result<Self> {
         let mut stream = Self {
             nodes: vec![Node::Null],
             roots: vec![],
+            materials: Vec::new(),
+            material_ids: HashMap::new(),
+            material_noise: Mutex::default(),
         };
         stream.roots = stream.read_part(input)?;
         Ok(stream)
@@ -88,6 +98,7 @@ impl Stream {
         if header != [0xac, 0xed, 0, 5] {
             return Err("invalid Java serialization header".into());
         }
+        let start = self.nodes.len();
         let mut parser = Parser {
             input,
             nodes: std::mem::take(&mut self.nodes),
@@ -104,21 +115,73 @@ impl Stream {
             roots.push(parser.content(token[0])?);
         }
         self.nodes = parser.nodes;
+        self.resolve_materials(start, &mut roots)?;
         Ok(roots)
+    }
+    // MixedMaterial.readResolve registers the first instance of each UUID.
+    // Separate ZIP streams have independent wire handles but one registry.
+    fn resolve_materials(&mut self, start: usize, roots: &mut [Handle]) -> Result<()> {
+        let mut aliases = HashMap::new();
+        for h in (start..self.nodes.len()).map(Handle) {
+            if !matches!(self.node(h), Node::Object { .. })
+                || self.class_name(h) != Some("org.pepsoft.worldpainter.MixedMaterial")
+            {
+                continue;
+            }
+            let id = self.reference(h, "id");
+            let uuid = self
+                .number(id, "mostSigBits")
+                .zip(self.number(id, "leastSigBits"));
+            let existing = if let Some(key) = uuid {
+                self.material_ids.get(&key).map(|&i| self.materials[i])
+            } else {
+                let mut found = None;
+                for &other in &self.materials {
+                    if self.same_material_settings(h, other)? {
+                        found = Some(other);
+                        break;
+                    }
+                }
+                found
+            };
+            if let Some(original) = existing {
+                aliases.insert(h, original);
+            } else {
+                if let Some(key) = uuid {
+                    self.material_ids.insert(key, self.materials.len());
+                }
+                self.materials.push(h);
+            }
+        }
+        if !aliases.is_empty() {
+            let resolve = |h: &mut Handle| {
+                if let Some(&original) = aliases.get(h) {
+                    *h = original;
+                }
+            };
+            for node in &mut self.nodes[start..] {
+                node.visit_handles(resolve);
+            }
+            roots.iter_mut().for_each(resolve);
+        }
+        Ok(())
     }
     pub(crate) fn checkpoint(&self) -> usize {
         self.nodes.len()
     }
 
     /// A ZIP entry is a separate ObjectOutputStream. Earlier entries
-    /// cannot refer to it, so only newly registered layer handles escape
+    /// cannot refer to it, so newly registered layers and mixed materials escape
     /// after the region's tile buffers have been decoded.
     pub(crate) fn retain_part<'a>(
-        &mut self,
+        &'a mut self,
         start: usize,
         roots: impl Iterator<Item = &'a mut Handle>,
     ) {
-        let roots: Vec<_> = roots.filter(|h| h.0 >= start).collect();
+        let roots: Vec<_> = roots
+            .chain(self.materials.iter_mut())
+            .filter(|h| h.0 >= start)
+            .collect();
         if roots.is_empty() {
             self.nodes.truncate(start);
             return;

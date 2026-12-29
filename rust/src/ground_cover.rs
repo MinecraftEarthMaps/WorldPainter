@@ -164,7 +164,7 @@ impl GroundCover {
             if self.thickness < 0
                 || !m.empty && (!m.very_insubstantial || props.empty || props.insubstantial)
             {
-                r.set_block(x, y, a, mat);
+                r.set_block(x, y, a, p.stored(mat));
             }
         }
     }
@@ -264,7 +264,7 @@ impl FirstPassLayerExporter for GroundCover {
                         let z = h - dy;
                         let old = &mut col[(z - c.min) as usize];
                         if !p.properties(*old).empty {
-                            *old = self.material.sample(x, y, (z + offset) as f32);
+                            *old = p.stored(self.material.sample(x, y, (z + offset) as f32));
                         }
                     }
                 } else {
@@ -287,13 +287,14 @@ impl FirstPassLayerExporter for GroundCover {
                                 || existing.empty
                                 || existing.insubstantial)
                         {
-                            *old = if self.smooth && eighths < 8 {
+                            let mat = if self.smooth && eighths < 8 {
                                 p.cover_layers(id, eighths as u8)?
                             } else if self.smooth && id == self.full_snow {
                                 self.snow_block
                             } else {
                                 id
                             };
+                            *old = p.stored(mat);
                         }
                         eighths -= 8;
                     }

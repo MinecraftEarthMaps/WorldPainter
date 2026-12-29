@@ -22,6 +22,20 @@ pub(crate) struct EmptyList {
     kind: i8,
 }
 
+impl EmptyList {
+    pub(crate) fn compounds(types: &mut Vec<Self>, path: &[&str]) {
+        let path: Vec<_> = path.iter().map(|s| s.to_string()).collect();
+        let index = types.partition_point(|v| v.path < path);
+        types.insert(
+            index,
+            Self {
+                path,
+                kind: Tag::Compound as i8,
+            },
+        );
+    }
+}
+
 impl From<Value> for TypedTag {
     fn from(value: Value) -> Self {
         Self {
