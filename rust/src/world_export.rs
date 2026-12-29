@@ -31,6 +31,7 @@ impl World2 {
             .string_field(s.reference(self.source, "platform"), "id")
             .unwrap_or("unknown");
         Ok(match platform {
+            "org.pepsoft.anvil" => 1343,
             // DefaultPlugin retains the original 1.13 id for the 1.15-1.16 platform.
             "org.pepsoft.anvil.1.13" => 2230,
             "org.pepsoft.anvil.1.17" => 2724,
@@ -130,8 +131,8 @@ impl World2 {
         if surface.dimension.build_limits().1 == 256 {
             data.remove("MapHeight");
         }
-        if version == 2230 {
-            crate::mc115::level_settings(data, self, surface)?;
+        if version <= 2230 {
+            crate::mc115::level_settings(data, self, surface, version)?;
             return Ok(root);
         }
         let mut dims = std::collections::HashMap::new();
@@ -264,7 +265,8 @@ impl World2 {
         let h = project.source;
         let mut factory = WorldPainterChunkFactory::new(d);
         let version = self.export_version()?;
-        factory.supports_population = version >= 2860;
+        factory.supports_population = version >= 2860 || version <= 1343;
+        factory.numbered_biomes = version == 1343;
         factory.column_biomes = version == 2230;
         factory.top_relative = s.string_field(h, "topLayerAnchor") == Some("TERRAIN");
         factory.subsurface_relative = s.string_field(h, "subsurfaceLayerAnchor") == Some("TERRAIN");
@@ -430,8 +432,9 @@ impl World2 {
             };
             let post = crate::post_process::PostProcessor::load(s, h)
                 .with_skipped_leaves(options.skips(Step::Leaves));
-            let properties =
-                crate::lighting::BlockPropertiesCalculator::load(s, h).with_settings(options);
+            let properties = crate::lighting::BlockPropertiesCalculator::load(s, h)
+                .numbered(version <= 1343)
+                .with_settings(options);
             let stats = export_with_ceiling(
                 &mut factory,
                 (!options.tiles.is_empty()).then_some(&options.tiles),
@@ -441,7 +444,9 @@ impl World2 {
                 |region, p| {
                     post.apply(region, p)?;
                     properties.calculate(region, p)?;
-                    if version <= 2724 {
+                    if version <= 1343 {
+                        crate::numbered::write_region(&dir, region, p, time.as_secs() as u32)
+                    } else if version <= 2724 {
                         crate::mc115::write_region(&dir, region, p, time.as_secs() as u32)
                     } else {
                         writer.write_region(&dir, region, p, time.as_secs() as u32)

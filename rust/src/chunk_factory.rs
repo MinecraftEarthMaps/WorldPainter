@@ -139,6 +139,7 @@ pub struct WorldPainterChunkFactory<'a> {
     pub subsurface_relative: bool,
     pub supports_population: bool,
     pub(crate) column_biomes: bool,
+    pub(crate) numbered_biomes: bool,
     pub max_height: i32,
     cane: PerlinNoise,
     pub(crate) exporters: Vec<Box<dyn FirstPassLayerExporter + 'a>>,
@@ -158,6 +159,7 @@ impl<'a> WorldPainterChunkFactory<'a> {
             subsurface_relative: false,
             supports_population: false,
             column_biomes: false,
+            numbered_biomes: false,
             max_height: dimension.build_limits().1,
             cane: PerlinNoise::new(dimension.seed().wrapping_add(127411424)),
             exporters: vec![],
@@ -180,6 +182,15 @@ impl<'a> WorldPainterChunkFactory<'a> {
         };
         let x0 = c.x * 16;
         let y0 = c.z * 16;
+        if self.numbered_biomes {
+            c.nbt.column_ids = Some(Box::new(std::array::from_fn(|i| {
+                let (x, z) = (x0 + (i % 16) as i32, y0 + (i / 16) as i32);
+                match d.value(tile::BIOME, x, z) {
+                    255 => d.auto_biome(x, z, default),
+                    v => v,
+                }
+            })));
+        }
         // The 1.15 platform requests 2D samples, but MC115AnvilChunk
         // implements only set3DBiome. BiomeUtils fills the vertical column
         // on every write, leaving the final (3,3) sample in each 4x4 cell.

@@ -62,6 +62,7 @@ pub mod materials;
 mod mc115;
 pub mod mc118;
 pub mod mixed_material;
+mod numbered;
 pub mod object_stream;
 pub mod objects;
 pub mod perlin;

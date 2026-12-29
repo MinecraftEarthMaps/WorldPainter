@@ -79,7 +79,10 @@ impl World2 {
             "org.pepsoft.anvil.1.13" | "org.pepsoft.anvil.1.17" => (0, 256),
             _ => (-64, 320),
         };
-        if limits != defaults {
+        if limits != defaults
+            && platform != "org.pepsoft.anvil"
+            && platform != "org.pepsoft.mcregion"
+        {
             height_pack(&path, platform, limits.0, limits.1)?;
         }
         // Serialized File paths can refer to arbitrary files on the exporting host.

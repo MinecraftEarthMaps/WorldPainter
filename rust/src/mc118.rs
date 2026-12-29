@@ -128,6 +128,7 @@ pub fn packed(
 
 #[derive(Default)]
 pub struct ChunkData {
+    pub(crate) column_ids: Option<Box<[u8; 256]>>,
     pub entities: Vec<Value>,
     pub block_entities: Vec<Value>,
     pub fluid_ticks: Vec<Value>,

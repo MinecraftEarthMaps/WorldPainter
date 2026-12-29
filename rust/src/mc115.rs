@@ -276,6 +276,7 @@ pub(crate) fn level_settings(
     data: &mut HashMap<String, Value>,
     w: &World2,
     surface: &ProjectDimension,
+    platform_version: i32,
 ) -> Result<()> {
     let s = &w.stream;
     let generator = s.reference(surface.source, "generator");
@@ -313,10 +314,18 @@ pub(crate) fn level_settings(
                 Some(value) => value,
                 None => crate::border::preset(s, generator, key)?,
             };
-            data.insert(
-                "generatorOptions".into(),
-                flat_options(s, settings, flat, endless)?,
-            );
+            let options = flat_options(s, settings, flat, endless)?;
+            let options = if platform_version <= 1343 {
+                let biome = if endless {
+                    None
+                } else {
+                    Some(s.int(settings, "biome", 1))
+                };
+                flat_string(options, biome, settings == Handle::default() && !endless)?
+            } else {
+                options
+            };
+            data.insert("generatorOptions".into(), options);
             ("flat", None)
         }
         "CUSTOM" => {
@@ -337,4 +346,66 @@ pub(crate) fn level_settings(
         data.insert("generatorVersion".into(), Value::Int(n));
     }
     Ok(())
+}
+
+// SuperflatPreset.toMinecraft1_12_2, version 3 generatorOptions string.
+fn flat_string(options: Value, biome: Option<i32>, default_preset: bool) -> Result<Value> {
+    let Value::Compound(opts) = options else {
+        return Err("invalid flat preset".into());
+    };
+    let biome = biome.unwrap_or_else(|| match opts.get("biome") {
+        Some(Value::String(name)) if name == "minecraft:the_void" => 127,
+        Some(Value::String(name)) if name == "minecraft:ocean" => 0,
+        _ => 1,
+    });
+    let mut layers = Vec::new();
+    if let Some(Value::List(list)) = opts.get("layers") {
+        for layer in list {
+            let Value::Compound(fields) = layer else {
+                return Err("invalid flat layer".into());
+            };
+            let (Some(Value::Short(n)), Some(Value::String(block))) =
+                (fields.get("height"), fields.get("block"))
+            else {
+                return Err("missing flat layer data".into());
+            };
+            let name = if default_preset && block == "minecraft:grass_block" {
+                "minecraft:grass"
+            } else {
+                block
+            };
+            layers.push(if *n == 1 {
+                name.to_owned()
+            } else {
+                format!("{n}*{name}")
+            });
+        }
+    }
+    let mut structures = Vec::new();
+    if let Some(Value::Compound(map)) = opts.get("structures") {
+        for (key, params) in map {
+            let Value::Compound(params) = params else {
+                return Err("invalid structure parameters".into());
+            };
+            let mut values = Vec::new();
+            for (k, v) in params {
+                let Value::String(v) = v else {
+                    return Err("invalid structure parameter".into());
+                };
+                values.push(format!("{k}={v}"));
+            }
+            values.sort();
+            structures.push(if values.is_empty() {
+                key.clone()
+            } else {
+                format!("{key}({})", values.join(" "))
+            });
+        }
+    }
+    structures.sort();
+    Ok(Value::String(format!(
+        "3;{};{biome};{}",
+        layers.join(","),
+        structures.join(",")
+    )))
 }

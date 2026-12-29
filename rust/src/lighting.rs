@@ -12,6 +12,7 @@ use fastnbt::ByteArray;
 use std::collections::{HashMap, VecDeque};
 
 pub struct BlockPropertiesCalculator {
+    numbered: bool,
     sky: bool,
     block: bool,
     distance: bool,
@@ -22,11 +23,20 @@ impl BlockPropertiesCalculator {
         let h = s.reference(dimension, "exportSettings");
         let calculate = |key| s.int(h, "version", 0) < 1 || s.int(h, key, 1) != 0;
         Self {
+            numbered: false,
             sky: calculate("calculateSkyLight"),
             block: calculate("calculateBlockLight"),
             distance: calculate("calculateLeafDistance"),
             remove: s.int(h, "removeFloatingLeaves", 0) != 0,
         }
+    }
+    pub(crate) fn numbered(mut self, enabled: bool) -> Self {
+        self.numbered = enabled;
+        if enabled {
+            self.distance = false;
+            self.remove = false;
+        }
+        self
     }
     pub(crate) fn with_settings(
         mut self,
@@ -152,6 +162,8 @@ impl BlockPropertiesCalculator {
                     let water = p.name(id) == "water";
                     let loss = if props.opacity == 15 {
                         15
+                    } else if self.numbered && props.contains_water {
+                        3
                     } else if props.contains_water {
                         1
                     } else {
@@ -213,6 +225,16 @@ impl BlockPropertiesCalculator {
             }
             let start = positions[&coords];
             c.nbt.light_on = self.sky && self.block;
+            if self.numbered && self.sky {
+                for (i, col) in c.columns.iter().enumerate() {
+                    c.heights[i] = col
+                        .iter()
+                        .rposition(|&id| {
+                            p.properties(id).opacity > 0 || p.properties(id).contains_water
+                        })
+                        .map_or(0, |h| ((h + 1) as i32).min(c.max - 1));
+                }
+            }
             let mut above = true;
             for section in (0..height / 16).rev() {
                 let mut sky = vec![0i8; 2048];
