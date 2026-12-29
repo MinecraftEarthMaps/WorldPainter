@@ -33,7 +33,6 @@ pub struct ResourcesExporter {
     minimum_layer: bool,
     minimum: u8,
     deposits: Vec<Deposit>,
-    deepslate: [MaterialId; 4],
 }
 fn defaults(d: &Dimension, version: i32, legacy: bool) -> Result<Vec<Settings>> {
     let (min, limit) = d.build_limits();
@@ -249,7 +248,9 @@ impl ResourcesExporter {
             if !d.has_layer(RESOURCES) {
                 return Ok(None);
             }
-            (8, defaults(d, version, false)?)
+            let cave_floor =
+                s.string_field(s.reference(source, "anchor"), "role") == Some("CAVE_FLOOR");
+            (if cave_floor { 0 } else { 8 }, defaults(d, version, false)?)
         } else {
             let minimum = s.int(settings, "minimumLevel", 8).clamp(0, 15) as u8;
             if minimum == 0 && !d.has_layer(RESOURCES) {
@@ -269,7 +270,9 @@ impl ResourcesExporter {
             let deep = match name {
                 "coal_ore" | "copper_ore" | "lapis_ore" | "iron_ore" | "gold_ore"
                 | "redstone_ore" | "diamond_ore" | "emerald_ore" => {
-                    palette.intern(&format!("deepslate_{state}"))?
+                    // ORE_TO_DEEPSLATE_VARIANT stores fixed Material constants,
+                    // including a redstone ore without an explicit lit property.
+                    palette.intern(&format!("deepslate_{name}"))?
                 }
                 _ => normal,
             };
@@ -289,19 +292,12 @@ impl ResourcesExporter {
                 }),
             });
         }
-        let deepslate = [
-            palette.intern("deepslate")?,
-            palette.intern("deepslate[axis=x]")?,
-            palette.intern("deepslate[axis=y]")?,
-            palette.intern("deepslate[axis=z]")?,
-        ];
         Ok(Some(Self {
             // Default exporter intensity on a painted tile does not add the
             // layer to Dimension.getMinimumLayers on unpainted tiles.
             minimum_layer: minimum > 0 && (migrated || settings != Handle::default()),
             minimum,
             deposits,
-            deepslate,
         }))
     }
 }
@@ -330,7 +326,7 @@ impl FirstPassLayerExporter for ResourcesExporter {
         d: &Dimension,
         tile: &Tile,
         chunk: &mut Chunk,
-        _: &mut dyn crate::chunk_factory::TerrainPalette,
+        palette: &mut dyn crate::chunk_factory::TerrainPalette,
         bottoms: &[i32; 256],
     ) -> Result<()> {
         if self.deposits.is_empty() {
@@ -364,7 +360,7 @@ impl FirstPassLayerExporter for ResourcesExporter {
                             >= deposit.threshold[intensity]
                         {
                             let block = &mut column[(y - chunk.min) as usize];
-                            *block = if self.deepslate.contains(block) {
+                            *block = if palette.properties(*block).deepslate {
                                 deposit.deep
                             } else {
                                 deposit.normal

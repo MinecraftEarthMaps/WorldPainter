@@ -15,6 +15,7 @@ pub struct Properties {
     pub opacity: u8,
     pub receives_light: bool,
     pub terrain: bool,
+    pub(crate) deepslate: bool,
     pub insubstantial: bool,
     pub very_insubstantial: bool,
     pub resource: bool,
@@ -158,6 +159,7 @@ impl Properties {
         };
         p.contains_water =
             p.watery || has("waterlogged=true") || (name == "water" && zero_or_absent("level="));
+        p.deepslate = name == "deepslate";
         p.water = name == "water";
         p.any_water = p.contains_water || p.water;
         p.lava = name == "lava";
