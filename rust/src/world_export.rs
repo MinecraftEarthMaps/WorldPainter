@@ -19,6 +19,15 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+const MC_26_1: i32 = 4786;
+
+fn write_nbt(path: &Path, tag: &Value) -> Result<()> {
+    let mut gz = GzEncoder::new(File::create(path)?, Compression::default());
+    fastnbt::to_writer(&mut gz, tag)?;
+    gz.finish()?;
+    Ok(())
+}
+
 pub struct ExportReport {
     pub dimensions: BTreeMap<i32, ExportStats>,
     pub pending: BTreeSet<String>,
@@ -50,6 +59,7 @@ impl World2 {
             "org.pepsoft.anvil.1.19" => 3105,
             "org.pepsoft.anvil.1.20.5" => 3837,
             "org.pepsoft.anvil.1.21.11" => 4671,
+            "org.pepsoft.anvil.26.1" => MC_26_1,
             _ => return Err(format!("unsupported export platform {platform}").into()),
         })
     }
@@ -59,27 +69,35 @@ impl World2 {
             .find(|(a, _)| a.dim == dim && a.role == "DETAIL" && !a.invert && a.id == 0)
             .map(|(_, d)| d)
     }
-    fn level_tag(
+    fn level_tags(
         &self,
         options: &WorldExportSettings,
         ms: i64,
         pending: &mut BTreeSet<String>,
-    ) -> Result<Value> {
+    ) -> Result<(Value, Option<Value>)> {
         let s = &self.stream;
         let w = self.source;
         let version = self.export_version()?;
         let surface = self.detail(0).ok_or("missing overworld detail dimension")?;
-        let mut root = anvil::level(&self.name, options.spawn(self), ms);
+        let spawn = options.spawn(self);
+        let mut root = anvil::level(&self.name, spawn, ms);
         let Value::Compound(tags) = &mut root else {
             unreachable!()
         };
         let Some(Value::Compound(data)) = tags.get_mut("Data") else {
             unreachable!()
         };
-        if !options.includes(0) {
+        if !options.includes(0) || version == MC_26_1 {
             for key in ["SpawnX", "SpawnY", "SpawnZ", "SpawnDimension", "Player"] {
                 data.remove(key);
             }
+        }
+        if version == MC_26_1 && options.includes(0) {
+            let pos = fastnbt::IntArray::new(spawn.to_vec());
+            data.insert(
+                "spawn".into(),
+                nbt!({"dimension":"minecraft:overworld","pos":pos,"yaw":0i32,"pitch":0i32}),
+            );
         }
         if version >= 3837 {
             data.remove("SpawnDimension");
@@ -156,7 +174,7 @@ impl World2 {
         }
         if version <= 2230 {
             crate::mc115::level_settings(data, self, surface, version)?;
-            return Ok(root);
+            return Ok((root, None));
         }
         let mut dims = std::collections::HashMap::new();
         for (id, key, preset) in [
@@ -193,6 +211,7 @@ impl World2 {
                 }
                 Some("LARGE_BIOMES") => "minecraft:large_biomes",
                 Some("AMPLIFIED") => "minecraft:amplified",
+                None if id == 0 => "minecraft:large_biomes",
                 None | Some("DEFAULT" | "NETHER" | "END") => preset,
                 Some(other) => {
                     pending.insert(format!("generator {other} uses {preset} fallback"));
@@ -208,8 +227,19 @@ impl World2 {
                 }
             });
         }
-        data.insert("WorldGenSettings".into(),nbt!({"seed":seed,"generate_features":(s.int(w,"mapFeatures",1) as i8),"dimensions":dims}));
-        Ok(root)
+        let features = s.int(w, "mapFeatures", 1) as i8;
+        if version == MC_26_1 {
+            // Java261Level.save stores the generator in its own compressed NBT file.
+            data.remove("WorldGenSettings");
+            let generation = nbt!({"DataVersion":version,"data":{"seed":seed,"generate_structures":features,"dimensions":dims}});
+            Ok((root, Some(generation)))
+        } else {
+            data.insert(
+                "WorldGenSettings".into(),
+                nbt!({"seed":seed,"generate_features":features,"dimensions":dims}),
+            );
+            Ok((root, None))
+        }
     }
 
     pub(crate) fn first_layers(
@@ -345,7 +375,8 @@ impl World2 {
         let time = SystemTime::now().duration_since(UNIX_EPOCH)?;
         let mut pending = BTreeSet::new();
         let mut dimensions = BTreeMap::new();
-        let level = self.level_tag(options, time.as_millis().try_into()?, &mut pending)?;
+        let (level, generation) =
+            self.level_tags(options, time.as_millis().try_into()?, &mut pending)?;
         let s = &self.stream;
         fs::create_dir(path)?;
         let lock = path.join("session.lock");
@@ -381,6 +412,9 @@ impl World2 {
                 continue;
             }
             let dir = match a.dim {
+                0 if version == MC_26_1 => path.join("dimensions/minecraft/overworld"),
+                1 if version == MC_26_1 => path.join("dimensions/minecraft/the_nether"),
+                2 if version == MC_26_1 => path.join("dimensions/minecraft/the_end"),
                 0 => path.to_owned(),
                 1 => path.join("DIM-1"),
                 2 => path.join("DIM1"),
@@ -507,12 +541,12 @@ impl World2 {
         }) {
             pending.insert(format!("unused floor dimension {a:?}"));
         }
-        let mut gz = GzEncoder::new(
-            File::create(path.join("level.dat"))?,
-            Compression::default(),
-        );
-        fastnbt::to_writer(&mut gz, &level)?;
-        gz.finish()?;
+        if let Some(generation) = generation {
+            let dir = path.join("data/minecraft");
+            fs::create_dir_all(&dir)?;
+            write_nbt(&dir.join("world_gen_settings.dat"), &generation)?;
+        }
+        write_nbt(&path.join("level.dat"), &level)?;
         fs::write(
             lock,
             (SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as i64).to_be_bytes(),

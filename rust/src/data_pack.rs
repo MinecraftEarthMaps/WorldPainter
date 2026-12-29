@@ -11,15 +11,19 @@ use zip::{write::SimpleFileOptions, ZipWriter};
 
 fn height_pack(path: &Path, platform: &str, min: i32, max: i32) -> Result<()> {
     let height = max - min;
-    let (format, mut descriptor) = if platform == "org.pepsoft.anvil.1.21.11" {
-        let template=include_str!("../../WorldPainter/WPCore/src/main/resources/org/pepsoft/worldpainter/datapack/1.21.11/overworld.json");
+    let template=match platform{
+        "org.pepsoft.anvil.1.21.11"=>Some((94.1,include_str!("../../WorldPainter/WPCore/src/main/resources/org/pepsoft/worldpainter/datapack/1.21.11/overworld.json"))),
+        "org.pepsoft.anvil.26.1"=>Some((101.1,include_str!("../../WorldPainter/WPCore/src/main/resources/org/pepsoft/worldpainter/datapack/26.1/overworld.json"))),
+        _=>None,
+    };
+    let (format, mut descriptor) = if let Some((version, template)) = template {
         let text = template
             .replace("'{'", "{")
             .replace("'}'", "}")
             .replace("{0}", &height.to_string())
             .replace("{1}", &min.to_string());
         (
-            json!({"min_format":94.1,"max_format":94.1}),
+            json!({"min_format":version,"max_format":version}),
             serde_json::from_str(&text)?,
         )
     } else {
