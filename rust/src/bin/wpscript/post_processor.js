@@ -113,5 +113,4 @@ globalThis.__postProcessorBindings=function({types,register,Material,stateMateri
     register(root+"platforms.Java1_2PostProcessor",Java1_2PostProcessor);
     register(root+"platforms.Java1_15PostProcessor",Java1_15PostProcessor);
     register(root+"exporting.Java1_2PostProcessor",class extends Java1_2PostProcessor {});
-    return {options,materialTable,decode,PostProcessor};
 };

@@ -61,7 +61,11 @@ impl FrostExporter {
         // deferred object fixups do not have to scan the full block registry.
         let mut classification = [None; 64];
         let mut keys = Vec::new();
-        for &(cx, cy) in r.chunks.keys() {
+        // A deferred object usually spans only one or two chunks. Restrict
+        // the scan by chunk X before filtering the cached rows by Y.
+        let (left, right) =
+            bounds.map_or((i32::MIN, i32::MAX), |[x0, _, x1, _]| (x0 >> 4, x1 >> 4));
+        for (&(cx, cy), _) in r.chunks.range((left, i32::MIN)..=(right, i32::MAX)) {
             let (ox, oy) = (cx * 16, cy * 16);
             if bounds
                 .is_some_and(|[x0, y0, x1, y1]| ox > x1 || oy > y1 || ox + 15 < x0 || oy + 15 < y0)
@@ -72,7 +76,7 @@ impl FrostExporter {
             // generated border chunks without a backing dimension tile.
             if !self.everywhere
                 && !d
-                    .sample_tile(cx >> 3, cy >> 3, |tile| tile.layers().any(|l| l == FROST))
+                    .sample_tile(cx >> 3, cy >> 3, |tile| tile.has_layer(FROST))
                     .unwrap_or(false)
             {
                 continue;

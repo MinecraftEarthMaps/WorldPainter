@@ -1079,43 +1079,33 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
     const Mirrored=types.get(root+"objects.MirroredObject"), Rotated=types.get(root+"objects.RotatedObject");
     const ArrayList=types.get("java.util.ArrayList");
     contract(exporting+"Fixup",type=>typeof type?.prototype?.fixup==="function");
-    const propertyFlags=__blockCalculatorBindings({register,exporting,Material,platformBindings});
+    const Calculator=__blockCalculatorBindings({types,register,exporting,Material,platformBindings});
     delete globalThis.__blockCalculatorBindings;
-    const post=__postProcessorBindings({types,register,Material,stateMaterial,JavaExportSettings});
+    __postProcessorBindings({types,register,Material,stateMaterial,JavaExportSettings});
     delete globalThis.__postProcessorBindings;
-    const finishFixup=__finishFixup;
-    delete globalThis.__finishFixup;
     function finishObject(world,platform,options,settings,object,x,y,z) {
-        const o=object.getOffset(), size=object.getDimensions();
-        const lo=[x+o.x|0,y+o.y|0,z+o.z|0], hi=lo.map((v,i)=>v+[size.x,size.y,size.z][i]-1|0);
+        const Box=types.get("org.pepsoft.util.Box");
+        const size=object.getDimensions(), o=object.getOffset();
+        const bounds=new Box(x+o.x,x+o.x+size.x,y+o.y,y+o.y+size.y,z+o.z,z+o.z+size.z);
         const min=world.getMinHeight(), max=world.getMaxHeight();
-        const {sky,block,distance}=settings instanceof (types.get(exporting+"BlockBasedExportSettings"))
-            ? propertyFlags(platform,options,settings) : {sky:false,block:false,distance:false};
-        const version=platform.getAttribute(DefaultPlugin.ATTRIBUTE_EXPORT_DATA_VERSION) ?? 0;
-        const table=post.materialTable();
-        if (!post.PostProcessor.enabled && !sky && !block && !distance) return;
-        finishFixup({
-            min,max,lo,hi,version,sky,block,distance,removeLeaves:distance && settings.isRemoveFloatingLeaves(),
-            ...post.options(settings),enabled:post.PostProcessor.enabled,
-            read(a,b) {
-                const column=new Array(max-min);
-                for (let h=min;h<max;h++) {
-                    const m=world.getMaterialAt(a,b,h) ?? Material.AIR;
-                    const id=table.id(m);
-                    const sun=sky ? world.getSkyLightLevel(a,b,h) : 0;
-                    const emitted=block ? world.getBlockLightLevel(a,b,h) : 0;
-                    column[h-min]=(id<<8)|(sun<<4)|emitted;
-                }
-                return column;
-            },
-            lookup:table.lookup,
-            write(a,b,h,state,index,old,next) {
-                if (state!=null) world.setMaterialAt(a,b,h,post.decode(state,index));
-                if ((old^next)&240) world.setSkyLightLevel(a,b,h,next>>4);
-                if ((old^next)&15) world.setBlockLightLevel(a,b,h,next&15);
-            },
-            mark:(a,b,h)=>world.markForUpdateWorld(a,b,h)
-        });
+        bounds.setZ1(Math.max(bounds.getZ1()-1|0,min));
+        bounds.setZ2(Math.min(bounds.getZ2()+1|0,max));
+        const manager=types.get(root+"plugins.PlatformManager").getInstance();
+        manager.getPostProcessor(platform).postProcess(world,bounds,settings,null);
+        if (!(settings instanceof (types.get(exporting+"BlockBasedExportSettings")))
+            || !Calculator.isBlockPropertiesPassNeeded(platform,options,settings)) return;
+
+        // WPObjectFixup recalculates on the live chunks. Transpose the vertical
+        // axis from WorldPainter Z to Minecraft Y after post-processing.
+        const calc=new Calculator(world,platform,options,settings);
+        const dirty=new Box(bounds.getX1()-1,bounds.getX2()+1,
+            Math.max(min,Math.min(max-1,bounds.getZ1()-4|0)),bounds.getZ2(),
+            bounds.getY1()-1,bounds.getY2()+1);
+        if (dirty.getVolume()===0) return;
+        calc.setDirtyArea(dirty);
+        calc.firstPass();
+        while (calc.secondPass()) {}
+        calc.finalise();
     }
     class WPObjectFixup {
         constructor(object,x,y,z,placement) { Object.assign(this,{object,x,y,z,placement}); }

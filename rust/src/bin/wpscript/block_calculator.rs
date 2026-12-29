@@ -47,8 +47,7 @@ impl<'js> Pass<'js> {
         if old == value {
             return Ok(false);
         }
-        self.set.call::<_, ()>((x, y, z, sky, value))?;
-        Ok(true)
+        self.set.call((x, y, z, sky, value))
     }
 
     fn spread(&self, (x, y, z): Pos, sky: bool, loss: i32, water: bool) -> Result<i32> {
@@ -171,7 +170,7 @@ impl<'js> Pass<'js> {
             let value = self.leaf_distance(pos, old)?;
             if value != old {
                 m = self.leaf.call((pos.0, pos.1, pos.2, value))?;
-                changed = true;
+                changed = m.get::<_, Option<i32>>("distance")? == Some(value);
             }
         }
         let loss = self.loss(&m)?;
