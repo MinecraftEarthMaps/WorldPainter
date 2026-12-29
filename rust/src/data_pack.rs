@@ -11,7 +11,7 @@ use zip::{write::SimpleFileOptions, ZipWriter};
 
 fn height_pack(path: &Path, platform: &str, min: i32, max: i32) -> Result<()> {
     let height = max - min;
-    let (format, descriptor) = if platform == "org.pepsoft.anvil.1.21.11" {
+    let (format, mut descriptor) = if platform == "org.pepsoft.anvil.1.21.11" {
         let template=include_str!("../../WorldPainter/WPCore/src/main/resources/org/pepsoft/worldpainter/datapack/1.21.11/overworld.json");
         let text = template
             .replace("'{'", "{")
@@ -42,6 +42,11 @@ fn height_pack(path: &Path, platform: &str, min: i32, max: i32) -> Result<()> {
         )
     };
     let mut pack = format;
+    if platform == "org.pepsoft.anvil.1.17" {
+        pack["pack_format"] = json!(7);
+        descriptor["infiniburn"] = json!("minecraft:infiniburn_overworld");
+        descriptor["effects"] = json!("minecraft:overworld");
+    }
     pack["description"] = json!("WorldPainter Settings");
     fs::create_dir_all(path)?;
     let mut zip = ZipWriter::new(File::create_new(path.join("worldpainter.zip"))?);
@@ -66,10 +71,15 @@ impl World2 {
     ) -> Result<()> {
         let s = &self.stream;
         let path = dir.join("datapacks");
-        if limits != (-64, 320) {
-            let platform = s
-                .string_field(s.reference(self.source, "platform"), "id")
-                .ok_or("missing platform")?;
+
+        let platform = s
+            .string_field(s.reference(self.source, "platform"), "id")
+            .ok_or("missing platform")?;
+        let defaults = match platform {
+            "org.pepsoft.anvil.1.13" | "org.pepsoft.anvil.1.17" => (0, 256),
+            _ => (-64, 320),
+        };
+        if limits != defaults {
             height_pack(&path, platform, limits.0, limits.1)?;
         }
         // Serialized File paths can refer to arbitrary files on the exporting host.

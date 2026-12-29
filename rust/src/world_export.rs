@@ -25,6 +25,20 @@ pub struct ExportReport {
 }
 
 impl World2 {
+    fn export_version(&self) -> Result<i32> {
+        let s = &self.stream;
+        let platform = s
+            .string_field(s.reference(self.source, "platform"), "id")
+            .unwrap_or("unknown");
+        Ok(match platform {
+            "org.pepsoft.anvil.1.17" => 2724,
+            "org.pepsoft.anvil.1.18" => 2860,
+            "org.pepsoft.anvil.1.19" => 3105,
+            "org.pepsoft.anvil.1.20.5" => 3837,
+            "org.pepsoft.anvil.1.21.11" => 4671,
+            _ => return Err(format!("unsupported export platform {platform}").into()),
+        })
+    }
     fn detail(&self, dim: i32) -> Option<&ProjectDimension> {
         self.dimensions
             .iter()
@@ -39,16 +53,7 @@ impl World2 {
     ) -> Result<Value> {
         let s = &self.stream;
         let w = self.source;
-        let platform = s
-            .string_field(s.reference(w, "platform"), "id")
-            .unwrap_or("unknown");
-        let version = match platform {
-            "org.pepsoft.anvil.1.18" => 2860,
-            "org.pepsoft.anvil.1.19" => 3105,
-            "org.pepsoft.anvil.1.20.5" => 3837,
-            "org.pepsoft.anvil.1.21.11" => 4671,
-            _ => return Err(format!("unsupported export platform {platform}").into()),
-        };
+        let version = self.export_version()?;
         let surface = self.detail(0).ok_or("missing overworld detail dimension")?;
         let mut root = anvil::level(&self.name, options.spawn(self), ms);
         let Value::Compound(tags) = &mut root else {
@@ -141,6 +146,14 @@ impl World2 {
                 .map(|d| s.reference(d.source, "generator"))
                 .unwrap_or_default();
             let settings = match s.string_field(generator, "type") {
+                Some("CUSTOM")
+                    if s.class_name(s.reference(generator, "settings"))
+                        == Some("org.jnbt.CompoundTag") =>
+                {
+                    let custom = s.nbt(s.reference(generator, "settings"))?;
+                    dims.insert(key.to_owned(), nbt!({"type":key,"generator":custom}));
+                    continue;
+                }
                 Some("FLAT") => {
                     dims.insert(key.to_owned(), crate::border::preset(s, generator, key)?);
                     continue;
@@ -153,15 +166,14 @@ impl World2 {
                     preset
                 }
             };
-            dims.insert(
-                key.to_owned(),
-                anvil::dimension(
-                    key,
-                    preset,
-                    settings,
-                    s.number(generator, "seed").unwrap_or(seed),
-                ),
-            );
+            dims.insert(key.to_owned(), {
+                let seed = s.number(generator, "seed").unwrap_or(seed);
+                if version == 2724 {
+                    crate::mc115::dimension(key, settings, seed)
+                } else {
+                    anvil::dimension(key, preset, settings, seed)
+                }
+            });
         }
         data.insert("WorldGenSettings".into(),nbt!({"seed":seed,"generate_features":(s.int(w,"mapFeatures",1) as i8),"dimensions":dims}));
         Ok(root)
@@ -242,7 +254,7 @@ impl World2 {
         let s = &self.stream;
         let h = project.source;
         let mut factory = WorldPainterChunkFactory::new(d);
-        factory.supports_population = true;
+        factory.supports_population = self.export_version()? >= 2860;
         factory.top_relative = s.string_field(h, "topLayerAnchor") == Some("TERRAIN");
         factory.subsurface_relative = s.string_field(h, "subsurfaceLayerAnchor") == Some("TERRAIN");
         let mut palette = NamedPalette::new(d.seed());
@@ -284,6 +296,7 @@ impl World2 {
         options: &WorldExportSettings,
     ) -> Result<ExportReport> {
         options.validate(self)?;
+        let version = self.export_version()?;
         let time = SystemTime::now().duration_since(UNIX_EPOCH)?;
         let mut pending = BTreeSet::new();
         let mut dimensions = BTreeMap::new();
@@ -417,7 +430,11 @@ impl World2 {
                 |region, p| {
                     post.apply(region, p)?;
                     properties.calculate(region, p)?;
-                    writer.write_region(&dir, region, p, time.as_secs() as u32)
+                    if version <= 2724 {
+                        crate::mc115::write_region(&dir, region, p, time.as_secs() as u32)
+                    } else {
+                        writer.write_region(&dir, region, p, time.as_secs() as u32)
+                    }
                 },
             )?;
             dimensions.insert(a.dim, stats);

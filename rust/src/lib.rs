@@ -59,6 +59,7 @@ pub mod jnbt;
 pub mod lighting;
 mod master;
 pub mod materials;
+mod mc115;
 pub mod mc118;
 pub mod mixed_material;
 pub mod object_stream;

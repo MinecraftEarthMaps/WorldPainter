@@ -139,7 +139,7 @@ pub struct ChunkData {
     pub inhabited_time: i64,
 }
 
-fn block_state(state: &str) -> Result<Value> {
+pub(crate) fn block_state(state: &str) -> Result<Value> {
     let (name, attrs) = state.split_once('[').unwrap_or((state, ""));
     let name = if name.contains(':') {
         name.to_owned()
@@ -162,7 +162,7 @@ fn block_state(state: &str) -> Result<Value> {
     Ok(Value::Compound(fields))
 }
 
-fn compressed(tag: Value) -> Result<Vec<u8>> {
+pub(crate) fn compressed(tag: Value) -> Result<Vec<u8>> {
     let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
     fastnbt::to_writer(&mut encoder, &tag)?;
     Ok(encoder.finish()?)
