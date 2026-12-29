@@ -274,6 +274,18 @@ impl SecondPassLayerExporter for Bo2LayerExporter {
             let o = &self.objects[i];
             if w.room(o, place) {
                 w.render(o, place, &mut Random::new(seed))?;
+                let corner = |v| {
+                    place
+                        .transform
+                        .block(v, o.offset, place.anchor)
+                        .ok_or("invalid object bounds")
+                };
+                let [x0, y0, _] = corner([0; 3])?;
+                let [x1, y1, _] = corner(o.size.map(|v| v - 1))?;
+                w.region.object_fixups.push((
+                    [place.anchor[0], place.anchor[1]],
+                    [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)],
+                ));
             }
         }
         Ok(())

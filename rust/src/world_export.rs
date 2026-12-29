@@ -201,6 +201,7 @@ impl World2 {
                     s.class_name(*key).and_then(|n| n.rsplit('.').next()),
                     Some(
                         "Resources"
+                            | "Frost"
                             | "Bo2Layer"
                             | "PineForest"
                             | "DeciduousForest"
@@ -226,6 +227,9 @@ impl World2 {
                 d,
                 &mut palette,
             )?);
+            if let Some(frost) = crate::frost::FrostExporter::load(s, h, d)? {
+                second_pass.push(Box::new(frost));
+            }
             let post = crate::post_process::PostProcessor::load(s, h);
             let properties = crate::lighting::BlockPropertiesCalculator::load(s, h);
             let stats = export_regions(

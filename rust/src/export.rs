@@ -14,6 +14,8 @@ use std::{
 pub type Coordinates = (i32, i32);
 pub struct Region {
     pub coords: Coordinates,
+    /// WorldPainter XY anchors and inclusive bounds for objects placed during fixups.
+    pub object_fixups: Vec<([i32; 2], [i32; 4])>,
     /// Absolute chunk coordinates including the one-chunk margin for neighbouring features.
     pub chunks: BTreeMap<Coordinates, Chunk>,
 }
@@ -63,6 +65,9 @@ pub trait SecondPassLayerExporter {
         1
     }
     fn finish(&mut self, _: &Dimension, _: &mut Region, _: &mut NamedPalette) -> Result<()> {
+        Ok(())
+    }
+    fn after_fixups(&mut self, _: &Dimension, _: &mut Region, _: &mut NamedPalette) -> Result<()> {
         Ok(())
     }
     fn supports(&self, stage: Stage) -> bool;
@@ -123,6 +128,7 @@ pub fn export_regions(
         let mut region = Region {
             coords: (rx, rz),
             chunks: BTreeMap::new(),
+            object_fixups: Vec::new(),
         };
         let origin = |r: i32| {
             r.checked_mul(32)
@@ -174,6 +180,11 @@ pub fn export_regions(
         }
         for layer in layers.iter_mut() {
             layer.finish(factory.dimension, &mut region, palette)?;
+        }
+        if !region.object_fixups.is_empty() {
+            for layer in layers.iter_mut() {
+                layer.after_fixups(factory.dimension, &mut region, palette)?;
+            }
         }
         if margin > 1 {
             region.chunks.retain(|&(x, z), _| {
