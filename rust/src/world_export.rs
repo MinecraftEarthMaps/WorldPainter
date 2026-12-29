@@ -571,8 +571,8 @@ impl World2 {
                 &mut second_pass,
                 ceiling.as_mut(),
                 Some(&post),
+                Some(&properties),
                 |region, p| {
-                    properties.calculate(region, p)?;
                     for c in region.chunks.values_mut() {
                         crate::block_entities::normalise(c, p);
                     }

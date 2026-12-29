@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! BlockPropertiesCalculator for named-block Anvil worlds.
 //! Propagate from changed cells instead of rescanning the entire dirty volume.
+mod dirty;
 use crate::{
     anvil::Result,
     chunk_factory::TerrainPalette,

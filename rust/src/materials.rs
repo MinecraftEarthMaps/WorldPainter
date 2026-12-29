@@ -569,6 +569,17 @@ pub fn legacy_state(block: i64, data: i64) -> String {
 
 impl NamedPalette {
     pub fn with_property(&mut self, id: MaterialId, key: &str, value: &str) -> Result<MaterialId> {
+        self.edit_property(id, key, Some(value))
+    }
+    pub(crate) fn without_property(&mut self, id: MaterialId, key: &str) -> Result<MaterialId> {
+        self.edit_property(id, key, None)
+    }
+    fn edit_property(
+        &mut self,
+        id: MaterialId,
+        key: &str,
+        value: Option<&str>,
+    ) -> Result<MaterialId> {
         let (name, props) = self
             .state(id)
             .split_once('[')
@@ -579,7 +590,9 @@ impl NamedPalette {
             .filter(|v| !v.is_empty() && v.split('=').next() != Some(key))
             .map(str::to_owned)
             .collect();
-        fields.push(format!("{key}={value}"));
+        if let Some(value) = value {
+            fields.push(format!("{key}={value}"));
+        }
         let state = named_state(name, fields);
         self.intern(&state)
     }

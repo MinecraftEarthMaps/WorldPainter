@@ -142,7 +142,9 @@ pub fn export_with_ceiling(
     ceiling: Option<&mut crate::ceiling::Ceiling<'_>>,
     save: impl FnMut(&mut Region, &mut NamedPalette) -> Result<()>,
 ) -> Result<ExportStats> {
-    export_pipeline(factory, selection, palette, layers, ceiling, None, save)
+    export_pipeline(
+        factory, selection, palette, layers, ceiling, None, None, save,
+    )
 }
 pub(crate) fn export_pipeline(
     factory: &mut WorldPainterChunkFactory<'_>,
@@ -151,8 +153,10 @@ pub(crate) fn export_pipeline(
     layers: &mut [Box<dyn SecondPassLayerExporter + '_>],
     mut ceiling: Option<&mut crate::ceiling::Ceiling<'_>>,
     post: Option<&crate::post_process::PostProcessor>,
+    properties: Option<&crate::lighting::BlockPropertiesCalculator>,
     mut save: impl FnMut(&mut Region, &mut NamedPalette) -> Result<()>,
 ) -> Result<ExportStats> {
+    let properties = properties.filter(|p| p.enabled());
     let mut stats = ExportStats::default();
     layers.sort_by_key(|l| {
         (
@@ -278,6 +282,9 @@ pub(crate) fn export_pipeline(
             if let Some(post) = post {
                 post.apply(&mut region, palette)?;
             }
+            if let Some(calc) = properties {
+                calc.calculate(&mut region, palette)?;
+            }
             if let Some(store) = staged.as_mut() {
                 generated.push(region.coords);
                 if !jobs.is_empty() {
@@ -339,7 +346,11 @@ pub(crate) fn export_pipeline(
                     let y0 = lo[1].saturating_sub(1) >> 4;
                     let x1 = hi[0].saturating_add(1) >> 4;
                     let y1 = hi[1].saturating_add(1) >> 4;
-                    store.load(&mut window, [x0, y0, x1, y1])?;
+                    let margin = i32::from(properties.is_some());
+                    store.load(
+                        &mut window,
+                        [x0 - margin, y0 - margin, x1 + margin, y1 + margin],
+                    )?;
                     let [ax, ay] = job.anchor_chunk();
                     let start = [x0.min(ax), y0.min(ay)];
                     let end = [x1.max(ax), y1.max(ay)];
@@ -366,6 +377,15 @@ pub(crate) fn export_pipeline(
                         window.object_fixups.clear();
                         if let Some(post) = post {
                             post.after_object(&mut window, palette, lo, hi)?;
+                        }
+                        if let Some(calc) = properties {
+                            calc.after_object(
+                                &mut window,
+                                palette,
+                                [x0, y0, x1, y1],
+                                lo[2],
+                                hi[2],
+                            )?;
                         }
                         touched.extend(
                             window
