@@ -7,20 +7,29 @@ use crate::{
 };
 use std::f64::consts::{PI, TAU};
 
-pub(super) enum Heights {
+use std::sync::Arc;
+
+pub trait HeightRaster: Send + Sync {
+    fn dimensions(&self) -> [i32; 2];
+    fn sample(&self, x: i32, y: i32) -> f64;
+    fn colour(&self, x: i32, y: i32) -> crate::anvil::Result<u32>;
+    fn range(&self) -> [f64; 2];
+}
+pub enum Heights {
+    Raster(Arc<dyn HeightRaster>),
     Banded([f32; 2], [f64; 2], bool),
     NinePatch([i32; 2], i32, i32, f64),
     Mandelbrot,
-    Shelving(Box<Self>, f64, f64),
-    Slope(Box<Self>, f64),
-    Displacement(Box<Self>, Box<Self>, Box<Self>),
-    Translate(Box<Self>, [i32; 2]),
-    Transform(Box<Self>, [[f64; 3]; 2]),
-    Bicubic(Box<Self>, [i32; 2], bool),
-    Product(Box<Self>, Box<Self>),
+    Shelving(Arc<Self>, f64, f64),
+    Slope(Arc<Self>, f64),
+    Displacement(Arc<Self>, Arc<Self>, Arc<Self>),
+    Translate(Arc<Self>, [i32; 2]),
+    Transform(Arc<Self>, [[f64; 3]; 2]),
+    Bicubic(Arc<Self>, [i32; 2], bool),
+    Product(Arc<Self>, Arc<Self>),
     Constant(f64),
     Noise(Box<PerlinNoise>, f64, f64, i32),
-    Binary(fn(f64, f64) -> f64, Box<Self>, Box<Self>),
+    Binary(fn(f64, f64) -> f64, Arc<Self>, Arc<Self>),
 }
 impl Heights {
     pub(super) fn from_factory(s: &Stream, factory: Handle, seed: Option<i64>) -> Option<Self> {
@@ -48,8 +57,8 @@ impl Heights {
                 let noise = PerlinNoise::new(seed.unwrap_or(0).wrapping_add(offset));
                 Some(Self::Binary(
                     |a, b| a + b,
-                    Box::new(Self::Constant(base as f64)),
-                    Box::new(Self::Noise(Box::new(noise), range, scale, 1)),
+                    Arc::new(Self::Constant(base as f64)),
+                    Arc::new(Self::Noise(Box::new(noise), range, scale, 1)),
                 ))
             }
             _ => None,
@@ -95,7 +104,7 @@ impl Heights {
                     .nth(i)
                     .unwrap_or_else(legacy)
             };
-            Self::decode(s, key, seed, depth + 1).map(Box::new)
+            Self::decode(s, key, seed, depth + 1).map(Arc::new)
         };
         let num = |key| s.int(h, key, 0);
         match name {
@@ -189,8 +198,9 @@ impl Heights {
     }
     // AbstractHeightMap.getBaseHeight returns getRange()[0]. WorldPainter
     // combines corresponding endpoints, even for difference and product.
-    pub(super) fn range(&self) -> [f64; 2] {
+    pub fn range(&self) -> [f64; 2] {
         match self {
+            Self::Raster(b) => b.range(),
             Self::Constant(h) => [*h; 2],
             Self::Noise(_, h, ..) | Self::NinePatch(_, _, _, h) => [0., *h],
             Self::Mandelbrot => [0., 255.],
@@ -218,10 +228,10 @@ impl Heights {
             }
         }
     }
-    pub(super) fn sample_scaled(&self, x: f32, y: f32) -> f64 {
+    pub fn sample_scaled(&self, x: f32, y: f32) -> f64 {
         self.at(x as f64, y as f64, false)
     }
-    pub(super) fn sample(&self, x: i32, y: i32) -> f64 {
+    pub fn sample(&self, x: i32, y: i32) -> f64 {
         self.at(x as f64, y as f64, true)
     }
     // Integer calls pass through combiners unchanged. A transformed coordinate
@@ -231,6 +241,7 @@ impl Heights {
         let eval = |map: &Self| map.at(x, y, integer);
         let point = |map: &Self, a: f32, b: f32| map.at(a as f64, b as f64, false);
         match self {
+            Self::Raster(b) => b.sample(x as i32, y as i32),
             Self::Constant(h) => *h,
             Self::Binary(op, a, b) => op(eval(a), eval(b)),
             Self::Product(a, b) => {
@@ -353,14 +364,7 @@ impl Heights {
                 }
                 bicubic(u, v, [*w, *h], *repeat, |x, y| point(base, x, y))
             }
-            Self::Noise(noise, height, scale, n) => {
-                let mut sum = 0.;
-                for i in 0..*n {
-                    let coord = |v: f64| (v / 65.537f32 as f64 / scale * (1 << i) as f64) as f32;
-                    sum += noise.at_2d(coord(x), coord(y)) as f64;
-                }
-                (sum / *n as f64 + 0.5) * height
-            }
+            Self::Noise(..) => self.noise_value(&[x, y]),
         }
     }
 }
@@ -410,4 +414,109 @@ pub(crate) fn bicubic(
         cubic(row, dy)
     });
     cubic(rows, dx).max(lo).min(hi)
+}
+
+impl Heights {
+    pub fn noise_value(&self, coords: &[f64]) -> f64 {
+        let Self::Noise(noise, height, scale, n) = self else {
+            return f64::NAN;
+        };
+        let mut sum = 0.;
+        for i in 0..*n {
+            let c = |v: f64| v / f64::from(65.537f32) / scale * (1 << i) as f64;
+            sum += f64::from(match coords {
+                &[x] => noise.at_1d(c(x)),
+                &[x, y] => noise.at_2d_double(c(x), c(y)),
+                &[x, y, z] => noise.at_double(c(x), c(y), c(z)),
+                _ => return f64::NAN,
+            })
+        }
+        (sum / *n as f64 + 0.5) * height
+    }
+    pub fn transformed(base: Arc<Self>, scale: [f32; 2], offsets: [i32; 2], rotation: f32) -> Self {
+        if scale == [1.; 2] && rotation == 0. {
+            return Self::Translate(base, offsets);
+        }
+        let [sx, sy] = scale.map(|n| f64::from(1f32 / n));
+        let [dx, dy] = offsets.map(|n| f64::from(n.wrapping_neg()));
+        let (sin, cos) = (-f64::from(rotation)).sin_cos();
+        Self::Transform(
+            base,
+            [
+                [sx * cos, -sx * sin, sx * dx],
+                [sy * sin, sy * cos, sy * dy],
+            ],
+        )
+    }
+    pub fn colour(&self, x: i32, y: i32) -> crate::anvil::Result<u32> {
+        match self {
+            Self::Raster(b) => b.colour(x, y),
+            Self::Translate(base, [a, b]) => base.colour(x.wrapping_sub(*a), y.wrapping_sub(*b)),
+            Self::Transform(base, m) => {
+                let [u, v] = m.map(|[a, b, c]| {
+                    let n = (a * f64::from(x as f32) + b * f64::from(y as f32) + c) as f32;
+                    (f64::from(n) + 0.5).floor() as i32
+                });
+                base.colour(u, v)
+            }
+            Self::Displacement(base, angle, distance) => {
+                let a = angle.sample(x, y);
+                let d = distance.sample(x, y);
+                let axis = |n: i32, f: f64| (f64::from(n) + f * d + 0.5).floor() as i64 as i32;
+                base.colour(axis(x, a.sin()), axis(y, a.cos()))
+            }
+            _ => Ok((self.sample(x, y).round().clamp(0., 255.) as u32) * 0x010101),
+        }
+    }
+
+    /// WorldPainter's finite extent, or None for a map defined everywhere.
+    pub fn extent(&self) -> Option<[i32; 4]> {
+        match self {
+            Self::Raster(b) => {
+                let [w, h] = b.dimensions();
+                Some([0, 0, w, h])
+            }
+            Self::Slope(base, _) | Self::Displacement(base, ..) => base.extent(),
+            Self::Bicubic(_, [w, h], _) if *w >= 0 => Some([0, 0, *w, *h]),
+            Self::Binary(_, a, b) | Self::Product(a, b) => match (a.extent(), b.extent()) {
+                (None, v) | (v, None) => v,
+                (Some([x, y, w, h]), Some([u, v, r, s])) => {
+                    let union = |x: i32, w: i32, u: i32, r: i32| {
+                        ((x as i64 + w as i64).max(u as i64 + r as i64) - x.min(u) as i64)
+                            .min(i32::MAX as i64) as i32
+                    };
+                    Some([x.min(u), y.min(v), union(x, w, u, r), union(y, h, v, s)])
+                }
+            },
+            Self::Translate(base, [a, b]) => {
+                let [x, y, w, h] = base.extent()?;
+                Some([x.wrapping_add(*a), y.wrapping_add(*b), w, h])
+            }
+            Self::Transform(base, [[a, b, c], [d, e, f]]) => {
+                let [x, y, w, h] = base.extent()?.map(f64::from);
+                let det = a * e - b * d;
+                let mut min = [f64::INFINITY; 2];
+                let mut max = [f64::NEG_INFINITY; 2];
+                for (u, v) in [(x, y), (x + w, y), (x, y + h), (x + w, y + h)] {
+                    let (u, v) = (u - c, v - f);
+                    let p = if *b == 0. && *d == 0. {
+                        [u / a, v / e]
+                    } else {
+                        [(u * e - v * b) / det, (v * a - u * d) / det]
+                    };
+                    for i in 0..2 {
+                        min[i] = min[i].min(p[i]);
+                        max[i] = max[i].max(p[i]);
+                    }
+                }
+                Some([
+                    min[0] as i32,
+                    min[1] as i32,
+                    (max[0] - min[0]).ceil() as i32,
+                    (max[1] - min[1]).ceil() as i32,
+                ])
+            }
+            _ => None,
+        }
+    }
 }

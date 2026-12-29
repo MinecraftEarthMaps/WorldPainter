@@ -35,7 +35,7 @@ impl<'a> Chain<'a> {
         target: Option<(usize, i32)>,
         worlds: &'a mut [World2],
         layers: &mut Vec<LayerAsset>,
-        bitmaps: &'a [Option<Bitmap>],
+        bitmaps: &'a [Option<std::sync::Arc<Bitmap>>],
     ) -> Result<(Self, Option<&'a mut Dimension>)> {
         let key = |(world, id)| -> Result<Key> { Ok((world, anchor(id)?)) };
         let dest = target.map(key).transpose()?;

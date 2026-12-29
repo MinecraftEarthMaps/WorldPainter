@@ -1024,7 +1024,7 @@ globalThis.print = (...args) => __print(args.join(" "));
             req.terrain = terrainIndex(source);
         }
         const builder = operation(operationName, [], () => {
-            if (operationName === "applyHeightMap") req.image = source.handle();
+            if (operationName === "applyHeightMap") req.image = source.nativeId();
             if (!destination) throw new Error("world not specified");
             if (filter instanceof DefaultFilter) filter.setDimension(destination.getDimension(req.dimension));
             req.filters = filter?.specs() ?? [];
@@ -1141,7 +1141,11 @@ globalThis.print = (...args) => __print(args.join(" "));
                 const name = image.getName().replace(/\.[^.]*$/, "");
                 return wrapWorld(call("createWorld", image.index, name, {...opts, imageFile:image.file}));
             });
-            builder.fromHeightMap = value => { image = value; return builder; };
+            builder.fromHeightMap = value => {
+                if (!(value instanceof heightMaps.BitmapHeightMap)) throw new TypeError("Expected BitmapHeightMap");
+                image = value;
+                return builder;
+            };
             builder.withMapFormat = format => { opts.platform = format.id; return builder; };
             for (const key of ["scale", "withWaterLevel", "withLowerBuildLimit", "withUpperBuildLimit"]) {
                 builder[key] = value => { opts[key] = Number(value); return builder; };
@@ -1158,38 +1162,7 @@ globalThis.print = (...args) => __print(args.join(" "));
         getHeightMap() {
             let channel;
             const builder = operation("getHeightMap", ["fromFile"], o => {
-                const b = loadBitmap(o.fromFile, channel);
-                return Object.assign(b, {
-                    getName: () => b.name,
-                    getClass: () => ({getDeclaredField(name) {
-                        if (name !== "image") throw new Error("Unknown field " + name);
-                        return {setAccessible() {}, get: map => map};
-                    }}),
-                    getRaster: () => ({getSamples(x,y,w,h,band,buf) {
-                        if (band !== 0) throw new Error("Only the height channel is available");
-                        buf ??= new Int32Array(w*h);
-                        for (let row = 0; row < h; row++) {
-                            const values = __samples(b.index, x, y+row, w);
-                            if (!values) throw new RangeError("Invalid sample bounds");
-                            buf.set(values, row*w);
-                        }
-                        return buf;
-                    }}),
-                    getWidth: () => b.width,
-                    getHeight: (x, y) => x === undefined ? b.height : call("sample", b.index, Number(x), Number(y)),
-                    getBitDepth: () => b.bitDepth,
-                    getColour: (x,y) => call("colour",b.index,Number(x),Number(y)),
-                    getRange: () => (b.range ??= call("range",b.index)).slice(),
-                    getMinHeight: () => b.limits[0],
-                    getMaxHeight: () => b.limits[1],
-                    getChannel: () => b.channel,
-                    getImageFile: () => new File(b.file),
-                    hasAlpha: () => b.alpha,
-                    isSigned: () => b.limits[0] < 0,
-                    isFloatingPoint: () => b.floating,
-                    isRepeat: () => false,
-                    getExtent: () => ({x: 0, y: 0, width: b.width, height: b.height})
-                });
+                return new heightMaps.BitmapHeightMap(loadBitmap(o.fromFile,channel));
             });
             ["Red","Green","Blue"].forEach((color, i) => {
                 builder["select" + color + "Channel"] = function() { channel = i; return builder; };
@@ -2009,6 +1982,8 @@ globalThis.print = (...args) => __print(args.join(" "));
     }
     TileRenderer.LightOrigin = Object.fromEntries(["NORTHWEST","NORTHEAST","SOUTHEAST","SOUTHWEST","ABOVE"].map(k => [k,k]));
     const populate = wrapLayer(call("getLayer", null, "Populate", null));
+    const heightMaps = __heightMaps(call,NoiseSettings,File);
+    delete globalThis.__heightMaps;
     const types = new Map([
         ["org.pepsoft.worldpainter.GameType", GameType],
         ["org.pepsoft.worldpainter.World2", {BorderSettings}],
@@ -2106,6 +2081,7 @@ globalThis.print = (...args) => __print(args.join(" "));
     })) {
         types.set("org.pepsoft.worldpainter.layers."+name, {INSTANCE:wrapLayer(call("getLayer",null,label,null))});
     }
+    heightMaps.register(types);
     const arrayTypes = new Map(Object.entries({
         "byte[]":Int8Array,"short[]":Int16Array,"int[]":Int32Array,"long[]":BigInt64Array,
         "float[]":Float32Array,"double[]":Float64Array,"char[]":Uint16Array

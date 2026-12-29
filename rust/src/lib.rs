@@ -61,6 +61,7 @@ pub mod jnbt;
 pub mod layer_order;
 pub mod lighting;
 mod master;
+pub use master::heights::{HeightRaster,Heights};
 pub mod materials;
 mod mc115;
 pub mod mc118;

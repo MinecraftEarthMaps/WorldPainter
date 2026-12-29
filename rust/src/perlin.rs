@@ -49,8 +49,19 @@ impl PerlinNoise {
         self.at(a, b, c)
     }
     pub fn at(&self, a: f32, b: f32, c: f32) -> f32 {
-        let [i, j, k] = [a, b, c].map(|v| v.floor() as i32);
-        let [x, y, z] = [a, b, c].map(|v| v - v.floor());
+        Self::sample_cube(
+            self,
+            [a, b, c].map(|v| v.floor() as i32 & 255),
+            [a, b, c].map(|v| v - v.floor()),
+        )
+    }
+    pub(crate) fn at_double(&self, a: f64, b: f64, c: f64) -> f32 {
+        let [i, j, k] = [a, b, c].map(|v| v.floor() as i32 & 255);
+        let [x, y, z] = [a, b, c].map(|v| (v - v.floor()) as f32);
+        self.sample_cube([i, j, k], [x, y, z])
+    }
+    #[inline]
+    fn sample_cube(&self, [i, j, k]: [i32; 3], [x, y, z]: [f32; 3]) -> f32 {
         let perm = |i: i32| self.0[(i & 255) as usize] as i32;
         let plane = |dx| {
             let row = |dy| {
@@ -75,8 +86,28 @@ impl PerlinNoise {
     /// FastPerlin.sampleResult(double, double) uses a third permutation lookup
     /// and the XY projection of the same 16 gradients as its 3D overload.
     pub fn at_2d(&self, x: f32, y: f32) -> f32 {
-        let (i, j) = (x.floor() as i32, y.floor() as i32);
-        let (x, y) = (x - x.floor(), y - y.floor());
+        self.sample_square(
+            x.floor() as i32 & 255,
+            y.floor() as i32 & 255,
+            x - x.floor(),
+            y - y.floor(),
+        )
+    }
+    pub(crate) fn at_1d(&self, a: f64) -> f32 {
+        let i = a.floor() as i32 & 255;
+        let x = (a - a.floor()) as f32;
+        let p = |i: u8| self.0[i as usize];
+        let g = |dx| grad(p(p(p((i + dx) as u8))), x - dx as f32, 0., 0.);
+        mix(fade(x), g(0), g(1))
+    }
+    // FastPerlin floors in double precision before narrowing the fraction.
+    pub(crate) fn at_2d_double(&self, x: f64, y: f64) -> f32 {
+        let (i, j) = (x.floor() as i32 & 255, y.floor() as i32 & 255);
+        let (x, y) = ((x - x.floor()) as f32, (y - y.floor()) as f32);
+        self.sample_square(i, j, x, y)
+    }
+    #[inline]
+    fn sample_square(&self, i: i32, j: i32, x: f32, y: f32) -> f32 {
         let perm = |n: i32| self.0[(n & 255) as usize] as i32;
         let column = |dx| {
             let row = |dy| {

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! MappingOp. The scripting host sends one mapping per go(), never a
 //! cross-language call per block.
-use super::bitmap::Bitmap;
 use serde::Deserialize;
 use std::collections::HashMap;
+use std::sync::Arc;
+use wp_slope::Heights;
 use wp_slope::{
     anvil::Result, dimension::Dimension, script_filter::ScriptFilter, terrain::Terrain, tile::*,
     world_io::Anchor,
@@ -70,7 +71,7 @@ impl Mapping {
     pub fn apply(
         &self,
         d: &mut Dimension,
-        image: Option<&Bitmap>,
+        image: Option<Arc<Heights>>,
         filter: &super::filters::Chain,
         layer: Option<Layer>,
     ) -> Result<()> {
@@ -127,15 +128,21 @@ impl Mapping {
         if self.scale <= 0 {
             return Err("invalid scale".into());
         }
-        let inverse = f64::from(1f32 / (self.scale as f32 / 100.));
-        let [ox, oy] = self.shift;
-        let bounds = image.map(|b| {
-            [
-                ox as i64,
-                oy as i64,
-                ox as i64 + (b.width as f64 / inverse).ceil() as i64,
-                oy as i64 + (b.height as f64 / inverse).ceil() as i64,
-            ]
+        let image = image.map(|base| {
+            if self.scale == 100 && self.shift == [0; 2] {
+                base
+            } else {
+                Arc::new(Heights::transformed(
+                    base,
+                    [self.scale as f32 / 100.; 2],
+                    self.shift,
+                    0.,
+                ))
+            }
+        });
+        let bounds = image.as_ref().and_then(|m| m.extent()).map(|r| {
+            let [x, y, w, h] = r.map(i64::from);
+            [x, y, x.wrapping_add(w), y.wrapping_add(h)]
         });
         // Dimension setters ignore absent tiles. Iterate existing tiles in
         // vertical strips to preserve the original x-major scan even across seams.
@@ -154,24 +161,15 @@ impl Mapping {
                     });
                     for y in lo..hi {
                         let y = y as i32;
-                        let v = if let Some(image) = image {
-                            let pos = |n: i32, o: i32| {
-                                if self.scale == 100 {
-                                    (n - o) as f64
-                                } else {
-                                    (n as f32 as f64 * inverse - o as f64 * inverse) as f32 as f64
-                                }
-                            };
-                            let (a, b) = (pos(x, ox), pos(y, oy));
+                        let v = if let Some(image) = &image {
                             if grey {
-                                let n = (image.sample(a as i32, b as i32) + 0.5).floor() as i64;
+                                let n = (image.sample(x, y) + 0.5).floor() as i64;
                                 if !(0..=65535).contains(&n) || table[n as usize] == -1 {
                                     continue;
                                 }
                                 table[n as usize]
                             } else {
-                                let rgb = image
-                                    .colour((a + 0.5).floor() as i32, (b + 0.5).floor() as i32)?;
+                                let rgb = image.colour(x, y)?;
                                 let Some(&value) = colours.get(&rgb) else {
                                     continue;
                                 };

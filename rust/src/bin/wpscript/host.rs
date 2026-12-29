@@ -28,7 +28,8 @@ pub struct Host {
     sample_palette: Option<wp_slope::materials::NamedPalette>,
     samplers:
         std::collections::HashMap<(bool, usize), (i64, wp_slope::mixed_material::MixedMaterial)>,
-    bitmaps: Vec<Option<super::bitmap::Bitmap>>,
+    bitmaps: Vec<Option<std::sync::Arc<super::bitmap::Bitmap>>>,
+    pub(super) height_maps: super::heights::Maps,
     configs: Vec<(Vec<u8>, usize)>,
     selected: Option<usize>,
     images: Vec<Option<super::canvas::Canvas>>,
@@ -198,6 +199,10 @@ impl Host {
         )
     }
     pub fn release(&mut self, id: usize, kind: u8) {
+        if kind == 4 {
+            self.height_maps.release(id);
+            return;
+        }
         if kind == 3 {
             if let Some(slot) = self.plant_providers.get_mut(id) {
                 *slot = None;
@@ -807,12 +812,7 @@ impl Host {
                     .transpose()?;
                 let image = request
                     .image
-                    .map(|i| {
-                        self.bitmaps
-                            .get(i)
-                            .and_then(Option::as_ref)
-                            .ok_or("unknown height map")
-                    })
+                    .map(|i| self.height_maps.get(i).cloned())
                     .transpose()?;
                 let (filters, d) = super::filters::Chain::prepare(
                     &request.filters,
@@ -829,32 +829,40 @@ impl Host {
                 )?;
                 Ok(Value::Null)
             }
+            "randomSeed" => Ok(json!(wp_slope::random::Random::unseeded()
+                .next_long()
+                .to_string())),
+            "heightNode" => {
+                let node = serde_json::from_value(a[1].clone())?;
+                let children: Vec<usize> = serde_json::from_value(a[2].clone())?;
+                Ok(json!(self.height_maps.insert(
+                    node,
+                    &children,
+                    &self.bitmaps
+                )?))
+            }
+            "heightExtent" | "heightRange" | "heightColour" | "noiseValue" => {
+                let map = self.height_maps.get(index(&a[1])?)?;
+                match op {
+                    "heightExtent" => Ok(json!(map.extent())),
+                    "heightRange" => Ok(json!(map.range())),
+                    "noiseValue" => {
+                        let v: Vec<f64> = serde_json::from_value(a[2].clone())?;
+                        Ok(json!(map.noise_value(&v)))
+                    }
+                    _ => {
+                        let x = a[2].as_f64().ok_or("invalid x")?;
+                        let y = a[3].as_f64().ok_or("invalid y")?;
+                        Ok(json!(map.colour(x as i32, y as i32)? as i32))
+                    }
+                }
+            }
             "heightMap" => {
                 let file = string(&a[1])?;
                 let image = super::bitmap::Bitmap::load(file, a[2].as_u64().map(|n| n as usize))?;
                 let result = json!({"index":self.bitmaps.len(),"width":image.width,"height":image.height,"bitDepth":image.bits,"channel":image.channel,"limits":image.limits(),"alpha":image.alpha,"floating":image.floating(),"name":Path::new(file).file_name().and_then(|s|s.to_str())});
-                self.bitmaps.push(Some(image));
+                self.bitmaps.push(Some(std::sync::Arc::new(image)));
                 Ok(result)
-            }
-            "sample" | "colour" | "range" => {
-                let image = self
-                    .bitmaps
-                    .get(index(&a[1])?)
-                    .and_then(Option::as_ref)
-                    .ok_or("unknown height map")?;
-                if op == "range" {
-                    return Ok(json!(image.range()));
-                }
-                if op == "colour" {
-                    return Ok(json!(image.colour(
-                        a[2].as_f64().ok_or("invalid x")? as i32,
-                        a[3].as_f64().ok_or("invalid y")? as i32
-                    )? as i32));
-                }
-                Ok(json!(image.sample(
-                    a[2].as_f64().ok_or("invalid x")? as i32,
-                    a[3].as_f64().ok_or("invalid y")? as i32
-                )))
             }
             "getenv" => Ok(json!(env::var(string(&a[1])?).ok())),
             "exists" => Ok(json!(Path::new(string(&a[1])?).exists())),

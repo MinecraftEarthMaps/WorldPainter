@@ -16,6 +16,7 @@ mod export;
 mod filters;
 mod finish;
 mod forest;
+mod heights;
 mod host;
 mod mapping;
 mod models;
@@ -121,6 +122,20 @@ fn run() -> Result<()> {
                 })
             }),
         )?;
+        let maps = host.clone();
+        globals.set(
+            "__heightReader",
+            Func::from(move |id: usize| {
+                let map = maps.borrow().height_maps.get(id).ok()?.clone();
+                Some(Func::from(move |x: f64, y: f64, float: bool| {
+                    if float {
+                        map.sample_scaled(x as f32, y as f32)
+                    } else {
+                        map.sample(x as i32, y as i32)
+                    }
+                }))
+            }),
+        )?;
         let raster = host.clone();
         globals.set(
             "__samples",
@@ -188,6 +203,7 @@ fn run() -> Result<()> {
             })),
         )?;
         let execute = || -> rquickjs::Result<()> {
+            ctx.eval::<(), _>(include_str!("heights.js"))?;
             ctx.eval::<(), _>(include_str!("bindings.js"))?;
             evaluate(ctx.clone(), script)?;
             ctx.eval::<(), _>("wp.checkGoCalled(null)")?;
