@@ -622,3 +622,26 @@ impl Dimension {
         changes
     }
 }
+
+/// A Tile can register with UndoManager independently of its Dimension.
+/// Retain just that tile, including when it lives on a detached grid.
+pub struct TileFrame(Arc<Tile>);
+
+impl Dimension {
+    pub fn tile_frame(&self, x: i32, y: i32) -> Option<TileFrame> {
+        self.tiles.get(&(x, y)).cloned().map(TileFrame)
+    }
+
+    pub fn exchange_tile(&mut self, frame: &mut TileFrame) -> Option<u8> {
+        let pos = (frame.0.x, frame.0.y);
+        let current = self.tiles.get(&pos)?;
+        if Arc::ptr_eq(current, &frame.0) {
+            return Some(0);
+        }
+        let mask = current.changed_buffers(&frame.0);
+        if mask != 0 {
+            std::mem::swap(Arc::make_mut(&mut self.tiles).get_mut(&pos)?, &mut frame.0);
+        }
+        Some(mask)
+    }
+}

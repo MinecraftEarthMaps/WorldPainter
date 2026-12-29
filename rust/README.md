@@ -99,10 +99,16 @@ create or arm savepoints, undo and redo edits, and read dimension snapshots.
 Frames share unchanged tiles and retain managed attributes. Ordinary dimension
 settings and tile additions or removals stay outside the undo history.
 Snapshots freeze tile membership when captured. Java can consult the live
-dimension for a tile it has not looked up yet. Replay notifications use
-buffer content differences, so a write of the same value may produce fewer
-callbacks than Java. Direct registration of standalone tile buffers and
-arbitrary plugin buffers is still unsupported.
+dimension for a tile it has not looked up yet. Direct setters track writes
+even when values are unchanged. Bulk operations still infer replay events
+from differences in buffer contents.
+
+Standalone tiles support `register` and `unregister`. Scripts can also use
+`BufferKey`, `addBuffer`, `getBufferForEditing`, `getBuffer`, `removeBuffer`
+and `getSnapshot` on the same timeline. The first edit after a savepoint
+copies arrays, lists, maps, sets and values with a script-visible `clone`
+method. A discarded frame invalidates its script buffer snapshots. JVM
+object memory sizing and arbitrary Java plugin classes remain unsupported.
 
 Scripts can use `AttributeKey` on worlds and dimensions. World reads return
 a Java-style `Optional`, while dimension reads return the value or default.

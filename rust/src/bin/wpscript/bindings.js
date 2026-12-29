@@ -110,7 +110,10 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     delete globalThis.__undoBindings;
     const tileWriters=new WeakMap();
     function detach(tile,world,slot) {
-        if (tile.d) events.remove(tile,tile.d);
+        if (tile.d) {
+            undo.detach(tile);
+            events.remove(tile,tile.d);
+        }
         const lease=__lease(slot,6);
         // The isolated grid shares the owning world's layer registry only.
         const id={dim:0,role:"DETACHED",invert:false,id:0,detached:slot};
@@ -127,6 +130,8 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     class Tile {
         constructor(x,y,min,max) { return newTile(null,x,y,min,max); }
         getClass() { return Tile; }
+        register(manager) { undo.registerTile(this,manager); }
+        unregister() { undo.unregisterTile(this); }
         addListener(listener) { events.add(this,listener); }
         removeListener(listener) { events.remove(this,listener); }
         isEventsInhibited() { return !!this.inhibited; }
@@ -155,7 +160,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         getMinHeight() { return this.invoke("tileLimits",this.x,this.y)[0]; }
         getMaxHeight() { return this.invoke("tileLimits",this.x,this.y)[1]; }
         setMinMaxHeight(min,max,transform) {
-            undo.edit(this.d);
+            undo.edit(this.d,this.x,this.y);
             this.inhibitEvents();
             try {
                 if (this.invoke("tileSetLimits",this.x,this.y,[min|0,max|0,
@@ -175,10 +180,12 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         hasLayer(l) { return this.invoke("tileHasLayer",l.index,this.x,this.y); }
         containsOneOf(...layers) { return layers.flat().some(l => this.hasLayer(l)); }
         clearLayerData(l,y,excluded) {
-            undo.edit(this.d);
             if (arguments.length===1) {
+                if (undo.tracked(this.d) && !this.hasLayer(l)) return;
+                undo.edit(this.d,this.x,this.y,l.size==="BIT" || l.size==="BIT_PER_CHUNK" ? 8 : 16);
                 if (this.invoke("tileClearLayer",l.index,this.x,this.y)) events.notify(this,"layerDataChanged",l);
             } else {
+                undo.edit(this.d,this.x,this.y,24);
                 const changed=this.invoke("tileClearCell",this.x*128+local(l),this.y*128+local(y),
                     excluded==null?[]:Array.from(excluded,layer=>layer.index));
                 for (const layer of events.orderedLayers(changed.map(wrapLayer))) events.notify(this,"layerDataChanged",layer);
@@ -186,7 +193,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         }
         setBitLayerValue(l,x,y,v) {
             if (arguments.length===1) {
-                undo.edit(this.d);
+                undo.edit(this.d,this.x,this.y,8);
                 this.invoke("tileFillBits",l.index,this.x,this.y);
                 events.notify(this,"layerDataChanged",l);
             } else tileWriters.get(this.d)(this,"setBitLayerValueAt",this.x*128+local(x),this.y*128+local(y),v,l);
@@ -427,7 +434,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     }
     function applyCompiledTheme(tile,x,y,theme) {
         if (tile instanceof TileSnapshot) readOnlySnapshot();
-        undo.edit(tile.d);
+        undo.edit(tile.d,tile.x,tile.y);
         const [world,anchor]=dimensionIds.get(tile.d);
         x=local(x); y=local(y);
         const result=call("applyCompiledTheme",world,anchor,theme.compiledId(world),
@@ -468,7 +475,9 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             // Tile.set* is a direct write. Dimension.set* first obtains a
             // tile for editing, which may defer its listener callbacks.
             if (!source && dirtyTiles) source=api.getTileForEditing(x>>7,y>>7);
-            undo.edit(api);
+            const buffer=layer ? (method==="setBitLayerValueAt" ? 8 : 16) :
+                method==="setWaterLevelAt" ? 4 : method==="setTerrainAt" ? 2 : 1;
+            undo.edit(api,x>>7,y>>7,buffer,!source);
             let changed,kind;
             if (layer) {
                 kind="layerDataChanged";
@@ -591,7 +600,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
                 const factory=themes.factories.get(api);
                 const [u,v]=coordinates(x,y);
                 if (!factory?.theme) {
-                    undo.edit(api);
+                    undo.edit(api,u>>7,v>>7,0,true);
                     const tile=dirtyTiles ? api.getTileForEditing(u>>7,v>>7) : tiles.get((u>>7)+","+(v>>7));
                     const live=!!tile && !!events.observed(tile);
                     const result=invoke("applyTheme",u,v,live);
@@ -794,6 +803,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             }
             invoke("addTile",t.x,t.y,t.lease(),owner);
             revision++;
+            undo.detach(t);
             undo.add(api);
             delete t.lease;
             Object.assign(t,{d:api,invoke});
@@ -806,7 +816,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             const [tx,ty]=coordinates(x,y), key=tx+","+ty;
             const t=tiles.get(key) ?? ((dirtyTiles || callbacks.listening()) ? api.getTile(tx,ty) : null);
             const slot=invoke("removeTile",tx,ty,!!t);
-            undo.remove(api,tx,ty);
+            if (!t) undo.remove(api,tx,ty);
             revision++;
             tiles.delete(key);
             if (t) {
@@ -1774,7 +1784,8 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             const run=(dimension,coords)=>{
                 const [wi,anchor]=dimensionIds.get(dimension);
                 syncCombined(wi,this.index);
-                undo.edit(dimension);
+                if (coords?.length===1) undo.edit(dimension,...coords[0]);
+                else undo.edit(dimension);
                 const result=call("applyCombined",wi,anchor,this.index,coords);
                 result.added=result.added.map(wrapLayer);
                 return result;

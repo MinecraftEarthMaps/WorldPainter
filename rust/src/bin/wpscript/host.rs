@@ -26,6 +26,7 @@ fn mcem_engine() -> bool {
 #[derive(Default)]
 pub struct Host {
     worlds: Vec<World2>,
+    tile_frames: Vec<Option<(usize, wp_slope::dimension::TileFrame)>>,
     undo_frames: Vec<Option<(usize, wp_slope::world_io::undo::UndoFrame)>>,
     mappings: Vec<Option<super::mapping::Observed>>,
     loose: Vec<Option<dimensions::Loose>>,
@@ -262,6 +263,12 @@ impl Host {
         super::bitmap::transfer(image, rect, band, values, write)
     }
     pub fn release(&mut self, id: usize, kind: u8) {
+        if kind == 9 {
+            if let Some(frame) = self.tile_frames.get_mut(id) {
+                *frame = None;
+            }
+            return;
+        }
         if kind == 8 {
             if let Some(snapshot) = self.loose.get_mut(id) {
                 *snapshot = None;
@@ -1546,6 +1553,36 @@ impl Host {
                 let detached = a[2].get("detached").map(index).transpose()?;
                 if method == "dimensionSnapshot" {
                     return self.snapshot_slot(wi, anchor);
+                }
+                if matches!(method, "undoTileFrame" | "undoTileSwap") {
+                    let grid = if let Some(id) = detached {
+                        self.detached.get(id, wi)?
+                    } else {
+                        &mut world
+                            .dimensions
+                            .get_mut(&anchor)
+                            .ok_or("unknown dimension")?
+                            .dimension
+                    };
+                    if method == "undoTileFrame" {
+                        let frame = grid
+                            .tile_frame(
+                                serde_json::from_value(a[4].clone())?,
+                                serde_json::from_value(a[5].clone())?,
+                            )
+                            .ok_or("missing undo tile")?;
+                        self.tile_frames.push(Some((wi, frame)));
+                        return Ok(json!(self.tile_frames.len() - 1));
+                    }
+                    let (_, frame) = self
+                        .tile_frames
+                        .get_mut(index(&a[4])?)
+                        .and_then(Option::as_mut)
+                        .filter(|(owner, _)| *owner == wi)
+                        .ok_or("invalid tile frame")?;
+                    return Ok(json!(grid
+                        .exchange_tile(frame)
+                        .ok_or("missing undo tile")?));
                 }
                 if method == "undoFrame" {
                     let frame = world.undo_frame(&anchor)?;
