@@ -27,20 +27,10 @@ pub fn rings() -> Vec<Vec<Point>> {
         .into_iter()
         .map(|r| {
             let mut ring = Vec::new();
-            let (mut x, mut y, mut error) = (r, 0, 1 - r);
-            while x >= y {
-                ring.extend([(x, y), (-x, y), (-x, -y), (x, -y)]);
-                if x != y {
-                    ring.extend([(y, x), (-y, x), (-y, -x), (y, -x)]);
-                }
-                y += 1;
-                if error < 0 {
-                    error += 2 * y + 1;
-                } else {
-                    x -= 1;
-                    error += 2 * (y - x + 1);
-                }
-            }
+            let Ok(()) = crate::geometry::circle::<std::convert::Infallible>(r, |x, y, _| {
+                ring.push((x, y));
+                Ok(())
+            });
             ring
         })
         .collect()
@@ -49,27 +39,15 @@ pub fn rings() -> Vec<Vec<Point>> {
 // GeometryUtil.visitLine excludes the endpoint except for a single point.
 // Accumulate in f32 and truncate toward zero, including negative coordinates.
 fn line((x, y): Point, (u, v): Point, mut visit: impl FnMut(i32, i32)) {
-    if (x, y) == (u, v) {
-        visit(x, y);
-        return;
-    }
-    let (dx, dy) = (u.wrapping_sub(x), v.wrapping_sub(y));
-    let wide = dx.unsigned_abs() > dy.unsigned_abs();
-    let (mut a, mut b, major, minor) = if wide {
-        (x, y as f32, dx, dy)
-    } else {
-        (y, x as f32, dy, dx)
-    };
-    let step = minor as f32 / major.unsigned_abs() as f32;
-    for _ in 0..major.unsigned_abs() {
-        if wide {
-            visit(a, b as i32)
-        } else {
-            visit(b as i32, a)
-        }
-        a = a.wrapping_add(major.signum());
-        b += step;
-    }
+    let Ok(()) = crate::geometry::visit_line::<std::convert::Infallible>(
+        (x, y),
+        (u, v),
+        std::num::NonZeroI32::new(1).unwrap(),
+        |x, y, _| {
+            visit(x, y);
+            Ok(())
+        },
+    );
 }
 
 pub fn segment(a: Point, b: Point, area: i32, carve: bool) -> crate::anvil::Result<Vec<Point>> {

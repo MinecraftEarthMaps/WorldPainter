@@ -169,26 +169,44 @@ impl GroundCover {
         }
     }
     fn thickness_at(&self, d: &Dimension, x: i32, y: i32) -> (i32, f32) {
-        let n = self.thickness.abs();
+        let dist = if self.thickness.abs() > 1 && self.edge != Edge::Sheer && self.width > 0 {
+            d.distance_to_edge(self.layer, x, y, self.width as f32 + 1.)
+        } else {
+            f32::INFINITY
+        };
+        let delta = self.noise.as_ref().map_or(0., |n| n.variation_2d(x, y));
+        self.edge
+            .thickness(self.thickness, self.width, self.smooth, dist, delta)
+    }
+}
+impl Edge {
+    fn thickness(
+        &self,
+        thickness: i32,
+        width: i32,
+        smoothing: bool,
+        dist: f32,
+        delta: f64,
+    ) -> (i32, f32) {
+        let n = thickness.wrapping_abs();
         let mut whole = n;
         let mut smooth = n as f32;
-        if n > 1 && self.edge != Edge::Sheer && self.width > 0 {
-            let width = self.width as f32;
-            let dist = d.distance_to_edge(self.layer, x, y, width + 1.);
+        if n > 1 && *self != Edge::Sheer && width > 0 {
+            let width = width as f32;
             let rounded = || (1. - (1. - (dist as f64 - 0.5) / width as f64).powi(2)).sqrt();
             if dist < width + 1. {
                 let f = ((dist - 1.) / (width - 1.)) as f64;
                 let span = (n - 2) as f64;
-                whole = match self.edge {
+                whole = match self {
                     Edge::Linear => (1.5 + f * span) as i32,
                     Edge::Smooth => (1.5 + span / 2. - (f * PI).cos() * span / 2.) as i32,
                     Edge::Rounded => (1.5 + rounded() * span) as i32,
                     Edge::Sheer => n,
                 };
             }
-            if self.smooth && dist < width {
+            if smoothing && dist < width {
                 let f = (dist / (width + 1.)) as f64;
-                smooth = (match self.edge {
+                smooth = (match self {
                     Edge::Linear => f,
                     Edge::Smooth => (1. - (f * PI).cos()) / 2.,
                     Edge::Rounded => rounded(),
@@ -196,13 +214,29 @@ impl GroundCover {
                 } * n as f64) as f32;
             }
         }
-        if let Some(noise) = &self.noise {
-            let delta = noise.variation_2d(x, y);
-            whole = (whole as f64 + delta) as i32;
-            smooth = (smooth as f64 + delta) as f32;
-        }
-        (whole, smooth)
+        (
+            (whole as f64 + delta) as i32,
+            (smooth as f64 + delta) as f32,
+        )
     }
+}
+
+/// Capture the layer parameters once when a script renders a chunk.
+pub fn thickness_profile(
+    shape: &str,
+    thickness: i32,
+    width: i32,
+    smooth: bool,
+) -> impl Fn(f32, f64) -> (i32, f32) {
+    let edge = match shape {
+        "LINEAR" => Edge::Linear,
+        "SMOOTH" => Edge::Smooth,
+        "ROUNDED" => Edge::Rounded,
+        _ => Edge::Sheer,
+    };
+    move |distance, delta| edge.thickness(thickness, width, smooth, distance, delta)
+}
+impl GroundCover {
     fn offset(&self, height: i32, whole: i32) -> i32 {
         let Some(pattern) = self.material.pattern_height() else {
             return 0;

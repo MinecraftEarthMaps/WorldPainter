@@ -199,16 +199,11 @@ impl SecondPassLayerExporter for Cliff {
                 let depth = dz.min(height - dz).min(16.);
                 replace &= depth > previous;
                 previous = depth;
-                let mut points = Vec::new();
-                crate::geometry::filled_circle(depth.ceil() as i32, |dx, dy| {
-                    if (dx != 0 || dy != 0)
-                        && ((dx * dx + dy * dy) as f32).sqrt() <= depth
-                        && d.value(self.layer, x + dx, y + dy) != 0
-                    {
-                        points.push((x + dx, y + dy));
+                crate::geometry::clipped_circle(depth, |dx, dy, _| -> Result<()> {
+                    let (a, b) = (x + dx, y + dy);
+                    if (dx == 0 && dy == 0) || d.value(self.layer, a, b) == 0 {
+                        return Ok(());
                     }
-                });
-                for (a, b) in points {
                     r.set_block(a, b, z, air);
                     if replace && r.block(a, b, z - 1).is_some_and(|i| p.solid(i)) {
                         let id = p.material_at_seed(
@@ -223,7 +218,8 @@ impl SecondPassLayerExporter for Cliff {
                         )?;
                         r.set_block(a, b, z - 1, p.stored(id));
                     }
-                }
+                    Ok(())
+                })?;
             }
         }
         Ok(())

@@ -294,20 +294,9 @@ fn norm([x, y, z]: [f64; 3]) -> f64 {
 // GeometryUtil.visitFilledAbsoluteSphere, visitFilledSphere and visitFilledCircle.
 // Preserve repeated visits and signed traversal order for floating-block cleanup.
 fn sphere(pos: [f64; 3], radius: f32, mut visit: impl FnMut([i32; 3], f32)) {
-    let center = pos.map(|v| (v + 0.5).floor() as i32);
-    let size = radius.ceil() as i32 + 1;
-    for dz in 0..=size {
-        let width = (((size * size - dz * dz) as f64).sqrt() + 0.5).floor() as i32;
-        for offset in [dz, -dz].into_iter().take(if dz == 0 { 1 } else { 2 }) {
-            let point = |dx: i32, dy: i32| {
-                let [x, y, z] = [center[0] + dx, center[1] + dy, center[2] + offset];
-                let distance =
-                    norm([pos[0] - x as f64, pos[1] - y as f64, pos[2] - z as f64]) as f32;
-                if distance <= radius {
-                    visit([x, y, z], distance);
-                }
-            };
-            crate::geometry::filled_circle(width, point);
-        }
-    }
+    let Ok(()) =
+        crate::geometry::absolute_sphere::<std::convert::Infallible>(pos, radius, |point, d| {
+            visit(point, d);
+            Ok(())
+        });
 }

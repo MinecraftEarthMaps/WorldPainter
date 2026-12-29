@@ -1,0 +1,246 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Layer.getExporterType and the interfaces inspected by scripts when choosing
+// layers for a particular export pass. World export itself runs in Rust.
+globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Material,platformBindings,builtins}) {
+    const root="org.pepsoft.worldpainter.", layers=root+"layers.", exporting=root+"exporting.";
+    const Layer=types.get(layers+"Layer"), Combined=types.get(layers+"CombinedLayer");
+    const Tunnel=types.get(layers+"tunnel.TunnelLayer"), Geometry=types.get(root+"util.GeometryUtil");
+    const {DefaultPlugin,Constants,Capability}=platformBindings;
+    const coverProfile=globalThis.__coverProfile;
+    delete globalThis.__coverProfile;
+    function register(name,type) {
+        const simple=name.slice(Math.max(name.lastIndexOf("."),name.lastIndexOf("$"))+1);
+        Object.defineProperties(type,{
+            name:{value:simple}, getName:{value:()=>name},getSimpleName:{value:()=>simple},
+            isInstance:{value:v=>v instanceof type},
+            isAssignableFrom:{value:t=>t===type || t?.prototype instanceof type}
+        });
+        types.set(name,type);
+        return type;
+    }
+    function contract(name,accepts) {
+        class Interface {
+            static [Symbol.hasInstance](value) { return accepts(value?.constructor); }
+        }
+        return register(name,Interface);
+    }
+    const passes=new Map();
+    const implementsPass=(type,pass)=>passes.get(type)?.includes(pass) ?? false;
+    contract(exporting+"LayerExporter",t=>passes.has(t));
+    const First=contract(exporting+"FirstPassLayerExporter",t=>implementsPass(t,"first"));
+    const Second=contract(exporting+"SecondPassLayerExporter",t=>implementsPass(t,"second"));
+    const Incidental=contract(exporting+"IncidentalLayerExporter",t=>implementsPass(t,"incidental"));
+    for (const type of [First,Second,Incidental]) passes.set(type,[]);
+    const Stage=enumType(["CARVE","ADD_FEATURES"]);
+    Second.Stage=Stage;
+    types.set(exporting+"SecondPassLayerExporter$Stage",Stage);
+    const {CARVE,ADD_FEATURES}=Stage;
+    contract(layers+"LayerContainer",t=>t===Combined || t?.prototype instanceof Combined);
+    contract(root+"plugins.LayerProvider",t=>t===DefaultPlugin);
+    class AbstractLayerExporter {
+        constructor(dimension,platform,settings,layer) {
+            Object.assign(this,{dimension,platform,settings,layer});
+        }
+        getClass() { return this.constructor; }
+        getLayer() { return this.layer; }
+        getDimension() { return this.dimension; }
+    }
+    register(exporting+"AbstractLayerExporter",AbstractLayerExporter);
+    passes.set(AbstractLayerExporter,[]);
+    const exporter=(path,type,flags=[])=>{
+        const name=layers+path;
+        const settings=types.get(name);
+        if (settings && settings!==type) Object.assign(type,settings);
+        passes.set(type,flags);
+        return register(name,type);
+    };
+    const base=exporter("exporters.AbstractCavesExporter",class extends AbstractLayerExporter {});
+    const tunnelBase=exporter("tunnel.AbstractTunnelLayerExporter",class extends base {});
+    const objects=types.get(layers+"exporters.WPObjectExporter");
+    Object.setPrototypeOf(objects.prototype,AbstractLayerExporter.prototype);
+    Object.setPrototypeOf(objects,AbstractLayerExporter);
+    exporter("exporters.WPObjectExporter",objects);
+    Layer.prototype.getExporterType=()=>null;
+    Layer.prototype.getExporter=function(d,p,settings) {
+        const type=this.getExporterType();
+        return type==null ? null : new type(d,p,settings,this);
+    };
+    const singleton=layer=>builtins.get(layer).constructor;
+    function bind(layer,path,parent,flags,stages,custom=false,init=null) {
+        const type=exporter(path,class extends parent {
+            constructor(d,p,settings,owner) {
+                if (custom) {owner=settings; settings=null;}
+                super(d,p,settings,owner ?? builtins.get(layer));
+                // WPObjectExporter also supplies static helpers and has no
+                // constructor of its own in the scripting bindings.
+                if (parent===objects) Object.assign(this,{dimension:d,platform:p,settings,layer:owner});
+                if (init) init(this);
+            }
+        },flags);
+        if (stages) type.prototype.getStages=stages;
+        if (layer!=null) {
+            const target=typeof layer==="string" ? singleton(layer) : layer;
+            target.prototype.getExporterType=()=>type;
+            if (custom) target.prototype.getExporter=function(d,p) {return new type(d,p,this);};
+        }
+        return type;
+    }
+    const first=["first"], second=["second"], incidental=["second","incidental"];
+    const carve=()=>fixedSet(CARVE), features=()=>fixedSet(ADD_FEATURES), both=()=>EnumSet.of(CARVE,ADD_FEATURES);
+    bind("Resources","exporters.ResourcesExporter",AbstractLayerExporter,first);
+    bind("Void","exporters.VoidExporter",AbstractLayerExporter,second,carve);
+    for (const key of ["Frost","River","Annotations"])
+        bind(key,"exporters."+key+"Exporter",AbstractLayerExporter,second,features);
+    for (const key of ["Caves","Caverns","Chasms"]) {
+        const path="exporters."+key+"Exporter";
+        const Settings=types.get(layers+path+"$"+key+"Settings");
+        bind(key,path,base,second,function() {
+            const settings=this.settings instanceof Settings ? this.settings : new Settings();
+            const decoration=settings.getCaveDecorationSettings();
+            if (!decoration) return carve();
+            const modern=this.platform.getAttribute(DefaultPlugin.ATTRIBUTE_MC_VERSION).isAtLeast(Constants.V_1_17);
+            const enabled=decoration.constructor.Decoration.values().some(v=>
+                (modern || v.name()==="BROWN_MUSHROOM") && decoration.isEnabled(v));
+            return enabled ? fixedSet(CARVE,ADD_FEATURES) : carve();
+        });
+    }
+    const trees=bind(types.get(layers+"TreeLayer"),"exporters.TreesExporter",AbstractLayerExporter,incidental,features);
+    bind("SwampLand","trees.SwampLandExporter",trees,incidental,features);
+    bind(types.get(layers+"Bo2Layer"),"bo2.Bo2LayerExporter",objects,incidental,features,true);
+    bind(types.get(layers+"plants.PlantLayer"),"plants.PlantLayerExporter",objects,incidental,features,true);
+    const Cover=bind(types.get(layers+"groundcover.GroundCoverLayer"),"groundcover.GroundCoverLayerExporter",
+        AbstractLayerExporter,["first","incidental"],null,true,exporter=>{
+            const settings=exporter.layer.getNoiseSettings();
+            if (settings) {
+                const Noise=types.get(root+"heightMaps.NoiseHeightMap");
+                exporter.noise=new Noise(settings,135101785n);
+                exporter.noiseOffset=settings.getRange();
+            }
+        });
+    bind(types.get(layers+"pockets.UndergroundPocketsLayer"),"pockets.UndergroundPocketsLayerExporter",
+        AbstractLayerExporter,first,null,true);
+    const cave=bind(null,"tunnel.TunnelLayerExporter",tunnelBase,second,both,true);
+    const floating=bind(null,"tunnel.FloatingLayerExporter",tunnelBase,["first","second"],features,true);
+    Tunnel.prototype.getExporterType=function() {return this.getLayerMode()===Tunnel.LayerMode.CAVE ? cave : floating;};
+    Tunnel.prototype.getExporter=function(d,p) {
+        const type=this.getExporterType();
+        return new type(type===floating ? this.floorDimension(d) : d,p,this);
+    };
+    function unsupported() { throw new Error("UnsupportedOperationException"); }
+    const combined=exporter("CombinedLayer$CombinedLayerExporter",class {
+        getClass() {return combined;}
+    },["first","second"]);
+    Object.assign(combined.prototype,{getStages:both,getLayer:unsupported,render:unsupported,carve:unsupported,addFeatures:unsupported});
+    const shared=new combined();
+    Combined.prototype.getExporterType=()=>combined;
+    Combined.prototype.getExporter=()=>shared;
+
+    const Annotations=types.get(layers+"exporters.AnnotationsExporter");
+    Annotations.prototype.addFeatures=function(area,exportedArea,world) {
+        if (!this.settings?.isExport()) return null;
+        const max=world.getMaxHeight()-1;
+        for (let x=area.x;x<area.x+area.width;x++) for (let y=area.y;y<area.y+area.height;y++) {
+            const value=this.dimension.getLayerValueAt(this.layer,x,y);
+            if (value<=0) continue;
+            const height=this.dimension.getIntHeightAt(x,y);
+            const existing=world.getMaterialAt(x,y,height+1);
+            if (height<max && (existing.veryInsubstantial || existing===Material.ICE))
+                world.setMaterialAt(x,y,height+1,Material.WOOLS[value-(value<8?1:0)]);
+        }
+        return null;
+    };
+    const Cliff=bind(types.get(layers+"CliffCarver"),"exporters.CliffCarverExporter",AbstractLayerExporter,second,carve);
+    Object.assign(Cliff.prototype,{
+        getMinCliffHeight() {return this.minCliffHeight ?? 2;},
+        setMinCliffHeight(value) {this.minCliffHeight=value|0;},
+        carve(area,exportedArea,world) {
+            const {dimension:d,platform,layer}=this, f=Math.fround;
+            for (let x=area.x;x<area.x+area.width;x++) for (let y=area.y;y<area.y+area.height;y++) {
+                if (!d.getBitLayerValueAt(layer,x,y)) continue;
+                const h=d.getHeightAt(x,y), terrain=d.getTerrainAt(x,y), seed=d.getSeed();
+                const top=Math.max(d.getHeightAt(x-1,y),d.getHeightAt(x,y-1),d.getHeightAt(x+1,y),d.getHeightAt(x,y+1));
+                const height=f(top-h);
+                if (height<=this.getMinCliffHeight()) continue;
+                let replace=true, previous=0;
+                for (let z=Math.round(h)+1;z<Math.round(top);z++) {
+                    const dz=f(z-h), depth=Math.min(dz,f(height-dz),16);
+                    if (depth<=previous) replace=false;
+                    previous=depth;
+                    Geometry.visitAllOfFilledCircle(depth,(dx,dy)=>{
+                        const a=x+dx,b=y+dy;
+                        if ((!dx && !dy) || !d.getBitLayerValueAt(layer,a,b)) return;
+                        world.setMaterialAt(a,b,z,Material.AIR);
+                        if (replace && world.getMaterialAt(a,b,z-1).solid)
+                            world.setMaterialAt(a,b,z-1,terrain.getMaterial(platform,seed,a,b,z-1,z-1));
+                    });
+                }
+            }
+            return null;
+        }
+    });
+
+    // Direct exporter calls can target a script-supplied Chunk or MinecraftWorld.
+    // Use the same Rust profile as world export, but write through that target.
+    function coverLimits({dimension:d,platform:p}) {
+        const min=Math.max(d.getMinHeight(),p.minMinHeight), max=Math.min(d.getMaxHeight(),p.maxMaxHeight);
+        return {min,max,bed:min+(d.isBottomless()?0:1)};
+    }
+    function coverColumn(mix,seed,x,y,h,thickness,offset,eighths,smooth,named,limits,read,write) {
+        if (thickness<0) {
+            for (let z=h;z>=limits.bed && eighths>0;z--,eighths-=8)
+                if (!read(z).empty) write(z,mix.getMaterial(seed,x,y,z+offset));
+            return;
+        }
+        for (let z=h+1;z<limits.max && eighths>0;z++,eighths-=8) {
+            const existing=read(z), material=mix.getMaterial(seed,x,y,z+offset);
+            if (material.empty || (material.veryInsubstantial && !existing.empty && !existing.insubstantial)) continue;
+            if (smooth && eighths<8)
+                write(z,named ? material.withProperty("layers",eighths) : Material.get(material.blockType,eighths-1));
+            else write(z,smooth && material===Material.SNOW_EIGHT_LAYERS ? Material.SNOW_BLOCK : material);
+        }
+    }
+    Object.assign(Cover.prototype,{
+        apply(location,intensity,exportedArea,world) {
+            if (intensity<=0) return null;
+            const {x,y,z}=location, base=world.getMaterialAt(x,y,z-1);
+            if (base.empty || base.insubstantial) return null;
+            const seed=this.dimension.getSeed(), thickness=this.layer.getThickness();
+            this.noise?.setSeed(seed);
+            const delta=this.noise ? this.noise.getHeight(x,y)-this.noiseOffset : 0;
+            const count=Math.trunc(Math.abs(thickness)+delta);
+            coverColumn(this.layer.getMaterial(),seed,x,y,z-1,thickness,0,count*8,false,false,coverLimits(this),
+                a=>world.getMaterialAt(x,y,a),(a,m)=>world.setMaterialAt(x,y,a,m));
+            return null;
+        },
+        render(tile,chunk) {
+            const {dimension:d,platform,layer}=this, seed=d.getSeed(), limits=coverLimits(this);
+            this.noise?.setSeed(seed);
+            const mix=layer.getMaterial(), thickness=layer.getThickness(), width=layer.getEdgeWidth();
+            const shape=layer.getEdgeShape().name(), tapered=shape!=="SHEER" && Math.abs(thickness)>1;
+            const smooth=layer.isSmooth() || mix.getSingleMaterial()===Material.SNOW_EIGHT_LAYERS;
+            const profile=coverProfile(shape,thickness,width,smooth), named=platform.capabilities.contains(Capability.NAME_BASED);
+            const anchor=mix.getMode().name()==="LAYERED" ? layer.getLayerAnchor().name() : "BEDROCK";
+            const ox=chunk.getxPos()<<4, oy=chunk.getzPos()<<4;
+            for (let i=0;i<16;i++) for (let j=0;j<16;j++) {
+                const x=ox+i,y=oy+j,u=x&127,v=y&127;
+                if (!tile.getBitLayerValue(layer,u,v)) continue;
+                const h=tile.getIntHeight(u,v);
+                if (h<limits.min || h>=limits.max) continue;
+                const base=chunk.getMaterial(i,h,j);
+                if (base.empty || base.insubstantial) continue;
+                const dist=tapered ? d.getDistanceToEdge(layer,x,y,width+1) : Infinity;
+                const delta=this.noise ? this.noise.getHeight(x,y)-this.noiseOffset : 0;
+                const [whole,partial]=profile(dist,delta);
+                let offset=0, eighths=whole*8;
+                if (anchor==="TERRAIN") offset=(thickness>0 ? 0 : whole)-h-1;
+                if (anchor==="TOP_OF_LAYER") offset=mix.getPatternHeight()-h-1-(thickness>0 ? whole : 0);
+                if (thickness>0 && smooth) {
+                    const relative=Math.fround(Math.fround(d.getHeightAt(x,y)+partial)-d.getIntHeightAt(x,y));
+                    eighths=Math.max(Math.round(relative*8),1);
+                }
+                coverColumn(mix,seed,x,y,h,thickness,offset,eighths,smooth,named,limits,
+                    z=>chunk.getMaterial(i,z,j),(z,m)=>chunk.setMaterial(i,z,j,m));
+            }
+        }
+    });
+};

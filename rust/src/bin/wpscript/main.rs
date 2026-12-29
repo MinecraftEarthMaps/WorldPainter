@@ -17,6 +17,7 @@ mod export;
 mod filters;
 mod finish;
 mod forest;
+mod geometry;
 mod heights;
 mod host;
 mod inputs;
@@ -224,6 +225,18 @@ fn run(args: Vec<String>, dir: String) -> Result<()> {
                 })
             }),
         )?;
+        globals.set(
+            "__coverProfile",
+            Func::from(|shape: String, thickness: i32, width: i32, smooth: bool| {
+                let profile =
+                    wp_slope::ground_cover::thickness_profile(&shape, thickness, width, smooth);
+                Func::from(move |distance: f32, delta: f64| {
+                    let (whole, partial) = profile(distance, delta);
+                    vec![f64::from(whole), f64::from(partial)]
+                })
+            }),
+        )?;
+        geometry::install(&globals)?;
         heights::install_noise(&globals, host.clone())?;
         let maps = host.clone();
         globals.set(
@@ -332,6 +345,7 @@ fn run(args: Vec<String>, dir: String) -> Result<()> {
             })),
         )?;
         let execute = || -> rquickjs::Result<()> {
+            ctx.eval::<(), _>(include_str!("geometry.js"))?;
             ctx.eval::<(), _>(include_str!("heights.js"))?;
             ctx.eval::<(), _>(include_str!("platforms.js"))?;
             ctx.eval::<(), _>(include_str!("generators.js"))?;
@@ -342,6 +356,7 @@ fn run(args: Vec<String>, dir: String) -> Result<()> {
             ctx.eval::<(), _>(include_str!("importer.js"))?;
             ctx.eval::<(), _>(include_str!("materials.js"))?;
             ctx.eval::<(), _>(include_str!("object_exporter.js"))?;
+            ctx.eval::<(), _>(include_str!("layer_exporters.js"))?;
             ctx.eval::<(), _>(include_str!("volume.js"))?;
             ctx.eval::<(), _>(include_str!("progress.js"))?;
             ctx.eval::<(), _>(include_str!("exporter.js"))?;

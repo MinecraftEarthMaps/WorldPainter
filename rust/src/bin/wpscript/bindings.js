@@ -4917,6 +4917,8 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     delete globalThis.__brushBindings;
     generators.register(types);
     heightMaps.register(types);
+    __geometryBindings(types,Point,ArrayList);
+    delete globalThis.__geometryBindings;
     themes.register(types);
     __scalingBindings({types,call,Dimension,Tile,Point,HashSet,HashMap,dimensionIds,detach,coordinates,readOnlySnapshot,bindViewRanges,TileVisitationBuilder,Rectangle:heightMaps.Rectangle});
     delete globalThis.__scalingBindings;
@@ -4928,6 +4930,8 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     delete globalThis.__materialBindings;
     __objectExporterBindings({types,enumType,Material,WPObject,Capability});
     delete globalThis.__objectExporterBindings;
+    __layerExporterBindings({types,enumType,fixedSet,EnumSet,Material,platformBindings,builtins});
+    delete globalThis.__layerExporterBindings;
     const volumes=__volumeBindings({types,Point3i,Rectangle:heightMaps.Rectangle,Material,WPObject,Model,Plant,MinecraftCoords});
     delete globalThis.__volumeBindings;
     const exportWorldOperation=__exporterBindings({call,types,enumType,HashMap,fixedSet,wrapLayer,File,worlds,syncWorld,
