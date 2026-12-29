@@ -32,7 +32,14 @@ impl Noise {
         Self(p)
     }
     pub fn sample(&self, x: i32, z: i32, y: i32) -> f32 {
-        let [a, b, c] = [x, z, y].map(|v| v as f32 / SCALE);
+        self.scaled(x, z, y, SCALE, SCALE)
+    }
+    fn scaled(&self, x: i32, z: i32, y: i32, horizontal: f32, vertical: f32) -> f32 {
+        let [a, b, c] = [
+            x as f32 / horizontal,
+            z as f32 / horizontal,
+            y as f32 / vertical,
+        ];
         let [i, j, k] = [a, b, c].map(|v| v.floor() as i32);
         let [x, y, z] = [a, b, c].map(|v| v - v.floor());
         let perm = |i: i32| self.0[(i & 255) as usize] as i32;
@@ -61,4 +68,36 @@ fn reference_samples() {
         [1, -58, 109, 221].map(|x| n.sample(x, 80, 61)),
         [0.19989407, -0.03648191, -0.116715305, 0.06620395]
     );
+}
+
+pub struct Beaches {
+    sand: Noise,
+    clay: Noise,
+}
+impl Beaches {
+    pub fn new() -> Self {
+        Self {
+            sand: Noise::new(26796036),
+            clay: Noise::new(161603308),
+        }
+    }
+    pub fn material(&self, x: i32, z: i32, y: i32) -> u16 {
+        if self.clay.sample(x, z, y) >= 0.23568356 {
+            return super::CLAY;
+        }
+        let n = self.sand.scaled(x, z, y, 131.101, SCALE) + self.sand.sample(x, z, y) / 2.;
+        if n >= 0.036789298 * 1.5 {
+            super::SAND
+        } else if -n >= 0.12137771 * 1.5 {
+            super::GRAVEL
+        } else {
+            super::GRASS
+        }
+    }
+}
+impl Noise {
+    pub fn cane(&self, x: i32, z: i32) -> bool {
+        // WorldPainter samples the chunk-local Z index as its third noise coordinate.
+        self.scaled(x, z, z & 15, 4.099, 4.099) * self.sample(x, z, z & 15) > 0.06643391
+    }
 }

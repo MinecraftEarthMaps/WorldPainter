@@ -14,6 +14,7 @@ fn attenuation(name: &str) -> u8 {
         | "minecraft:fern"
         | "minecraft:tall_grass"
         | "minecraft:large_fern"
+        | "minecraft:sugar_cane"
         | "minecraft:vine" => 0,
         "minecraft:water" => 1,
         n if n.ends_with("_leaves") => 1,

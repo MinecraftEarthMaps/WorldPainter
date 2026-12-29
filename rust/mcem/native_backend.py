@@ -110,6 +110,8 @@ class NativeBackend(WorldPainterBackend):
             str(shift_x),
             str(shift_z),
         ]
+        if project.world.city_details:
+            cmd.append("--city")
         before = active_time(cancel)
         if notice:
             notice("Composing and exporting terrain in Rust")

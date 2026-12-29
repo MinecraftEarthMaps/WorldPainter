@@ -43,7 +43,11 @@ def export(root, dest, native):
             dest / "dem_modified",
             args[33],
             args[34],
+            args[2],
+            args[3],
         ]
+        if args[22] == "1":
+            cmd.append("--city")
     cmd = ["/usr/bin/time", "-f", "%M", "-o", str(dest / "rss"), *cmd]
     with (dest / "export.log").open("w") as log:
         start = time.perf_counter()

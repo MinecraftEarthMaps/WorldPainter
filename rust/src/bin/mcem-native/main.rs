@@ -174,7 +174,7 @@ fn prevalent(ids: impl Iterator<Item = u16>) -> u16 {
 }
 
 impl Map {
-    fn load(dir: &Path, x: i32, z: i32) -> Result<Self> {
+    fn load(dir: &Path, x: i32, z: i32, city_details: bool) -> Result<Self> {
         let dimensions = Decoder::new(BufReader::new(File::open(dir.join("dem_modified.tif"))?))?
             .dimensions()?;
         let grid = Grid::new(dimensions, x, z)?;
@@ -215,6 +215,10 @@ impl Map {
         let ocean = read("base_ocean_mask")?;
         let temperature = read("sea_temperature_classes")?;
         let river = read("landmask_waterpland_water1")?;
+        let beaches = noise::Beaches::new();
+        let basin = read("waterbasins_osm_mask")?;
+        let scrub = read("scrub_soil")?;
+        let rock = read("barerock_osm_mask")?;
         let beach = read("beaches_osm_mask")?;
         let meadow = read("meadow_osm_mask")?;
         let bare = read("biomes/bare_biome_shrub")?;
@@ -258,6 +262,7 @@ impl Map {
             c[1..=h].fill(DIRT);
             let mut top = match finish[i] {
                 0 if beach[i] != 0 => SAND,
+                0 if rock[i] != 0 => 12,
                 0 if bare[i] != 0 || h < SEA => DIRT,
                 0 => GRASS,
                 1..=3 | 10 => STONE,
@@ -266,7 +271,14 @@ impl Map {
                 9 => CLAY,
                 _ => return Err("unsupported finish".into()),
             };
-            if buildings[i] != 0 {
+            if scrub[i] == 1 {
+                top = GRASS
+            }
+            if scrub[i] == 2 {
+                top = 13
+            }
+            let city = city_details && (buildings[i] != 0 || basin[i] != 0);
+            if city {
                 top = 11
             }
             {
@@ -276,9 +288,15 @@ impl Map {
                     3 + ((depth_noise.sample(x, z, h as i32 - 64) + 0.5) * 4.).round() as usize;
                 let mut bottom = h.saturating_sub(depth);
                 grid.neighbors(i, h, |p, _| bottom = bottom.min(heights[p]));
-                c[bottom + 1..=h].fill(top)
+                if !city && river[i] != 0 && h <= SEA && finish[i] == 0 && scrub[i] == 0 {
+                    for (k, id) in c.iter_mut().enumerate().take(h + 1).skip(bottom + 1) {
+                        *id = beaches.material(x, z, k as i32 - 64)
+                    }
+                } else {
+                    c[bottom + 1..=h].fill(top)
+                }
             }
-            if roads[i] != 0 && buildings[i] == 0 {
+            if city_details && roads[i] != 0 && buildings[i] == 0 {
                 c[h] = 10
             }
             if h < SEA {
@@ -310,6 +328,8 @@ impl Map {
             "sandstone",
             "black_concrete",
             "quartz_bricks",
+            "cobblestone",
+            "coarse_dirt",
         ]
         .map(state)
         .to_vec();
@@ -438,16 +458,22 @@ fn packed(
     Ok(tag)
 }
 fn main() -> Result<()> {
-    let args: Vec<_> = std::env::args().skip(1).collect();
+    let mut args: Vec<_> = std::env::args().skip(1).collect();
+    let city = args.last().is_some_and(|s| s == "--city");
+    if city {
+        args.pop();
+    }
     if !matches!(args.len(), 4 | 6) {
-        return Err("usage: mcem-native INPUTS WORLD TREE_ROOT SPECS [ORIGIN_X ORIGIN_Z]".into());
+        return Err(
+            "usage: mcem-native INPUTS WORLD TREE_ROOT SPECS [ORIGIN_X ORIGIN_Z] [--city]".into(),
+        );
     }
     let (x, z) = if args.len() == 6 {
         (args[4].parse()?, args[5].parse()?)
     } else {
         (0, 0)
     };
-    let mut map = Map::load(Path::new(&args[0]), x, z)?;
+    let mut map = Map::load(Path::new(&args[0]), x, z, city)?;
     map.trees(Path::new(&args[0]), Path::new(&args[2]), &args[3])?;
     map.decorate()?;
     map.save(Path::new(&args[1]))

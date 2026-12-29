@@ -27,6 +27,7 @@ pub fn flower(n: &str) -> bool {
 }
 impl Map {
     pub fn decorate(&mut self) -> Result<()> {
+        self.cane()?;
         let grass = Noise::new(169191195);
         let tall = Noise::new(31695680);
         let dandelion = Noise::new(145351781);
@@ -83,6 +84,51 @@ impl Map {
                 col[h + 2] = upper;
             }
             col[h + 1] = base;
+        }
+        Ok(())
+    }
+}
+
+impl Map {
+    fn cane(&mut self) -> Result<()> {
+        let noise = Noise::new(127411424);
+        let cane = self.register(state("sugar_cane[age=0]"))?;
+        let grid = self.grid;
+        for cx in (0..grid.w).step_by(16) {
+            for cz in (0..grid.d).step_by(16) {
+                let wx = grid.x + cx as i32;
+                let wz = grid.z + cz as i32;
+                let mut rng = Random::new(SEED + i64::from((wx & 127) * 3 + (wz & 127) * 5));
+                for dx in 0..16 {
+                    for dz in 0..16 {
+                        let i = (cz + dz) * grid.w + cx + dx;
+                        let x = wx + dx as i32;
+                        let z = wz + dz as i32;
+                        if self.heights[i] != SEA
+                            || self.columns[i][SEA] != GRASS
+                            || !noise.cane(x, z)
+                        {
+                            continue;
+                        }
+                        let mut wet = false;
+                        grid.neighbors(i, SEA, |p, _| {
+                            let px = grid.x + (p % grid.w) as i32;
+                            let pz = grid.z + (p / grid.w) as i32;
+                            wet |= px >> 7 == x >> 7 && pz >> 7 == z >> 7 && self.heights[p] < SEA;
+                        });
+                        if wet && rng.bounded(5) > 0 {
+                            for block in
+                                &mut self.columns[i][SEA + 1..=SEA + 1 + rng.bounded(3) as usize]
+                            {
+                                if *block != AIR {
+                                    break;
+                                }
+                                *block = cane;
+                            }
+                        }
+                    }
+                }
+            }
         }
         Ok(())
     }
