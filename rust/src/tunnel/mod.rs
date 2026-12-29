@@ -108,12 +108,13 @@ impl Loader<'_> {
             let pal = s.string_field(h, "palette");
             (pal.is_none(), pal, s.string_field(h, "name"))
         });
-        let mut first: First = vec![];
-        let mut second: Second = vec![];
+        // Resolve all owners before constructing exporters. A floor may
+        // serve several tunnel masks in the same parent dimension.
+        let mut owners = BTreeMap::<Anchor, BTreeSet<Layer>>::new();
+        let mut resolved = Vec::new();
         for (layer, h) in layers {
             let floating =
                 s.int(h, "wpVersion", 0) >= 4 && s.string_field(h, "mode") == Some("FLOATING");
-            let name = s.string_field(h, "name").unwrap_or("unnamed");
             let custom = if floating || s.string_field(h, "floorMode") == Some("CUSTOM_DIMENSION") {
                 let a = Anchor {
                     role: if floating {
@@ -127,8 +128,10 @@ impl Loader<'_> {
                 };
                 let project = w.dimensions.get_key_value(&a);
                 if project.is_some() {
-                    self.used.insert(a);
+                    self.used.insert(a.clone());
+                    owners.entry(a).or_default().insert(layer);
                 } else {
+                    let name = s.string_field(h, "name").unwrap_or("unnamed");
                     self.pending
                         .insert(format!("missing floor dimension for {name}"));
                     if floating {
@@ -139,22 +142,29 @@ impl Loader<'_> {
             } else {
                 None
             };
+            resolved.push((layer, h, floating, custom));
+        }
+        for key in owners.keys() {
+            if self.active.contains(key) {
+                return Err(format!("recursive tunnel floor dimension {key:?}").into());
+            }
+            if let std::collections::btree_map::Entry::Vacant(entry) =
+                self.floors.entry(key.clone())
+            {
+                let project = &w.dimensions[key];
+                let floor = w
+                    .expand_selected(&project.dimension, self.selection)?
+                    .into_owned();
+                entry.insert(Arc::new(floor));
+            }
+        }
+        let mut first: First = vec![];
+        let mut second: Second = vec![];
+        for (layer, h, floating, custom) in resolved {
             let decorations =
                 decoration::Decorations::load(w, d, h, custom.is_some(), self.p, self.pending)?;
-            // setupDimensionForExport expands each floor once. Sibling layers
-            // must share the same probabilistic masks and terrain choices.
-            let prepared = if let Some((key, project)) = custom {
-                let floor = match self.floors.entry(key.clone()) {
-                    std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-                    std::collections::btree_map::Entry::Vacant(entry) => entry.insert(Arc::new(
-                        w.expand_selected(&project.dimension, self.selection)?
-                            .into_owned(),
-                    )),
-                };
-                Some((project.source, Arc::clone(floor)))
-            } else {
-                None
-            };
+            let prepared =
+                custom.map(|(key, project)| (project.source, Arc::clone(&self.floors[key])));
             let shape = Arc::new(Shape::load(w, d, layer, h, prepared, floating)?);
             let (mut floor_first, features) = if let Some((floor_anchor, project)) = custom {
                 let floor = shape.custom.as_deref().expect("prepared floor");
