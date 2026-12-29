@@ -45,7 +45,7 @@ pub mod random;
 mod block_entities;
 pub mod block_properties;
 pub mod border;
-mod caves;
+pub mod caves;
 pub mod ceiling;
 pub mod chunk_factory;
 pub mod combined;

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! CavernsExporter and ChasmsExporter share the AbstractCavesExporter column pass.
 mod decoration;
+mod world;
+pub use world::CaveWorld;
+pub use decoration::Decorations;
 mod tunnels;
 use crate::{
     anvil::Result,
@@ -77,15 +80,45 @@ impl Carver {
                     breaking: s.int(setting, "surfaceBreaking", 0) != 0,
                     leave_water: s.int(setting, "leaveWater", 1) != 0,
                     decorations: decoration::Decorations::load(s, setting, d.seed(), modern)?,
-                    noise: [37, 41, 43, 47, 49, 51]
-                        .into_iter()
-                        .take(if layer == CAVERNS { 1 } else { 6 })
-                        .map(|offset| PerlinNoise::new(d.seed().wrapping_add(offset)))
-                        .collect(),
+                    noise: Self::noise(layer, d.seed()),
                 }));
             }
         }
         Ok(out)
+    }
+    fn noise(layer: Layer, seed: i64) -> Vec<PerlinNoise> {
+        [37, 41, 43, 47, 49, 51]
+            .into_iter()
+            .take(if layer == CAVERNS { 1 } else { 6 })
+            .map(|offset| PerlinNoise::new(seed.wrapping_add(offset)))
+            .collect()
+    }
+    pub fn configured(
+        seed: i64,
+        chasms: bool,
+        minimum: i32,
+        maximum: i32,
+        water: i32,
+        lava: bool,
+        glass: bool,
+        breaking: bool,
+        leave_water: bool,
+        decorations: Decorations,
+    ) -> Self {
+        let layer = if chasms { CHASMS } else { CAVERNS };
+        Self {
+            layer,
+            minimum,
+            maximum,
+            everywhere: 0,
+            water,
+            lava,
+            glass,
+            breaking,
+            leave_water,
+            decorations,
+            noise: Self::noise(layer, seed),
+        }
     }
     fn excavates(&self, x: i32, y: i32, z: i32, bias: f32) -> bool {
         let (px, py) = (x as f32 / 32.771, y as f32 / 32.771);
@@ -125,13 +158,7 @@ impl SecondPassLayerExporter for Carver {
         r: &mut Region,
         p: &mut NamedPalette,
     ) -> Result<()> {
-        let (min, max) = d.build_limits();
         let mut rng = crate::random::Random::new(d.seed().wrapping_add(38));
-        let fall = self.minimum == min && d.bottomless;
-        let bottom = if fall { min } else { self.minimum.max(min + 1) };
-        let ids = p.materials();
-        let fluid = if self.lava { ids.lava } else { ids.water };
-        let glass = p.intern("glass")?;
         let mut chunks: Vec<_> = r.chunks.keys().copied().collect();
         chunks.sort_unstable_by_key(|&(x, y)| (x >> 3, y >> 3, x, y));
         for (cx, cy) in chunks {
@@ -149,69 +176,106 @@ impl SecondPassLayerExporter for Carver {
                         continue;
                     }
                     let value = t.value(self.layer, u, v).max(self.everywhere);
-                    let idx = (dx + dy * 16) as usize;
+                    if value > 0 {
+                        self.column(
+                            &mut world::Native(d, r),
+                            p,
+                            &mut rng,
+                            stage,
+                            [x, y, t.int_height(u, v)],
+                            value as i32,
+                        )?;
+                    }
                     if stage == Stage::Carve && self.glass {
-                        r.chunks.get_mut(&(cx, cy)).unwrap().heights[idx] = 1;
-                    }
-                    if value == 0 {
-                        continue;
-                    }
-                    let top = t.int_height(u, v).min(self.maximum);
-                    let cover = top - d.top_layer.depth(x, y, top).max(3);
-                    let mut breached = false;
-                    for z in (bottom..=top).rev() {
-                        if stage == Stage::Carve
-                            && r.block(x, y, z).is_none_or(|id| p.properties(id).empty)
-                        {
-                            breached = true;
-                            continue;
-                        }
-                        let upper = if self.breaking { i32::MAX } else { cover - z };
-                        let lower = if fall {
-                            i32::MAX
-                        } else {
-                            (z - 1).wrapping_sub(self.minimum)
-                        };
-                        let mut bias = 0.5
-                            * (0.1 * (10i32.wrapping_sub(upper.min(lower).min(10))) as f32)
-                                .max(1. - value as f32 / 15.);
-                        if fall && z < min + 5 {
-                            bias -= (min + 5 - z) as f32 * 0.05;
-                        }
-                        if !self.excavates(x, y, z, bias) {
-                            continue;
-                        }
-                        if stage == Stage::AddFeatures {
-                            self.decorations.decorate(d, r, p, &mut rng, [x, y, z])?;
-                            continue;
-                        }
-                        if !breached && z < self.maximum {
-                            // AbstractCavesExporter.processBlock uses chunk-local indices on the tile here.
-                            let ceiling = t.int_height(dx as usize, dy as usize).min(max - 1);
-                            if self.glass {
-                                for a in z + 1..=ceiling {
-                                    r.set_block(x, y, a, glass);
-                                }
-                            }
-                            if self.breaking && !self.leave_water {
-                                let above = r.block(x, y, z + 1).unwrap_or(ids.air);
-                                if matches!(p.name(above), "water" | "lava") {
-                                    for a in z + 1..=ceiling {
-                                        if r.block(x, y, a)
-                                            .is_none_or(|id| p.name(id) != p.name(above))
-                                        {
-                                            break;
-                                        }
-                                        r.set_block(x, y, a, ids.air);
-                                    }
-                                }
-                            }
-                        }
-                        breached = true;
-                        r.set_block(x, y, z, if z > self.water { ids.air } else { fluid });
+                        r.chunks.get_mut(&(cx, cy)).unwrap().heights[(dx + dy * 16) as usize] = 1;
                     }
                 }
             }
+        }
+        Ok(())
+    }
+}
+
+impl Carver {
+    pub fn column(
+        &self,
+        w: &mut impl CaveWorld,
+        p: &mut NamedPalette,
+        rng: &mut crate::random::Random,
+        stage: Stage,
+        [x, y, height]: [i32; 3],
+        value: i32,
+    ) -> Result<()> {
+        if stage == Stage::AddFeatures && !self.decorations.active() {
+            return Ok(());
+        }
+        let (min, max, bottomless) = w.limits();
+        let fall = self.minimum == min && bottomless;
+        let bottom = if fall { min } else { self.minimum.max(min + 1) };
+        let top = height.min(self.maximum);
+        if top < bottom {
+            return Ok(());
+        }
+        let cover = if self.breaking {
+            0
+        } else {
+            top.wrapping_sub(w.depth(x, y, top)?.max(3))
+        };
+        let ids = p.materials();
+        let fluid = if self.lava { ids.lava } else { ids.water };
+        let mut breached = false;
+        for z in (bottom..=top).rev() {
+            if stage == Stage::Carve && w.block(x, y, z, p)?.is_none_or(|id| p.properties(id).empty)
+            {
+                breached = true;
+                continue;
+            }
+            let upper = if self.breaking {
+                i32::MAX
+            } else {
+                cover.wrapping_sub(z)
+            };
+            let lower = if fall {
+                i32::MAX
+            } else {
+                (z - 1).wrapping_sub(self.minimum)
+            };
+            let mut bias = 0.5
+                * (0.1 * (10i32.wrapping_sub(upper.min(lower).min(10))) as f32)
+                    .max(1. - value as f32 / 15.);
+            if fall && z < min + 5 {
+                bias -= (min + 5 - z) as f32 * 0.05;
+            }
+            if !self.excavates(x, y, z, bias) {
+                continue;
+            }
+            if stage == Stage::AddFeatures {
+                self.decorations.decorate_at(w, p, rng, [x, y, z])?;
+                continue;
+            }
+            if !breached && z < self.maximum {
+                if self.glass {
+                    let glass = p.intern("glass")?;
+                    for a in z + 1..=w.ceiling(x, y)?.min(max - 1) {
+                        w.set(x, y, a, glass, p)?;
+                    }
+                }
+                if self.breaking && !self.leave_water {
+                    let above = w.block(x, y, z + 1, p)?.unwrap_or(ids.air);
+                    if matches!(p.name(above), "water" | "lava") {
+                        for a in z + 1..=w.ceiling(x, y)?.min(max - 1) {
+                            if w.block(x, y, a, p)?
+                                .is_none_or(|id| p.name(id) != p.name(above))
+                            {
+                                break;
+                            }
+                            w.set(x, y, a, ids.air, p)?;
+                        }
+                    }
+                }
+            }
+            breached = true;
+            w.set(x, y, z, if z > self.water { ids.air } else { fluid }, p)?;
         }
         Ok(())
     }

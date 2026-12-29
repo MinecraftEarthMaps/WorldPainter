@@ -116,8 +116,15 @@ impl Stream {
 }
 impl NoiseHeightMap {
     pub fn load(s: &Stream, h: Handle, seed: i64) -> Result<Self> {
-        let roughness = s.int(h, "roughness", 0);
-        let scale = s.real(h, "scale", 1.) as f32 / 5.;
+        Self::configured(
+            seed,
+            s.int(h, "range", 0),
+            s.int(h, "roughness", 0),
+            s.real(h, "scale", 1.) as f32,
+        )
+    }
+    pub fn configured(seed: i64, range: i32, roughness: i32, scale: f32) -> Result<Self> {
+        let scale = scale / 5.;
         if !(0..10).contains(&roughness) || !scale.is_finite() || scale <= 0. {
             return Err("invalid noise settings".into());
         }
@@ -126,7 +133,7 @@ impl NoiseHeightMap {
             noise: PerlinNoise::new(seed),
             scale: scale as f64,
             octaves: roughness + 1,
-            range: s.int(h, "range", 0),
+            range,
         })
     }
     pub(crate) fn height(&self) -> f64 {

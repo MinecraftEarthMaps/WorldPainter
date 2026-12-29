@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! AbstractCavesExporter.decorateBlock and CaveDecorationSettings.
 use super::*;
-use crate::plants::cave_plant;
+
 use crate::{mixed_material::NoiseHeightMap, object_stream::Node, random::Random};
 use std::ops::RangeInclusive;
 
@@ -21,7 +21,7 @@ fn enabled(l: &Limits, z: i32) -> bool {
     l.as_ref().is_some_and(|range| range.contains(&z))
 }
 #[derive(Clone, Default)]
-pub(super) struct Decorations {
+pub struct Decorations {
     mushrooms: Limits,
     lichen: Limits,
     lush: Option<Patch>,
@@ -40,42 +40,58 @@ impl Decorations {
         }
         let noises = s.entries(s.reference(h, "noiseSettingsMap"))?;
         for (k, v) in s.entries(s.reference(h, "enabledDecorations"))? {
-            let levels = Some(match s.node(v) {
+            let levels = match s.node(v) {
                 Node::Null => i32::MIN..=i32::MAX,
                 Node::PrimitiveArray(b'I', bytes, _) if bytes.len() >= 8 => {
                     i32::from_be_bytes(bytes[0..4].try_into()?)
                         ..=i32::from_be_bytes(bytes[4..8].try_into()?)
                 }
                 _ => return Err("invalid cave decoration height limits".into()),
-            });
-            match s.text(k) {
-                Some("BROWN_MUSHROOM") => out.mushrooms = levels,
-                Some("GLOW_LICHEN") if modern => out.lichen = levels,
-                Some("LUSH_CAVE_PATCHES" | "DRIPSTONE_CAVE_PATCHES") if modern => {
-                    let lush = s.text(k) == Some("LUSH_CAVE_PATCHES");
+            };
+            let Some(name) = s.text(k) else { continue };
+            let noise = match name {
+                "BROWN_MUSHROOM" => None,
+                "GLOW_LICHEN" if modern => None,
+                "LUSH_CAVE_PATCHES" | "DRIPSTONE_CAVE_PATCHES" if modern => {
                     let (_, cfg) = noises
                         .iter()
-                        .find(|(key, _)| s.text(*key) == s.text(k))
+                        .find(|(key, _)| s.text(*key) == Some(name))
                         .ok_or("missing cave noise settings")?;
-                    let patch = Patch {
-                        levels,
-                        noise: NoiseHeightMap::load(
-                            s,
-                            *cfg,
-                            seed.wrapping_add(if lush { 1 } else { 2 }),
-                        )?,
-                        threshold: if lush { 600. } else { 675. },
-                    };
-                    if lush {
-                        out.lush = Some(patch);
-                    } else {
-                        out.drip = Some(patch);
-                    }
+                    let offset = if name == "LUSH_CAVE_PATCHES" { 1 } else { 2 };
+                    Some(NoiseHeightMap::load(s, *cfg, seed.wrapping_add(offset))?)
                 }
-                _ => {}
-            }
+                _ => continue,
+            };
+            out.enable(name, levels, noise)?;
         }
         Ok(out)
+    }
+    pub fn enable(
+        &mut self,
+        name: &str,
+        levels: RangeInclusive<i32>,
+        noise: Option<NoiseHeightMap>,
+    ) -> Result<()> {
+        let levels = Some(levels);
+        match name {
+            "BROWN_MUSHROOM" => self.mushrooms = levels,
+            "GLOW_LICHEN" => self.lichen = levels,
+            "LUSH_CAVE_PATCHES" | "DRIPSTONE_CAVE_PATCHES" => {
+                let lush = name == "LUSH_CAVE_PATCHES";
+                let patch = Patch {
+                    levels,
+                    noise: noise.ok_or("missing cave noise settings")?,
+                    threshold: if lush { 600. } else { 675. },
+                };
+                if lush {
+                    self.lush = Some(patch)
+                } else {
+                    self.drip = Some(patch)
+                }
+            }
+            _ => return Err("unknown cave decoration".into()),
+        }
+        Ok(())
     }
     pub fn active(&self) -> bool {
         self.mushrooms.is_some()
@@ -91,22 +107,30 @@ impl Decorations {
         rng: &mut Random,
         [x, y, z]: [i32; 3],
     ) -> Result<()> {
-        let (min, max) = d.build_limits();
-        let low = min + i32::from(!d.bottomless);
+        self.decorate_at(&mut world::Native(d, r), p, rng, [x, y, z])
+    }
+    pub fn decorate_at(
+        &self,
+        r: &mut impl CaveWorld,
+        p: &mut NamedPalette,
+        rng: &mut Random,
+        [x, y, z]: [i32; 3],
+    ) -> Result<()> {
+        let (min, max, bottomless) = r.limits();
+        let low = min + i32::from(!bottomless);
         if z < low || z >= max {
             return Ok(());
         }
-        let Some(id) = r.block(x, y, z) else {
+        let Some(id) = r.block(x, y, z, p)? else {
             return Ok(());
         };
         let wet = p.name(id) == "water";
         let lush = self.lush.as_ref().is_some_and(|a| a.contains(x, y, z));
         let drip = self.drip.as_ref().is_some_and(|a| a.contains(x, y, z));
         if lush || drip {
-            if let Some(h) = d.int_height_at(x, y) {
-                if z < (h.wrapping_sub(d.top_layer.depth(x, y, h)) & !3) {
-                    let c = r.chunks.get_mut(&(x >> 4, y >> 4)).unwrap();
-                    c.set_volume_biome(x, y, z, if lush { 175 } else { 174 }, None);
+            if let Some(h) = r.terrain(x, y)? {
+                if z < (h.wrapping_sub(r.depth(x, y, h)?) & !3) {
+                    r.biome(x, y, z, if lush { 175 } else { 174 })?;
                 }
             }
         }
@@ -114,19 +138,19 @@ impl Decorations {
             return Ok(());
         }
         let lichen = enabled(&self.lichen, z);
-        if r.block(x, y, z - 1).is_some_and(|i| support(p, i)) {
-            let (space, water) = space(r, p, [x, y, z], 1, !wet);
+        if r.block(x, y, z - 1, p)?.is_some_and(|i| support(p, i)) {
+            let (space, water) = space(r, p, [x, y, z], 1, !wet)?;
             if enabled(&self.mushrooms, z) && rng.bounded(250) == 0 && !wet {
-                r.set_block(x, y, z, p.intern("brown_mushroom")?);
+                r.set(x, y, z, p.intern("brown_mushroom")?, p)?;
                 return Ok(());
             }
             if lichen && rng.bounded(250) == 0 {
-                r.set_block(x, y, z, glow(p, "down", wet)?);
+                r.set(x, y, z, glow(p, "down", wet)?, p)?;
                 return Ok(());
             }
             if drip && water <= 2 && rng.bounded(4) == 0 {
-                for a in z + 1..=d.int_height_at(x, y).unwrap_or(z) {
-                    let Some(i) = r.block(x, y, a) else { break };
+                for a in z + 1..=r.terrain(x, y)?.unwrap_or(z) {
+                    let Some(i) = r.block(x, y, a, p)? else { break };
                     if supports_drip(p.name(i)) || p.name(i) == "pointed_dripstone" {
                         let length = rng.bounded(space.min(5)) + 1;
                         spike(r, p, rng, [x, y, z], 1, length, low, max)?;
@@ -139,17 +163,17 @@ impl Decorations {
             }
             if lush {
                 if z > low {
-                    r.set_block(x, y, z - 1, p.intern("moss_block")?);
+                    r.set(x, y, z - 1, p.intern("moss_block")?, p)?;
                 }
                 if let Some((name, growth)) = floor_plant(rng, wet, space) {
-                    cave_plant(d, r, p, [x, y, z], name, growth)?;
+                    r.plant(p, [x, y, z], name, growth)?;
                 }
             }
         }
-        if let Some(above) = r.block(x, y, z + 1).filter(|&i| support(p, i)) {
-            let (space, dry) = space(r, p, [x, y, z], -1, !wet);
+        if let Some(above) = r.block(x, y, z + 1, p)?.filter(|&i| support(p, i)) {
+            let (space, dry) = space(r, p, [x, y, z], -1, !wet)?;
             if lichen && rng.bounded(250) == 0 {
-                r.set_block(x, y, z, glow(p, "up", wet)?);
+                r.set(x, y, z, glow(p, "up", wet)?, p)?;
                 return Ok(());
             }
             if drip && supports_drip(p.name(above)) && rng.bounded(4) == 0 {
@@ -157,14 +181,14 @@ impl Decorations {
                 spike(r, p, rng, [x, y, z], -1, length, low, max)?;
             }
             if lush {
-                r.set_block(x, y, z + 1, p.intern("moss_block")?);
+                r.set(x, y, z + 1, p.intern("moss_block")?, p)?;
                 if !wet {
                     match rng.bounded(50) {
                         0..=4 => {
                             let len = rng.bounded(dry.min(5)) + 1;
-                            cave_plant(d, r, p, [x, y, z], "cave_vines", len)?;
+                            r.plant(p, [x, y, z], "cave_vines", len)?;
                         }
-                        5 => cave_plant(d, r, p, [x, y, z], "spore_blossom", 1)?,
+                        5 => r.plant(p, [x, y, z], "spore_blossom", 1)?,
                         _ => {}
                     }
                 }
@@ -181,18 +205,18 @@ impl Decorations {
             ("east", x + 1, y),
             ("west", x - 1, y),
         ] {
-            if r.block(a, b, z).is_some_and(|i| support(p, i)) {
+            if r.block(a, b, z, p)?.is_some_and(|i| support(p, i)) {
                 dirs[n] = (face, a, b);
                 n += 1;
             }
         }
         if n > 0 && lichen && rng.bounded(250) == 0 {
             let face = dirs[rng.bounded(n as i32) as usize].0;
-            r.set_block(x, y, z, glow(p, face, wet)?);
+            r.set(x, y, z, glow(p, face, wet)?, p)?;
         }
         if lush {
             for &(_, a, b) in &dirs[..n] {
-                r.set_block(a, b, z, p.intern("moss_block")?);
+                r.set(a, b, z, p.intern("moss_block")?, p)?;
             }
         }
         Ok(())
@@ -225,11 +249,17 @@ fn supports_drip(name: &str) -> bool {
             | "copper_ore"
     )
 }
-fn space(r: &Region, p: &NamedPalette, [x, y, z]: [i32; 3], dir: i32, dry: bool) -> (i32, i32) {
+fn space(
+    r: &mut impl CaveWorld,
+    p: &mut NamedPalette,
+    [x, y, z]: [i32; 3],
+    dir: i32,
+    dry: bool,
+) -> Result<(i32, i32)> {
     let mut count = 1;
     let mut depth = i32::from(dry);
     for i in 1..7 {
-        let Some(id) = r.block(x, y, z + i * dir) else {
+        let Some(id) = r.block(x, y, z + i * dir, p)? else {
             break;
         };
         let wet = p.name(id) == "water";
@@ -241,7 +271,7 @@ fn space(r: &Region, p: &NamedPalette, [x, y, z]: [i32; 3], dir: i32, dry: bool)
         }
         count += 1;
     }
-    (count, depth)
+    Ok((count, depth))
 }
 fn glow(p: &mut NamedPalette, face: &str, wet: bool) -> Result<u16> {
     p.intern(&format!(
@@ -273,7 +303,7 @@ fn floor_plant(rng: &mut Random, wet: bool, space: i32) -> Option<(&'static str,
 }
 #[allow(clippy::too_many_arguments)]
 fn spike(
-    r: &mut Region,
+    r: &mut impl CaveWorld,
     p: &mut NamedPalette,
     rng: &mut Random,
     [x, y, z]: [i32; 3],
@@ -284,7 +314,7 @@ fn spike(
 ) -> Result<()> {
     let stone = p.intern("dripstone_block")?;
     if (low..max).contains(&(z - dir)) {
-        r.set_block(x, y, z - dir, stone);
+        r.set(x, y, z - dir, stone, p)?;
     }
     let range = if dir > 0 { -2..=0 } else { 0..=2 };
     for dz in range {
@@ -296,17 +326,17 @@ fn spike(
                 if dx == 0 && dy == 0 && dz == -dir || rng.bounded(3) == 0 {
                     continue;
                 }
-                if let Some(id) = r.block(x + dx, y + dy, z + dz) {
+                if let Some(id) = r.block(x + dx, y + dy, z + dz, p)? {
                     let props = p.properties(id);
                     if props.opacity == 15 && p.solid(id) && props.natural && id != stone {
-                        r.set_block(x + dx, y + dy, z + dz, stone);
+                        r.set(x + dx, y + dy, z + dz, stone, p)?;
                     }
                 }
             }
         }
     }
     for a in 0..if dir > 0 { len.max(3) } else { len } {
-        let Some(i) = r.block(x, y, z + dir * a) else {
+        let Some(i) = r.block(x, y, z + dir * a, p)? else {
             len = a;
             break;
         };
@@ -328,10 +358,10 @@ fn spike(
             "middle"
         };
         let wet = r
-            .block(x, y, z + dir * a)
+            .block(x, y, z + dir * a, p)?
             .is_some_and(|i| p.name(i) == "water");
         let state=format!("pointed_dripstone[thickness={thickness},vertical_direction={direction},waterlogged={wet}]");
-        r.set_block(x, y, z + dir * a, p.intern(&state)?);
+        r.set(x, y, z + dir * a, p.intern(&state)?, p)?;
     }
     Ok(())
 }

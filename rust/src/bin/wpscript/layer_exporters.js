@@ -94,18 +94,90 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
     const River=bind("River","exporters.RiverExporter",AbstractLayerExporter,second,features,false,
         exporter=>{exporter.settings ??= new River.RiverSettings();});
     bind("Annotations","exporters.AnnotationsExporter",AbstractLayerExporter,second,features);
+    const exportCaverns=__exportCaverns;
+    delete globalThis.__exportCaverns;
+    function cavernPass(exporter,area,world,carving,chasms) {
+        const {layer,dimension:d,settings:s,platform,decorations,modern}=exporter;
+        const {min,max}=coverLimits(exporter);
+        const everywhere=chasms ? s.getChasmsEverywhereLevel() : s.getCavernsEverywhereLevel();
+        const all=d.getLayerSettings(layer)?.isApplyEverywhere(), empty=builtins.get("Void");
+        const biomes=platform.capabilities.contains(Capability.BIOMES_3D) || platform.capabilities.contains(Capability.NAMED_BIOMES);
+        const plants=types.get(layers+"plants.Plants").ALL_PLANTS;
+        const ids=new Map(), states=[];
+        const materials=new Map([["air",Material.AIR],["water[level=0]",Material.WATER],
+            ["lava[level=0]",Material.LAVA],["glass",Material.GLASS]]);
+        let tile,chunk;
+        exportCaverns({
+            area,carving,chasms,min,max,bottomless:d.isBottomless(),seed:BigInt(d.getSeed()),
+            minimum:s.getMinimumLevel(),maximum:s.getMaximumLevel(),water:s.getWaterLevel(),
+            lava:s.isFloodWithLava(),glass:s.isGlassCeiling(),breaking:s.isSurfaceBreaking(),
+            leaveWater:s.isLeaveWater(),modern,decorations:decorations?.data ?? null,
+            tile(tx,ty) {
+                tile=d.getTile(tx,ty);
+                return tile!=null && (all || tile.containsOneOf(layer));
+            },
+            chunk(cx,cy) {
+                if (!world.isChunkPresent(cx,cy)) return false;
+                if (carving) chunk=world.getChunkForEditing(cx,cy);
+                return true;
+            },
+            strength:(x,y)=>tile.getBitLayerValue(empty,x,y) ? null : Math.max(everywhere,tile.getLayerValue(layer,x,y)),
+            height:(x,y)=>tile.getIntHeight(x,y),
+            ceiling:(x,y)=>tile.getIntHeight(x,y),
+            setHeight:(x,y)=>chunk.setHeight(x,y,1),
+            terrain:(x,y)=>d.getIntHeightAt(x,y),
+            depth:(x,y,h)=>d.getTopLayerDepth(x,y,h),
+            read(x,y,z) {
+                const m=carving ? chunk.getMaterial(x&15,z,y&15) : world.getMaterialAt(x,y,z);
+                if (!ids.has(m)) {
+                    ids.set(m,states.length);
+                    states.push(blockState(m));
+                }
+                return ids.get(m);
+            },
+            lookup:i=>states[i],
+            write(x,y,z,state) {
+                if (!materials.has(state)) materials.set(state,stateMaterial(state));
+                const m=materials.get(state);
+                if (carving) chunk.setMaterial(x&15,z,y&15,m);
+                else world.setMaterialAt(x,y,z,m);
+            },
+            biome(x,y,z,id) {
+                if (!biomes) return;
+                const c=world.getChunkForEditing(x>>4,y>>4), a=(x&15)>>2, b=(y&15)>>2;
+                if (c.is3DBiomesSupported()) c.set3DBiome(a,z>>2,b,id);
+                else if (c.isNamedBiomesSupported())
+                    c.setNamedBiome(a,z>>2,b,id===175 ? "minecraft:lush_caves" : "minecraft:dripstone_caves");
+                else throw new Error("Chunk does not support 3D biomes");
+            },
+            plant(x,y,z,index,growth,inverted) {
+                const plant=plants[index].realise(growth,platform);
+                if (inverted) objects.renderObjectInverted(world,platform,plant,x,y,z);
+                else objects.renderObject(world,d,platform,plant,x,y,z);
+            }
+        });
+        return null;
+    }
     for (const key of ["Caves","Caverns","Chasms"]) {
         const path="exporters."+key+"Exporter";
         const Settings=types.get(layers+path+"$"+key+"Settings");
-        bind(key,path,base,second,function() {
-            const settings=this.settings instanceof Settings ? this.settings : new Settings();
-            const decoration=settings.getCaveDecorationSettings();
-            if (!decoration) return carve();
-            const modern=this.platform.getAttribute(DefaultPlugin.ATTRIBUTE_MC_VERSION).isAtLeast(Constants.V_1_17);
-            const enabled=decoration.constructor.Decoration.values().some(v=>
+        const type=bind(key,path,base,second,function() {
+            return this.decorationEnabled ? fixedSet(CARVE,ADD_FEATURES) : carve();
+        },false,exporter=>{
+            if (!(exporter.settings instanceof Settings)) exporter.settings=new Settings();
+            const decoration=exporter.decorations=exporter.settings.getCaveDecorationSettings();
+            const modern=exporter.modern=exporter.platform.getAttribute(DefaultPlugin.ATTRIBUTE_MC_VERSION).isAtLeast(Constants.V_1_17);
+            exporter.decorationEnabled=!!decoration && decoration.constructor.Decoration.values().some(v=>
                 (modern || v.name()==="BROWN_MUSHROOM") && decoration.isEnabled(v));
-            return enabled ? fixedSet(CARVE,ADD_FEATURES) : carve();
         });
+        type.prototype.render=()=>null;
+        if (key==="Caves") continue;
+        type.prototype.carve=function(area,exportedArea,world) {
+            return cavernPass(this,area,world,true,key==="Chasms");
+        };
+        type.prototype.addFeatures=function(area,exportedArea,world) {
+            return cavernPass(this,area,world,false,key==="Chasms");
+        };
     }
     const trees=bind(types.get(layers+"TreeLayer"),"exporters.TreesExporter",AbstractLayerExporter,incidental,features,false,
         exporter=>{exporter.settings ??= new trees.TreeLayerSettings(exporter.layer);});
@@ -418,7 +490,7 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
     }
     register("java.util.Random",Random);
 
-    function treeState(m) {
+    function blockState(m) {
         const props=Object.entries(m.properties).map(([k,v])=>k+"="+v).join(",");
         return m.name+(props ? "["+props+"]" : "");
     }
@@ -431,7 +503,7 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
                 const m=world.getMaterialAt(x,y,z);
                 if (!ids.has(m)) {
                     ids.set(m,states.length);
-                    states.push(treeState(m));
+                    states.push(blockState(m));
                 }
                 return ids.get(m);
             },
@@ -448,7 +520,7 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
             const next=sources.get(random);
             if (!next) throw new TypeError("Expected java.util.Random");
             next(0,{...treeWorld(world,d),x,y,z,strength,kind:this.constructor.name,
-                leaves:this.leaves==null ? null : treeState(this.leaves)});
+                leaves:this.leaves==null ? null : blockState(this.leaves)});
         }
     }
     class DeciduousTree extends TreeType {}

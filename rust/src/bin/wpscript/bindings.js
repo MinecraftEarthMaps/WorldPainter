@@ -3575,6 +3575,16 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             if (name!=="Caves") this.data.glassCeiling=false;
         }
         isApplyEverywhere() { return this.data[this.layerName.toLowerCase()+"EverywhereLevel"]>0; }
+        clone() {
+            const copy=Object.assign(Object.create(Object.getPrototypeOf(this)),this,{owners:new Set(),data:{...this.data}});
+            copy.setCaveDecorationSettings(this.getCaveDecorationSettings()?.clone() ?? null);
+            return copy;
+        }
+        equals(other) {
+            if (this.constructor!==other?.constructor) return false;
+            return Object.keys(this.data).every(key=>key==="decorationSettings" || this.data[key]===other.data[key])
+                && beans.equal(this.getCaveDecorationSettings(),other.getCaveDecorationSettings());
+        }
         getCaveDecorationSettings() {
             if (!this.data.decorationSettings) return null;
             if (this.decorations?.data!==this.data.decorationSettings)
