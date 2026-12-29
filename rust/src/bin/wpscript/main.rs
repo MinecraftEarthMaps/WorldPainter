@@ -10,6 +10,7 @@ use std::{cell::RefCell, collections::BTreeMap, env, fs, path::Path, rc::Rc};
 use wp_slope::anvil::Result;
 mod assets;
 mod bitmap;
+mod dimension;
 mod finish;
 mod forest;
 mod host;

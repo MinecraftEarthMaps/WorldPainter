@@ -45,6 +45,18 @@ impl Host {
         let a: Value = serde_json::from_str(request)?;
         let op = string(&a[0])?;
         match op {
+            "biomeId" => {
+                let world = if a[1].is_null() {
+                    None
+                } else {
+                    Some(self.worlds.get(index(&a[1])?).ok_or("unknown world")?)
+                };
+                Ok(json!(super::dimension::biome(
+                    a[2].as_str().ok_or("name not set")?,
+                    world
+                )?))
+            }
+            "terrainCatalog" => Ok(json!(include_str!("terrain.tsv"))),
             "listFiles" => {
                 let Ok(files) = fs::read_dir(string(&a[1])?) else {
                     return Ok(Value::Null);
@@ -321,7 +333,17 @@ impl Host {
             "dimension" => {
                 let wi = index(&a[1])?;
                 let world = self.worlds.get_mut(wi).ok_or("unknown world")?;
-                let clear = if a[3] == "clearLayer" {
+                let method = string(&a[3])?;
+                let layer = if matches!(
+                    method,
+                    "clearLayer"
+                        | "getBitLayerValueAt"
+                        | "setBitLayerValueAt"
+                        | "getLayerValueAt"
+                        | "setLayerValueAt"
+                        | "getBitLayerCount"
+                        | "getDistanceToEdge"
+                ) {
                     Some(
                         self.layers
                             .get_mut(index(&a[4])?)
@@ -398,28 +420,24 @@ impl Host {
                     "getSeed" => return Ok(json!(d.seed().to_string())),
                     "getMinecraftSeed" => return Ok(json!(project.minecraft_seed.to_string())),
                     "setMinecraftSeed" => project.minecraft_seed = string(&a[4])?.parse()?,
-                    method @ ("setWaterLevelAt" | "getWaterLevelAt") => {
-                        let (x, y): (i32, i32) = serde_json::from_value(json!([a[4], a[5]]))?;
-                        if method == "getWaterLevelAt" {
-                            return Ok(json!(d.water_at(x, y).unwrap_or(i32::MIN)));
-                        }
-                        if d.tile(x >> 7, y >> 7).is_some() {
-                            d.ensure_tile(x >> 7, y >> 7).set_water_level(
-                                (x & 127) as usize,
-                                (y & 127) as usize,
-                                serde_json::from_value(a[6].clone())?,
-                            );
-                        }
-                    }
+                    "extent" => return Ok(super::dimension::extent(d)),
+                    "ranges" => return Ok(super::dimension::ranges(d)),
+                    "getCeilingHeight" => return Ok(json!(project.ceiling_height)),
                     "isPopulate" => return Ok(json!(d.populate)),
                     "setPopulate" => d.populate = a[4].as_bool().ok_or("boolean required")?,
                     "clearPopulate" | "clearLayer" => {
                         let coords: Vec<_> = d.tiles().map(|t| (t.x, t.y)).collect();
                         for (x, y) in coords {
-                            d.ensure_tile(x, y).clear_layer(clear.unwrap_or(POPULATE));
+                            d.ensure_tile(x, y).clear_layer(layer.unwrap_or(POPULATE));
                         }
                     }
-                    _ => return Err("unknown dimension method".into()),
+                    _ => {
+                        return if let Some(layer) = layer {
+                            super::dimension::layer(d, layer, method, &a)
+                        } else {
+                            super::dimension::cell(d, method, &a)
+                        }
+                    }
                 }
                 Ok(Value::Null)
             }

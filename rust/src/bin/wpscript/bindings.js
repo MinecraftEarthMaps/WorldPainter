@@ -39,12 +39,39 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
         for (const method of setters) builder[method] = function(value) { options[method] = value; return this; };
         return builder;
     }
+    const terrainValues = call("terrainCatalog").trimEnd().split("\n").map((line,ordinal) => {
+        const [key,label] = line.split("\t");
+        const index = key.startsWith("CUSTOM_") ? Number(key.slice(7))-1 : -1;
+        return Object.freeze({
+            name: () => key, ordinal: () => ordinal, getName: () => label, toString: () => key,
+            isCustom: () => index >= 0,
+            getCustomTerrainIndex() {
+                if (index < 0) throw new Error("Not a custom terrain");
+                return index;
+            }
+        });
+    });
+    const Terrain = Object.fromEntries(terrainValues.map(v => [v.name(),v]));
+    Terrain.values = () => terrainValues.slice();
+    Terrain.valueOf = key => {
+        if (!Object.hasOwn(Terrain,key) || typeof Terrain[key] === "function") throw new Error("Unknown terrain " + key);
+        return Terrain[key];
+    };
+    Terrain.CUSTOM_TERRAIN_COUNT = 96;
+    Terrain.getCustomTerrain = i => Terrain.valueOf("CUSTOM_"+(Number(i)+1));
+    class Point {
+        constructor(x=0,y=0) { this.x=Number(x); this.y=Number(y); }
+        getX() { return this.x; }
+        getY() { return this.y; }
+        translate(dx,dy) { this.x+=dx; this.y+=dy; }
+    }
+    const coordinates = (x,y) => typeof x === "object" ? [Number(x.x),Number(x.y)] : [Number(x),Number(y)];
     const populate = wrapLayer(call("getLayer", null, "Populate", null));
     function dimension(world, id) {
         const finish = (dir,x,y,sediment) => invoke("finish", String(dir), [x,y,Number(sediment)]);
         const invoke = (method, ...args) => call("dimension", world, id, method, ...args);
         if (!invoke("exists")) return null;
-        return {
+        const api = {
             finish,
             getMinHeight: () => invoke("getMinHeight"),
             getMaxHeight: () => invoke("getMaxHeight"),
@@ -64,8 +91,14 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
             },
             setExportSettings: settings => invoke("setExportSettings", settings),
             forestFloor: (dir,x,y) => invoke("forestFloor", String(dir), [x,y]),
-            setWaterLevelAt: (x,y,z) => invoke("setWaterLevelAt", Number(x), Number(y), Number(z)),
-            getWaterLevelAt: (x,y) => invoke("getWaterLevelAt", Number(x), Number(y)),
+            getCeilingHeight: () => invoke("getCeilingHeight"),
+            getIntHeightAt: (x,y,missing=-2147483648) => invoke("getIntHeightAt",...coordinates(x,y),Number(missing)),
+            getAutoBiome: (x,y,missing=-1) => invoke("getAutoBiome",...coordinates(x,y),Number(missing)),
+            getTerrainAt(x,y) {
+                const ordinal = invoke("getTerrainAt",...coordinates(x,y));
+                return ordinal == null ? null : terrainValues[ordinal];
+            },
+            getFloodedCount: (x,y,r,lava) => invoke("getFloodedCount",Number(x),Number(y),Number(r),!!lava),
             getSeed: () => BigInt(invoke("getSeed")),
             getMinecraftSeed: () => BigInt(invoke("getMinecraftSeed")),
             setMinecraftSeed: seed => invoke("setMinecraftSeed", String(seed)),
@@ -76,11 +109,41 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
                 else invoke("clearLayer", layer.index);
             }
         };
+        for (const method of ["getHeightAt","getRawHeightAt","getWaterLevelAt","getSlope","isTilePresent"]) {
+            api[method] = (x,y) => invoke(method,...coordinates(x,y));
+        }
+        for (const method of ["setHeightAt","setRawHeightAt","setWaterLevelAt","setTerrainAt"]) {
+            api[method] = (x,y,v) => {
+                const value = typeof x === "object" ? y : v;
+                return invoke(method,...coordinates(x,y),method === "setTerrainAt" ? value.ordinal() : Number(value));
+            };
+        }
+        for (const method of ["getLayerValueAt","setLayerValueAt","getBitLayerValueAt","setBitLayerValueAt","getBitLayerCount","getDistanceToEdge"]) {
+            api[method] = (layer,x,y,v) => {
+                const value = typeof x === "object" ? y : v;
+                return invoke(method,layer.index,...coordinates(x,y),method === "setBitLayerValueAt" ? !!value : Number(value));
+            };
+        }
+        for (const key of ["lowestX","highestX","lowestY","highestY","width","height","tileCount"]) {
+            api["get"+key[0].toUpperCase()+key.slice(1)] = () => invoke("extent")[key];
+        }
+        for (const [prefix,key] of [["Raw","raw"],["","height"],["Int","integer"]]) {
+            api["get"+prefix+"HeightRange"] = () => invoke("ranges")[key];
+            api["getLowest"+prefix+"Height"] = () => invoke("ranges")[key][0];
+            api["getHighest"+prefix+"Height"] = () => invoke("ranges")[key][1];
+        }
+        return api;
     }
     const worlds = new WeakMap();
     const worldObjects = new Map();
     function wrapWorld({index, name}) {
-        const world = {getName: () => name, getDimension: id => dimension(index, id)};
+        const dimensions = new Map();
+        const world = {getName: () => name, getDimension(id) {
+            if (typeof id === "object") id = id.invert ? ~id.dim : id.dim;
+            id = Number(id);
+            if (!dimensions.has(id)) dimensions.set(id, dimension(index,id));
+            return dimensions.get(id);
+        }};
         world.getPlatform = () => {
             const id = call("dimension", index, 0, "getPlatform");
             return platforms.find(p => p.id === id) ?? null;
@@ -202,6 +265,15 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
                 ? call("installSimple", worlds.get(o.toWorld), terrain.name, terrain.material, Number(o.inSlot ?? 0))
                 : call("installTerrain", worlds.get(o.toWorld), terrain.index, Number(o.inSlot ?? 0))),
         commandLine: true, checkGoCalled,
+        // Only GUI ScriptingContext exposes an interrupt source. The command
+        // line process uses normal OS signal termination.
+        isInterrupted: () => false,
+        checkForInterrupt() { if (this.isInterrupted()) throw new Error("Interrupted"); },
+        getBiomeId: () => operation("getBiomeId", ["fromWorld","withName"], o =>
+            call("biomeId",worlds.get(o.fromWorld),o.withName)),
+        mergeWorld: () => operation("mergeWorld", [], () => {
+            throw new Error("WorldPainter MergeWorldOp has no implemented merge operation");
+        }),
         getVersion: () => __version,
         get version() { return __version; },
         getMapFormat: () => operation("getMapFormat", ["withId", "withName"], ({withId, withName}) => {
@@ -464,7 +536,8 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
         ["org.pepsoft.worldpainter.layers.Bo2Layer", Bo2Layer],
         ["org.pepsoft.worldpainter.layers.bo2.Bo2ObjectTube", Bo2ObjectTube],
         ["org.pepsoft.worldpainter.plugins.CustomObjectManager", {getInstance: () => ({loadObject: file => new Model(file)})}],
-        ["org.pepsoft.worldpainter.Terrain", {GRASS:{ordinal: () => 0}}],
+        ["org.pepsoft.worldpainter.Terrain", Terrain],
+        ["java.awt.Point",Point],
         ["org.mcearthmaps.ForestFloor", {apply(d, ...args) { d.forestFloor(...args); }}],
         ["java.awt.Color", Color],
         ["java.util.Arrays", {asList: items => items}],
