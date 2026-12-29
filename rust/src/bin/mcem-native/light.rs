@@ -15,6 +15,7 @@ fn attenuation(name: &str) -> u8 {
         | "minecraft:tall_grass"
         | "minecraft:large_fern"
         | "minecraft:sugar_cane"
+        | "minecraft:brown_mushroom"
         | "minecraft:vine" => 0,
         "minecraft:water" => 1,
         n if n.ends_with("_leaves") => 1,
@@ -36,6 +37,11 @@ impl Map {
         for (i, col) in self.columns.iter().enumerate() {
             let mut beam = 15u8;
             for y in (0..H).rev() {
+                // WorldPainter gives a surface source under open sky full sunlight.
+                if beam == 15 && col[y] == WATER && (y + 1 == H || col[y + 1] == AIR) {
+                    sky[i][y] = 15;
+                    continue;
+                }
                 let loss = opacity[col[y] as usize];
                 beam = beam.saturating_sub(if beam == 15 { loss } else { loss.max(1) });
                 if beam == 0 {
@@ -109,10 +115,20 @@ fn sky_and_lateral_spread() {
     }
     map.columns[16][110] = DIRT;
     map.columns[15][101] = WATER;
+    map.columns[15][100] = WATER;
+    assert!(!map.flows(15, 101));
+    assert!(map.flows(15, 100));
+    map.columns[15][100] = DIRT;
+    map.columns[33][101] = WATER;
+    assert!(map.flows(33, 101));
+    for p in [1, 32, 34, 65] {
+        map.columns[p][101] = DIRT;
+    }
+    assert!(!map.flows(33, 101));
     let sky = map.skylight();
     assert_eq!(sky[16][110], 0);
     assert_eq!(sky[16][109], 14);
-    assert_eq!(sky[15][101], 14);
+    assert_eq!(sky[15][101], 15);
     assert_eq!(sky[15][102], 15);
     assert_eq!(section(&sky, 0, 6, 32)[14 * 128 + 7] as u8, 255);
 }

@@ -47,7 +47,7 @@ pub(super) fn name(v: &Value) -> &str {
     }
     ""
 }
-fn soft(v: &Value) -> bool {
+pub(super) fn soft(v: &Value) -> bool {
     let n = name(v);
     plants::flower(n)
         || n == "minecraft:sugar_cane"

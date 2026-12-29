@@ -371,7 +371,34 @@ impl Map {
             palette,
         })
     }
-    fn chunk(&self, x: usize, z: usize, sky: &[[u8; H]]) -> Result<Vec<u8>> {
+    fn flows(&self, i: usize, h: usize) -> bool {
+        let grid = self.grid;
+        let col = &self.columns[i];
+        if col[h] != WATER || h == 0 || col[h - 1] == WATER {
+            return false;
+        }
+        // Beyond the exported world the postprocessor sees air.
+        if i < grid.w
+            || i >= grid.len() - grid.w
+            || i.is_multiple_of(grid.w)
+            || i % grid.w == grid.w - 1
+        {
+            return true;
+        }
+        let mut exposed = false;
+        grid.neighbors(i, h, |p, y| {
+            let id = self.columns[p][y];
+            exposed |= y <= h && id != WATER && trees::soft(&self.palette[id as usize]);
+        });
+        exposed
+    }
+    fn chunk(
+        &self,
+        x: usize,
+        z: usize,
+        sky: &[[u8; H]],
+        random: &mut wp_slope::random::Random,
+    ) -> Result<Vec<u8>> {
         let grid = self.grid;
         let start = z * 16 * grid.w + x * 16;
         let cols: [&Column; 256] =
@@ -394,25 +421,41 @@ impl Map {
                 |i| Ok(self.palette[i as usize].clone()),
             )?;
 
+            let mut section = nbt!({"Y":(sy as i8-4),"block_states":blocks,"biomes":biomes.clone(),"SkyLight":light::section(sky,start,sy,grid.w)});
+            let mut emitted = None;
             for (j, col) in cols.iter().enumerate() {
                 let i = start + j / 16 * grid.w + j % 16;
                 for h in sy * 16..sy * 16 + 16 {
-                    if col[h] != WATER {
-                        continue;
+                    if trees::name(&self.palette[col[h] as usize]) == "minecraft:brown_mushroom" {
+                        let data = emitted.get_or_insert_with(|| vec![0i8; 2048]);
+                        data[h % 16 * 128 + j / 2] |= 1 << (4 * (j % 2));
                     }
-                    let mut exposed = false;
-                    grid.neighbors(i, h, |p, y| {
-                        if y <= h && self.columns[p][y] == AIR {
-                            exposed = true
-                        }
-                    });
-                    if exposed {
-                        ticks.push(nbt!({"i":"minecraft:water","x":grid.x+(i%grid.w) as i32,"y":h as i32-64,"z":grid.z+(i/grid.w) as i32,"t":((i64::from(grid.x)+(i%grid.w) as i64)*31+i64::from(grid.z)+(i/grid.w) as i64+h as i64).rem_euclid(30) as i32+1,"p":0}));
+                    if self.flows(i, h) {
+                        ticks.push((
+                            grid.x + (i % grid.w) as i32,
+                            grid.z + (i / grid.w) as i32,
+                            h as i32 - 64,
+                        ));
                     }
                 }
             }
-            sections.push(nbt!({"Y":(sy as i8-4),"block_states":blocks,"biomes":biomes.clone(),"SkyLight":light::section(sky,start,sy,grid.w)}));
+            if let (Some(data), Value::Compound(tags)) = (emitted, &mut section) {
+                tags.insert(
+                    "BlockLight".into(),
+                    Value::ByteArray(fastnbt::ByteArray::new(data)),
+                );
+            }
+            sections.push(section);
         }
+        // Java1_15PostProcessor scans X, Z, then Y. The delay is randomized per tick.
+        ticks.sort_unstable();
+        let ticks: Vec<_> = ticks
+            .into_iter()
+            .map(|(x, z, y)| {
+                let delay = random.bounded(30) + 1;
+                nbt!({"i":"minecraft:water","x":x,"y":y,"z":z,"t":delay,"p":0})
+            })
+            .collect();
         let tag = nbt!({"DataVersion":2860,"xPos":grid.x/16+x as i32,"zPos":grid.z/16+z as i32,"yPos":-4,"Status":"full","isLightOn":1i8,"LastUpdate":0i64,"InhabitedTime":0i64,"Heightmaps":{},"block_entities":[],"fluid_ticks":ticks,"sections":sections});
         let mut zip = ZlibEncoder::new(Vec::new(), Compression::default());
         zip.write_all(&fastnbt::to_bytes(&tag)?)?;
@@ -424,12 +467,13 @@ impl Map {
         fs::create_dir_all(&region)?;
         let sky = self.skylight();
         let grid = self.grid;
+        let mut random = wp_slope::random::Random::new(ms);
         anvil::regions(
             &region,
             [grid.x / 16, grid.z / 16],
             [grid.w / 16, grid.d / 16],
             (ms / 1000) as u32,
-            |x, z| self.chunk(x, z, &sky),
+            |x, z| self.chunk(x, z, &sky, &mut random),
         )?;
         let mut zip = GzEncoder::new(File::create(out.join("level.dat"))?, Compression::default());
         let y = self.columns[grid.len() / 2 + grid.w / 2]
