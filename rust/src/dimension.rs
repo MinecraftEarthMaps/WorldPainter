@@ -88,6 +88,9 @@ pub struct Dimension {
     min: i32,
     max: i32,
     tiles: Arc<BTreeMap<(i32, i32), Arc<Tile>>>,
+    // Keep stream order for colliding java.awt.Point keys. The spatial
+    // index is sorted for range scans and cannot recover it afterwards.
+    tile_order: Arc<Vec<(i32, i32)>>,
     // Region views enumerate only nearby tiles, but FlatteningDimension
     // permits coordinate queries anywhere in the original dimension.
     source: Option<Arc<Dimension>>,
@@ -110,6 +113,7 @@ impl Dimension {
             min,
             max,
             tiles: Arc::default(),
+            tile_order: Arc::default(),
             source: None,
             top_layer: TopLayer::new(seed),
             bottomless: false,
@@ -139,6 +143,11 @@ impl Dimension {
     pub(crate) fn present(&self, x: i32, y: i32) -> bool {
         self.tiles.contains_key(&(x, y)) || self.master.as_ref().is_some_and(|m| m.present(x, y))
     }
+    pub(crate) fn ordered_tiles(&self) -> Vec<(i32, i32)> {
+        let mut keys = self.tile_order.as_ref().clone();
+        crate::export::point_order::sort(&mut keys);
+        keys
+    }
     pub(crate) fn coords(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
         self.tiles.keys().copied().chain(
             self.master
@@ -166,6 +175,7 @@ impl Dimension {
         }
         std::borrow::Cow::Owned(Self {
             master: None,
+            tile_order: Arc::new(tiles.keys().copied().collect()),
             tiles: Arc::new(tiles),
             source: Some(Arc::new(self.clone())),
             ..self.clone()
@@ -174,7 +184,8 @@ impl Dimension {
     /// AbstractWorldExporter.getExportersForRegion includes a ring of
     /// neighbouring tiles even when the export selects individual tiles.
     pub(crate) fn region_layers(&self, (rx, ry): (i32, i32)) -> std::collections::BTreeSet<Layer> {
-        let mut present = std::collections::BTreeSet::new();
+        let mut present: std::collections::BTreeSet<_> =
+            self.minimum_layers.iter().copied().collect();
         for x in rx * 4 - 1..=rx * 4 + 4 {
             for y in ry * 4 - 1..=ry * 4 + 4 {
                 if let Some(tile) = self.export_tile(x, y) {
@@ -239,13 +250,16 @@ impl Dimension {
         Arc::make_mut(
             Arc::make_mut(&mut self.tiles)
                 .entry((tx, ty))
-                .or_insert_with(|| Arc::new(Tile::new(tx, ty, self.min, self.max))),
+                .or_insert_with(|| {
+                    Arc::make_mut(&mut self.tile_order).push((tx, ty));
+                    Arc::new(Tile::new(tx, ty, self.min, self.max))
+                }),
         )
     }
     pub fn remove_tile(&mut self, tx: i32, ty: i32) -> Option<Tile> {
-        Arc::make_mut(&mut self.tiles)
-            .remove(&(tx, ty))
-            .map(Arc::unwrap_or_clone)
+        let tile = Arc::make_mut(&mut self.tiles).remove(&(tx, ty))?;
+        Arc::make_mut(&mut self.tile_order).retain(|&pos| pos != (tx, ty));
+        Some(Arc::unwrap_or_clone(tile))
     }
     pub fn tile(&self, tx: i32, ty: i32) -> Option<&Tile> {
         self.tiles.get(&(tx, ty)).map(Arc::as_ref)

@@ -271,7 +271,7 @@ impl World2 {
     pub(crate) fn expand_selected<'a>(
         &self,
         source: &'a Dimension,
-        selection: Option<&HashSet<crate::export::Coordinates>>,
+        selection: Option<&crate::export::TileSelection>,
     ) -> Result<Cow<'a, Dimension>> {
         // setupDimensionForExport applies CombinedLayer only to the selected
         // tiles. Keep neighbouring terrain and masks intact for sampling.
@@ -286,24 +286,16 @@ impl World2 {
         if definitions.is_empty() {
             return Ok(Cow::Borrowed(source));
         }
-        let mut positions: Vec<_> = match selection {
-            Some(tiles) => tiles
+        let positions = if let Some(tiles) = selection {
+            tiles
+                .order
                 .iter()
                 .copied()
                 .filter(|&(x, y)| source.tile(x, y).is_some())
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect(),
-            None => source.tiles().map(|t| (t.x, t.y)).collect(),
+                .collect()
+        } else {
+            source.ordered_tiles()
         };
-        // Dimension.tiles is a HashMap<Point, Tile>. Point2D.hashCode
-        // mixes the double-precision coordinate bits before HashMap spreads them.
-        let mask = capacity(selection.map_or(positions.len(), HashSet::len)) - 1;
-        positions.sort_by_key(|&(x, y)| {
-            let bits = f64::from(x).to_bits() ^ f64::from(y).to_bits().wrapping_mul(31);
-            let hash = (bits ^ (bits >> 32)) as u32;
-            (hash ^ (hash >> 16)) as usize & mask
-        });
         // Tile.getLayers sorts by Layer.compareTo before adding the keys
         // to the dimension HashSet. Preserve insertion order within a bucket.
         let mut active = Vec::new();

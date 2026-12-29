@@ -185,15 +185,15 @@ impl Plan<'_> {
             for stage in [Stage::Carve, Stage::AddFeatures] {
                 for layer in active.iter_mut().filter(|l| l.supports(stage)) {
                     layer.render(stage, dimension, &mut region, palette)?;
+                    // secondPass appends each exporter's fixups immediately,
+                    // with all carve jobs preceding any addFeatures jobs.
+                    layer.take_objects(&mut jobs);
                 }
             }
             if let Some(c) = ceiling.as_mut() {
                 c.features(&mut region, palette)?;
             }
 
-            for layer in active {
-                layer.take_objects(&mut jobs);
-            }
             if let Some(post) = post {
                 post.apply(&mut region, palette)?;
             }

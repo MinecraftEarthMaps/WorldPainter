@@ -32,6 +32,8 @@ impl FromStr for Step {
 pub struct WorldExportSettings {
     pub dimensions: HashSet<i32>,
     pub tiles: HashSet<Coordinates>,
+    /// Iteration order of a saved tile selection. Ignored if membership changes.
+    pub tile_order: Vec<Coordinates>,
     pub skip: HashSet<Step>,
     /// Equivalent to org.pepsoft.worldpainter.enforceBlockRules=false.
     pub disable_block_rules: bool,
@@ -92,12 +94,42 @@ impl World2 {
                     .and_then(|n| i32::try_from(n).ok())
                     .ok_or("invalid saved tile")
             };
-            out.tiles.insert((coord("x")?, coord("y")?));
+            let point = (coord("x")?, coord("y")?);
+            if out.tiles.insert(point) {
+                out.tile_order.push(point);
+            }
+        }
+        if s.class_name(s.collection_store(tiles)?) == Some("java.util.HashSet") {
+            crate::export::point_order::sort_saved(&mut out.tile_order);
         }
         Ok(out)
     }
 }
 impl WorldExportSettings {
+    /// Construct the same iteration order as adding points to a Java HashSet.
+    pub fn select_tiles(&mut self, tiles: impl IntoIterator<Item = Coordinates>) {
+        self.tiles.clear();
+        self.tile_order = tiles
+            .into_iter()
+            .filter(|&p| self.tiles.insert(p))
+            .collect();
+        crate::export::point_order::sort(&mut self.tile_order);
+    }
+    pub(crate) fn selected_tiles(&self) -> Option<crate::export::TileSelection<'_>> {
+        if self.tiles.is_empty() {
+            return None;
+        }
+        if self.tile_order.len() == self.tiles.len()
+            && self.tile_order.iter().copied().collect::<HashSet<_>>() == self.tiles
+        {
+            Some(crate::export::TileSelection {
+                keys: &self.tiles,
+                order: self.tile_order.as_slice().into(),
+            })
+        } else {
+            Some(crate::export::TileSelection::from_set(&self.tiles))
+        }
+    }
     pub fn includes(&self, dim: i32) -> bool {
         self.dimensions.is_empty() || self.dimensions.contains(&dim)
     }

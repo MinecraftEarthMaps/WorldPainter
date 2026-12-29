@@ -500,6 +500,7 @@ impl World2 {
     fn passes<'a>(
         &self,
         options: &WorldExportSettings,
+        selection: Option<&crate::export::TileSelection>,
         definitions: &std::sync::Arc<crate::block_properties::CustomMaterials>,
         project: &ProjectDimension,
         anchor: &crate::world_io::Anchor,
@@ -540,8 +541,16 @@ impl World2 {
         };
         let mut second_pass = self.feature_layers(d, h, &mut palette, options, LayerScope::Main)?;
         if !options.skips(Step::Caves) {
-            let (first, tunnels) =
-                crate::tunnel::load(self, anchor, d, &mut palette, pending, used, options)?;
+            let (first, tunnels) = crate::tunnel::load(
+                self,
+                anchor,
+                d,
+                &mut palette,
+                pending,
+                used,
+                options,
+                selection,
+            )?;
             for layer in first {
                 factory.add_exporter(layer);
             }
@@ -666,16 +675,18 @@ impl World2 {
                 _ => return Err("unsupported realm".into()),
             };
             let h = project.source;
-            let selection = (!options.tiles.is_empty()).then_some(&options.tiles);
+            let selected = options.selected_tiles();
+            let selection = selected.as_ref();
             let mut surface = self.expand_selected(&project.dimension, selection)?;
             if let Some(master) = self.master(a.dim) {
                 self.attach_master(surface.to_mut(), master, selection, &mut pending)?;
             }
             if let Some(tiles) = selection {
-                self.prepare_region_layers(&mut surface, tiles)?;
+                self.prepare_region_layers(&mut surface, tiles.keys)?;
             }
             let (mut factory, mut palette, mut second_pass) = self.passes(
                 options,
+                selection,
                 &definitions,
                 project,
                 a,
@@ -691,12 +702,13 @@ impl World2 {
                 .map(|upper| self.expand_selected(&upper.dimension, selection))
                 .transpose()?;
             if let (Some(tiles), Some(upper)) = (selection, upper_dimension.as_mut()) {
-                self.prepare_region_layers(upper, tiles)?;
+                self.prepare_region_layers(upper, tiles.keys)?;
             }
             let mut ceiling =
                 if let (Some(upper), Some(dim)) = (ceiling_project, upper_dimension.as_deref()) {
                     let (factory, palette, layers) = self.passes(
                         options,
+                        selection,
                         &definitions,
                         upper,
                         &crate::world_io::Anchor {

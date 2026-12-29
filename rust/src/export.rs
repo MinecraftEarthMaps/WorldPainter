@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! AbstractWorldExporter region scheduling and landscape passes.
 mod parallel;
+pub(crate) mod point_order;
 mod store;
 use crate::{
     anvil::{self, Result},
@@ -210,14 +211,38 @@ pub struct ExportStats {
     pub surface_area: u64,
 }
 
+pub(crate) struct TileSelection<'a> {
+    pub keys: &'a HashSet<Coordinates>,
+    pub order: std::borrow::Cow<'a, [Coordinates]>,
+}
+impl<'a> TileSelection<'a> {
+    pub(crate) fn from_set(keys: &'a HashSet<Coordinates>) -> Self {
+        // Low-level callers may only have an unordered Rust set. Use a
+        // stable tie-break when no insertion order has been supplied.
+        let mut order: Vec<_> = keys.iter().copied().collect();
+        order.sort_unstable();
+        point_order::sort(&mut order);
+        Self {
+            keys,
+            order: order.into(),
+        }
+    }
+}
+
 pub fn regions(d: &Dimension, selection: Option<&HashSet<Coordinates>>) -> Vec<Coordinates> {
     let edges = crate::border::Edges::new(d, selection.is_none());
-    region_order(d, None, selection, &edges, &edges.walls(d))
+    region_order(
+        d,
+        None,
+        selection.map(TileSelection::from_set).as_ref(),
+        &edges,
+        &edges.walls(d),
+    )
 }
 fn region_order(
     d: &Dimension,
     ceiling: Option<&Dimension>,
-    selection: Option<&HashSet<Coordinates>>,
+    selection: Option<&TileSelection>,
     edges: &crate::border::Edges,
     walls: &BTreeSet<Coordinates>,
 ) -> Vec<Coordinates> {
@@ -225,7 +250,7 @@ fn region_order(
     // AbstractWorldExporter schedules selected tiles directly, including empty
     // neighbours. Avoid expanding all master tiles for a partial export.
     let targets: HashSet<_> = if let Some(tiles) = selection {
-        tiles.iter().copied().map(region).collect()
+        tiles.order.iter().copied().map(region).collect()
     } else {
         d.coords()
             .chain(ceiling.into_iter().flat_map(|c| c.coords()))
@@ -235,6 +260,35 @@ fn region_order(
     };
     let mut regions: Vec<_> = targets.into_iter().collect();
     if let Some(first) = regions.iter().map(|p| p.1).min() {
+        if regions.len() > 1 && regions.iter().all(|p| p.1 == first) {
+            // A single row is traversed directly as a Java HashSet. Rebuild
+            // insertion order for colliding regions from the source tile sets.
+            let mut seen = HashSet::new();
+            regions.clear();
+            let mut add = |tiles: &[Coordinates], radius: i32| {
+                for &(x, y) in tiles {
+                    for dx in -radius..=radius {
+                        for dy in -radius..=radius {
+                            let key = region((x + dx, y + dy));
+                            if seen.insert(key) {
+                                regions.push(key);
+                            }
+                        }
+                    }
+                }
+            };
+            if let Some(tiles) = selection {
+                add(&tiles.order, 0);
+            } else {
+                // A scaled master tile spans at least four region rows.
+                add(&d.ordered_tiles(), d.border.export_radius());
+                if let Some(upper) = ceiling {
+                    add(&upper.ordered_tiles(), 0);
+                }
+            }
+            point_order::sort(&mut regions);
+            return regions;
+        }
         // Interleave the first two rows so neighbouring regions are ready for fixups.
         regions.sort_unstable_by_key(|&(x, z)| {
             if z <= first + 1 {
@@ -266,7 +320,7 @@ pub fn export_with_ceiling(
 ) -> Result<ExportStats> {
     export_pipeline(
         factory,
-        selection,
+        selection.map(TileSelection::from_set).as_ref(),
         palette,
         layers,
         ceiling,
@@ -292,7 +346,7 @@ impl Output<'_> {
 }
 pub(crate) fn export_pipeline(
     factory: &mut WorldPainterChunkFactory<'_>,
-    selection: Option<&HashSet<Coordinates>>,
+    selection: Option<&TileSelection>,
     palette: &mut NamedPalette,
     layers: &mut [Box<dyn SecondPassLayerExporter + '_>],
     mut ceiling: Option<&mut crate::ceiling::Ceiling<'_>>,
@@ -328,10 +382,11 @@ pub(crate) fn export_pipeline(
         .map(|(i, k)| (k, i))
         .collect();
     let mut batches = BTreeMap::<usize, Vec<_>>::new();
+    let mut waiting = point_order::Table::new();
     let mut cache = std::collections::HashMap::new();
     let mut generated = Vec::new();
     let plan = parallel::Plan {
-        selection,
+        selection: selection.map(|s| s.keys),
         edges: &edges,
         walls: &walls,
         ceiling_edges: ceiling_edges.as_ref(),
@@ -454,6 +509,7 @@ pub(crate) fn export_pipeline(
                                 }
                             }
                         }
+                        waiting.insert(region.coords);
                         batches
                             .entry(ready)
                             .or_default()
@@ -475,9 +531,10 @@ pub(crate) fn export_pipeline(
                     output.write(&mut region, palette)?;
                 }
             }
-            // Even an empty region can release waiting batches. Break ties in
-            // generation order so overlapping fixups see earlier accepted writes.
-            if let Some(ready) = batches.remove(&index) {
+            // Even an empty region can release waiting batches. The map
+            // traversal determines which overlapping object gets placed first.
+            if let Some(mut ready) = batches.remove(&index) {
+                waiting.drain_ready(&mut ready);
                 let store = staged.as_mut().expect("only staged regions queue fixups");
                 for (coords, jobs) in ready {
                     let mut window = Region::new(coords);

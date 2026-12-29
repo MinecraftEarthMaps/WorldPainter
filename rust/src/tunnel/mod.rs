@@ -21,7 +21,7 @@ use crate::{
 };
 use shape::{Column, Shape};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
 type First = Vec<Box<dyn FirstPassLayerExporter>>;
@@ -68,6 +68,7 @@ pub(crate) fn load(
     pending: &mut BTreeSet<String>,
     used: &mut BTreeSet<Anchor>,
     options: &crate::export_settings::WorldExportSettings,
+    selection: Option<&crate::export::TileSelection>,
 ) -> Result<(First, Second)> {
     Loader {
         w,
@@ -75,7 +76,7 @@ pub(crate) fn load(
         pending,
         used,
         options,
-        selection: (!options.tiles.is_empty()).then_some(&options.tiles),
+        selection,
         floors: BTreeMap::new(),
         active: BTreeSet::new(),
     }
@@ -88,7 +89,7 @@ struct Loader<'a> {
     pending: &'a mut BTreeSet<String>,
     used: &'a mut BTreeSet<Anchor>,
     options: &'a crate::export_settings::WorldExportSettings,
-    selection: Option<&'a HashSet<crate::export::Coordinates>>,
+    selection: Option<&'a crate::export::TileSelection<'a>>,
     floors: BTreeMap<Anchor, Arc<Dimension>>,
     active: BTreeSet<Anchor>,
 }

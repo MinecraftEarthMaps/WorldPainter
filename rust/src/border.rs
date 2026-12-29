@@ -30,6 +30,9 @@ pub struct Border {
     pub endless: bool,
 }
 impl Border {
+    pub(crate) fn export_radius(&self) -> i32 {
+        self.size + i32::from(!self.endless && self.wall.is_some())
+    }
     pub(crate) fn load(s: &Stream, h: Handle) -> Result<Self> {
         let name = s.string_field(h, "border").unwrap_or("");
         let endless = name.starts_with("ENDLESS_");

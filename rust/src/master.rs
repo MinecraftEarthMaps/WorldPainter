@@ -80,7 +80,7 @@ impl World2 {
         &self,
         d: &mut Dimension,
         project: &ProjectDimension,
-        selection: Option<&std::collections::HashSet<crate::export::Coordinates>>,
+        selection: Option<&crate::export::TileSelection>,
         pending: &mut BTreeSet<String>,
     ) -> Result<()> {
         let source = self

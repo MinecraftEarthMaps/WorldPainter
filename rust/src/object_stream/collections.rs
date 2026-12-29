@@ -5,7 +5,7 @@ use super::{Handle, Node, Result, Stream};
 impl Stream {
     // Collections wrappers serialize their backing store as a field. The
     // elements belong to that store's writeObject annotations, not the wrapper.
-    fn collection_store(&self, mut h: Handle) -> Result<Handle> {
+    pub(crate) fn collection_store(&self, mut h: Handle) -> Result<Handle> {
         for _ in 0..32 {
             let field = match self.class_name(h) {
                 Some("java.util.Arrays$ArrayList") => "a",

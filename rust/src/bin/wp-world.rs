@@ -26,6 +26,7 @@ fn main() -> Result<()> {
     let mut backup = None;
     let mut name = None;
     let mut options = WorldExportSettings::default();
+    let mut tiles = Vec::new();
     while let Some(arg) = args.next() {
         if arg == "--backup" || arg == "--backup-to" {
             if backup.is_some() {
@@ -66,7 +67,7 @@ fn main() -> Result<()> {
             }
             Some("--tile") => {
                 let (x, y) = value.split_once(',').ok_or(USAGE)?;
-                options.tiles.insert((x.parse()?, y.parse()?));
+                tiles.push((x.parse()?, y.parse()?));
             }
             Some("--skip") => {
                 options.skip.insert(value.parse()?);
@@ -74,6 +75,7 @@ fn main() -> Result<()> {
             _ => return Err(USAGE.into()),
         }
     }
+    options.select_tiles(tiles);
     if saved
         && !(options.dimensions.is_empty() && options.tiles.is_empty() && options.skip.is_empty())
     {
