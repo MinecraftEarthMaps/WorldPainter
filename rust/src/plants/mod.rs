@@ -11,7 +11,7 @@ use crate::{
     object_stream::Handle,
     objects::{
         render::{Placement, Renderer},
-        transform::{Mirror, Transform},
+        transform::Transform,
         Block, Object, Point,
     },
     random::Random,
@@ -19,6 +19,36 @@ use crate::{
     world_io::World2,
 };
 use foundation::{foundation, Category};
+
+/// AbstractCavesExporter selects the species and growth using the cave
+/// RNG. Plant.realise uses Plants.RANDOM separately, as in PlantLayer.
+pub(crate) fn cave_plant(
+    d: &Dimension,
+    region: &mut Region,
+    p: &mut NamedPalette,
+    anchor: Point,
+    name: &str,
+    growth: i32,
+) -> Result<()> {
+    let object = catalog::Variant::pick(name).object(name, growth, p)?;
+    let mut renderer = Renderer {
+        d,
+        region,
+        p,
+        wet_leaves: false,
+        cache: &mut Default::default(),
+    };
+    let place = Placement {
+        anchor,
+        floating: false,
+        transform: Transform::IDENTITY,
+    };
+    if name == "cave_vines" {
+        renderer.render_inverted(&object, place)
+    } else {
+        renderer.render(&object, place)
+    }
+}
 
 /// Terrain.getSurfaceObject uses the same realised plants as PlantLayer.
 /// The chunk factory only needs the single vertical column.
@@ -281,10 +311,7 @@ impl PlantLayer {
             Placement {
                 anchor: [x, y, z],
                 floating: kind == Category::Floating,
-                transform: Transform {
-                    mirror: Mirror::None,
-                    turns: 0,
-                },
+                transform: Transform::IDENTITY,
             },
         )
     }

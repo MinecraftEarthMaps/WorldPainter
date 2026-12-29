@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! WPObjectExporter and WPObjectUtils.
-use super::{transform::Transform, Object, Point};
+use super::{transform::Transform, Block, Object, Point};
 use crate::{
     anvil::Result,
     chunk_factory::{MaterialId, TerrainPalette},
@@ -50,6 +50,14 @@ impl Placement {
         Some((pos, (pos[0] >> 4, pos[1] >> 4)))
     }
 }
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum RenderMode {
+    Normal,
+    Fixup,
+    Inverted,
+    Obliterate,
+}
+
 pub struct Renderer<'a> {
     pub d: &'a dyn FeatureDimension,
     pub region: &'a mut Region,
@@ -81,6 +89,9 @@ impl Renderer<'_> {
     // Both isRoom and renderObject read the transformed WPObject. A state
     // discriminator can change the collision flags when a block is turned.
     fn transformed(&mut self, raw: MaterialId, t: Transform) -> Result<MaterialId> {
+        if t == Transform::IDENTITY {
+            return Ok(raw);
+        }
         if let Some(&id) = self.cache.get(&(raw, t)) {
             return Ok(id);
         }
@@ -89,6 +100,17 @@ impl Renderer<'_> {
         Ok(id)
     }
     pub fn room(&mut self, o: &Object, place: Placement) -> Result<bool> {
+        let Some(blocks) = Self::ordered_blocks(o, place) else {
+            return Ok(false);
+        };
+        self.room_in(o, place, blocks.into_iter().map(|(_, block)| block))
+    }
+    pub(super) fn room_in<'a>(
+        &mut self,
+        o: &Object,
+        place: Placement,
+        blocks: impl Iterator<Item = &'a Block>,
+    ) -> Result<bool> {
         let (min, max) = self.d.base().build_limits();
         let floor = min + i32::from(!self.d.base().bottomless);
         let top = i64::from(place.anchor[2]) + i64::from(o.offset[2]) + i64::from(o.size[2]) - 1;
@@ -112,27 +134,12 @@ impl Renderer<'_> {
             return Ok(true);
         }
         let collide_floor = !o.flag("spawnOnWater.noCollide", false);
-        // Only random blocks make collision traversal order observable.
-        let ordered = if o.blocks.iter().any(|b| !b.choices.is_empty()) {
-            let Some(v) = Self::ordered_blocks(o, place) else {
-                return Ok(false);
-            };
-            Some(v)
-        } else {
-            None
-        };
-        for (i, original) in o.blocks.iter().enumerate() {
-            let (position, b) = match &ordered {
-                Some(blocks) => (Some(blocks[i].0), blocks[i].1),
-                None => (None, original),
-            };
+        for b in blocks {
             let material = self.transformed(b.sample(), place.transform)?;
             if self.p.properties(material).very_insubstantial {
                 continue;
             }
-            let Some([x, y, z]) =
-                position.or_else(|| place.transform.block(b.pos, o.offset, place.anchor))
-            else {
+            let Some([x, y, z]) = place.transform.block(b.pos, o.offset, place.anchor) else {
                 return Ok(false);
             };
             if z < floor || z >= max {
@@ -198,47 +205,97 @@ impl Renderer<'_> {
                 .with_property(id, "waterlogged", if wet { "true" } else { "false" })?;
         }
         let props = self.p.properties(id);
-        if props.very_insubstantial && wet && !props.contains_water && !props.empty {
-            return Ok(());
-        }
         let connector = props.connecting;
+        let mut reverse = [false; 4];
         if !self.p.numbered()
             && o.flag("connectBlocks", false)
             && (connector || (!props.very_insubstantial && props.opacity == 15))
         {
-            for (dx, dy, side, reverse) in SIDES {
-                let (u, v) = (x.wrapping_add(dx), y.wrapping_add(dy));
-                let other = self.id([u, v, z]);
+            for (i, (dx, dy, side, _)) in SIDES.into_iter().enumerate() {
+                let other = self.id([x.wrapping_add(dx), y.wrapping_add(dy), z]);
                 if connects(self.p, id, other) {
                     if connector {
                         id = self.p.with_property(id, side, "true")?;
                     }
-                    if self.p.properties(other).connecting {
-                        let updated = self.p.with_property(other, reverse, "true")?;
-                        self.region.set_block(u, v, z, self.p.stored(updated));
-                    }
+                    reverse[i] = true;
                 }
             }
         }
+        // WPObjectUtils.placeBlock applies the water check to the resolved
+        // state. Reverse connections happen only after the block is placed.
+        let props = self.p.properties(id);
+        if props.very_insubstantial && wet && !props.contains_water && !props.empty {
+            return Ok(());
+        }
         self.region.set_block(x, y, z, self.p.stored(id));
+        // EnumSet iterates Direction in declaration order (N,E,S,W).
+        for i in [1, 2, 3, 0] {
+            if reverse[i] {
+                let (dx, dy, _, side) = SIDES[i];
+                let (u, v) = (x.wrapping_add(dx), y.wrapping_add(dy));
+                let other = self.id([u, v, z]);
+                if self.p.properties(other).connecting {
+                    let updated = self.p.with_property(other, side, "true")?;
+                    self.region.set_block(u, v, z, self.p.stored(updated));
+                }
+            }
+        }
         Ok(())
     }
     pub fn render(&mut self, o: &Object, place: Placement) -> Result<()> {
-        self.render_object(o, place, false)
+        self.render_mode(o, place, RenderMode::Normal)
     }
-    pub(super) fn render_object(
+    /// WPObjectExporter.renderObjectInverted grows downward from the anchor.
+    /// Block states retain their original vertical orientation.
+    pub fn render_inverted(&mut self, o: &Object, place: Placement) -> Result<()> {
+        self.render_mode(o, place, RenderMode::Inverted)
+    }
+    /// WPObjectExporter.renderObject with obliterate=true allows replacing
+    /// solid blocks and bedrock but still applies WPObjectUtils.placeBlock.
+    pub fn render_obliterating(&mut self, o: &Object, place: Placement) -> Result<()> {
+        self.render_mode(o, place, RenderMode::Obliterate)
+    }
+    fn render_mode(&mut self, o: &Object, place: Placement, mode: RenderMode) -> Result<()> {
+        // Realised plants are a single bottom-to-top column.
+        if o.size[..2] == [1, 1] && o.blocks.is_sorted_by_key(|b| b.pos[2]) {
+            return self.render_in(o, place, mode, o.blocks.iter());
+        }
+        let blocks = Self::ordered_blocks(o, place).ok_or("object coordinate overflow")?;
+        self.render_in(o, place, mode, blocks.into_iter().map(|(_, block)| block))
+    }
+    pub(super) fn render_in<'a>(
         &mut self,
         o: &Object,
         place: Placement,
-        fixup: bool,
+        mode: RenderMode,
+        blocks: impl Iterator<Item = &'a Block>,
     ) -> Result<()> {
         let (min, max) = self.d.base().build_limits();
-        let floor = min + i32::from(!self.d.base().bottomless);
+        let inverted = mode == RenderMode::Inverted;
+        let top = if inverted {
+            i64::from(place.anchor[2]) - i64::from(o.offset[2])
+        } else {
+            i64::from(place.anchor[2]) + i64::from(o.offset[2]) + i64::from(o.size[2]) - 1
+        };
+        if top >= i64::from(max) {
+            return Ok(());
+        }
+        let floor = min
+            + i32::from(!inverted && mode != RenderMode::Obliterate && !self.d.base().bottomless);
         let underground = o.attr("undergroundMode", 1);
-        let extend = o.flag("extendFoundation", false);
+        let extend = !inverted && o.flag("extendFoundation", false);
         let t = place.transform;
-        let blocks = Self::ordered_blocks(o, place).ok_or("object coordinate overflow")?;
-        for ([x, y, z], b) in blocks {
+        for b in blocks {
+            let [x, y, z] = t
+                .block(b.pos, o.offset, place.anchor)
+                .ok_or("object coordinate overflow")?;
+            let z = if inverted {
+                place.anchor[2]
+                    .wrapping_sub(b.pos[2])
+                    .wrapping_sub(o.offset[2])
+            } else {
+                z
+            };
             let raw = b.sample();
             if z < floor || z >= max {
                 continue;
@@ -249,18 +306,26 @@ impl Renderer<'_> {
             }
             // A border chunk may exist without a corresponding terrain tile.
             // WPObjectExporter permits overhangs there but skips foundations.
-            let terrain = self.d.int_height_at(x, y).unwrap_or(i32::MIN);
+            let terrain = if inverted {
+                i32::MIN
+            } else {
+                self.d.int_height_at(x, y).unwrap_or(i32::MIN)
+            };
             let solid = !self.p.properties(id).very_insubstantial;
             let soft = self.p.properties(self.id([x, y, z])).very_insubstantial;
-            if if z <= terrain {
+            let replace = if mode == RenderMode::Obliterate {
+                true
+            } else if z > terrain || inverted {
+                soft
+            } else {
                 match underground {
                     1 => true,
                     2 => solid,
-                    _ => soft,
+                    3 => soft,
+                    _ => false,
                 }
-            } else {
-                soft
-            } {
+            };
+            if replace {
                 self.write(o, [x, y, z], id)?;
             }
             if extend && b.pos[2] == 0 && terrain != i32::MIN && z > terrain && solid {
@@ -275,6 +340,13 @@ impl Renderer<'_> {
         for (local, tag) in &o.tile_entities {
             let Some(([x, y, z], target)) = place.tile_target(o, *local) else {
                 continue;
+            };
+            let z = if inverted {
+                place.anchor[2]
+                    .wrapping_sub(local[2])
+                    .wrapping_sub(o.offset[2])
+            } else {
+                z
             };
             if !(min..max).contains(&z) || !self.region.accepts_tile_entity(target, z) {
                 continue;
@@ -291,7 +363,12 @@ impl Renderer<'_> {
             }
         }
         for (local, tag) in &o.entities {
-            let ([x, y, z], target) = place.entity_target(o, *local, fixup);
+            let ([x, y, z], target) = place.entity_target(o, *local, mode == RenderMode::Fixup);
+            let z = if inverted {
+                f64::from(place.anchor[2]) - local[2] - f64::from(o.offset[2])
+            } else {
+                z
+            };
             if !(min as f64..max as f64).contains(&z) {
                 continue;
             }

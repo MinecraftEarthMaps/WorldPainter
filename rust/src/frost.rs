@@ -123,11 +123,11 @@ impl FrostExporter {
                         || (info.contains_water && info.insubstantial)
                     {
                         col[j] = ice;
-                        for v in col.iter_mut().take(top + 1).skip(j + 1) {
+                        for (level, v) in col.iter_mut().enumerate().take(top + 1).skip(j + 1) {
                             if !p.properties(*v).insubstantial {
                                 break;
                             }
-                            *v = air;
+                            c.nbt.replace_block(c.min, c.min + level as i32, v, air);
                         }
                         break;
                     }

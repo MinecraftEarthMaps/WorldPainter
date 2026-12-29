@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Bo2LayerExporter.addFeatures and the Bo2ObjectTube weighted provider.
 use super::{
-    render::{Placement, Renderer},
+    render::{Placement, RenderMode, Renderer},
     transform::Transform,
-    Object,
+    Block, Object,
 };
 use crate::{
     anvil::Result,
@@ -15,7 +15,71 @@ use crate::{
     tile::{Layer, FLOOD_WITH_LAVA},
     world_io::World2,
 };
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::HashMap,
+    ops::{Deref, Range},
+    sync::{Arc, OnceLock},
+};
+
+// WPObjectExporter visits transformed X, then Y, then increasing Z. A
+// quarter turn swaps the horizontal axes. Mirroring and half turns only
+// change the direction in which we visit rows and columns. Share both
+// sparse indexes across placements, worker clones and deferred fixups.
+struct PreparedObject {
+    object: Object,
+    columns: [OnceLock<Vec<Range<usize>>>; 2],
+}
+
+impl Deref for PreparedObject {
+    type Target = Object;
+    fn deref(&self) -> &Object {
+        &self.object
+    }
+}
+
+fn directed<I: DoubleEndedIterator>(iter: I, backwards: bool) -> impl Iterator<Item = I::Item> {
+    if backwards {
+        rayon::iter::Either::Left(iter.rev())
+    } else {
+        rayon::iter::Either::Right(iter)
+    }
+}
+
+impl PreparedObject {
+    fn room(&self, w: &mut Renderer, place: Placement) -> Result<bool> {
+        w.room_in(self, place, self.ordered(place.transform))
+    }
+    fn render(&self, w: &mut Renderer, place: Placement, mode: RenderMode) -> Result<()> {
+        w.render_in(self, place, mode, self.ordered(place.transform))
+    }
+
+    fn ordered(&self, transform: Transform) -> impl Iterator<Item = &Block> {
+        let major = (transform.turns & 1) as usize;
+        let blocks = &self.object.blocks;
+        let columns = self.columns[major].get_or_init(|| {
+            // Object::load already sorted the masked blocks in local X/Y/Z order.
+            let mut ranges = Vec::new();
+            let mut start = 0;
+            for column in blocks.chunk_by(|a, b| a.pos[..2] == b.pos[..2]) {
+                ranges.push(start..start + column.len());
+                start += column.len();
+            }
+            if major == 1 {
+                ranges.sort_unstable_by_key(|r| {
+                    let [x, y, _] = blocks[r.start].pos;
+                    (y, x)
+                });
+            }
+            ranges
+        });
+        let [dx, dy, _] = transform.block([1, 1, 0], [0; 3], [0; 3]).unwrap();
+        let rows =
+            columns.chunk_by(move |a, b| blocks[a.start].pos[major] == blocks[b.start].pos[major]);
+        directed(rows, dx < 0)
+            .flat_map(move |row| directed(row.iter(), dy < 0))
+            .flat_map(move |range| &blocks[range.clone()])
+    }
+}
 
 #[derive(Clone)]
 pub struct Bo2LayerExporter {
@@ -24,7 +88,7 @@ pub struct Bo2LayerExporter {
     density: i32,
     grid: [i32; 2],
     displacement: i32,
-    objects: Vec<Arc<Object>>,
+    objects: Vec<Arc<PreparedObject>>,
     weights: Vec<i32>,
     total: i32,
     wet_leaves: bool,
@@ -119,7 +183,13 @@ impl Bo2LayerExporter {
                 .checked_add(freq)
                 .ok_or("custom object weight overflow")?;
             // Bo2ObjectTube replaces the previous entry for a repeated cumulative weight.
-            weighted.insert(total, Arc::new(object));
+            weighted.insert(
+                total,
+                Arc::new(PreparedObject {
+                    object,
+                    columns: Default::default(),
+                }),
+            );
         }
         let (weights, objects) = weighted.into_iter().unzip();
         if total <= 0 {
@@ -191,9 +261,9 @@ impl Bo2LayerExporter {
             floating: false,
             transform: Transform::pick(o, &mut rng),
         };
-        if w.room(o, place)? {
+        if o.room(&mut w, place)? {
             if w.fits_exported_area(o, place) {
-                w.render(o, place)?;
+                o.render(&mut w, place, RenderMode::Normal)?;
             } else {
                 self.fixups.push((index, place));
             }
@@ -331,11 +401,11 @@ impl SecondPassLayerExporter for Bo2LayerExporter {
                     let Some(place) = Self::placement(&w, o, x, y, &mut rng) else {
                         continue;
                     };
-                    if !w.room(o, place)? {
+                    if !o.room(&mut w, place)? {
                         continue;
                     }
                     if w.fits_exported_area(o, place) {
-                        w.render(o, place)?;
+                        o.render(&mut w, place, RenderMode::Normal)?;
                     } else {
                         self.fixups.push((index, place));
                     }
@@ -362,7 +432,7 @@ impl SecondPassLayerExporter for Bo2LayerExporter {
 /// WPObjectFixup keeps the chosen object and transform across region passes.
 #[derive(Clone)]
 pub struct ObjectFixup {
-    object: Arc<Object>,
+    object: Arc<PreparedObject>,
     place: Placement,
     wet_leaves: bool,
 }
@@ -410,11 +480,11 @@ impl ObjectFixup {
             cache,
             wet_leaves: self.wet_leaves,
         };
-        if !w.room(&self.object, self.place)? {
+        if !self.object.room(&mut w, self.place)? {
             return Ok(false);
         }
         let (lo, hi) = self.bounds()?;
-        w.render_object(&self.object, self.place, true)?;
+        self.object.render(&mut w, self.place, RenderMode::Fixup)?;
         w.region.object_fixups.push((
             [self.place.anchor[0], self.place.anchor[1]],
             [lo[0], lo[1], hi[0], hi[1]],

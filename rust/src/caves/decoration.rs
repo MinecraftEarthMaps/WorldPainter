@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! AbstractCavesExporter.decorateBlock and CaveDecorationSettings.
 use super::*;
+use crate::plants::cave_plant;
 use crate::{mixed_material::NoiseHeightMap, object_stream::Node, random::Random};
 use std::ops::RangeInclusive;
 
@@ -103,7 +104,7 @@ impl Decorations {
         let drip = self.drip.as_ref().is_some_and(|a| a.contains(x, y, z));
         if lush || drip {
             if let Some(h) = d.int_height_at(x, y) {
-                if z < ((h - d.top_layer.depth(x, y, h)) & !3) {
+                if z < (h.wrapping_sub(d.top_layer.depth(x, y, h)) & !3) {
                     let c = r.chunks.get_mut(&(x >> 4, y >> 4)).unwrap();
                     c.set_volume_biome(x, y, z, if lush { 175 } else { 174 }, None);
                 }
@@ -140,7 +141,9 @@ impl Decorations {
                 if z > low {
                     r.set_block(x, y, z - 1, p.intern("moss_block")?);
                 }
-                floor(r, p, rng, [x, y, z], wet, space)?;
+                if let Some((name, growth)) = floor_plant(rng, wet, space) {
+                    cave_plant(d, r, p, [x, y, z], name, growth)?;
+                }
             }
         }
         if let Some(above) = r.block(x, y, z + 1).filter(|&i| support(p, i)) {
@@ -159,18 +162,9 @@ impl Decorations {
                     match rng.bounded(50) {
                         0..=4 => {
                             let len = rng.bounded(dry.min(5)) + 1;
-                            let mut plants = Random::unseeded();
-                            for a in 0..len {
-                                let berries = plants.bounded(4) == 0;
-                                let state = if a == len - 1 {
-                                    format!("cave_vines[age=0,berries={berries}]")
-                                } else {
-                                    format!("cave_vines_plant[berries={berries}]")
-                                };
-                                r.set_block(x, y, z - a, p.intern(&state)?);
-                            }
+                            cave_plant(d, r, p, [x, y, z], "cave_vines", len)?;
                         }
-                        5 => r.set_block(x, y, z, p.intern("spore_blossom")?),
+                        5 => cave_plant(d, r, p, [x, y, z], "spore_blossom", 1)?,
                         _ => {}
                     }
                 }
@@ -260,46 +254,22 @@ fn glow(p: &mut NamedPalette, face: &str, wet: bool) -> Result<u16> {
         face == "west"
     ))
 }
-fn floor(
-    r: &mut Region,
-    p: &mut NamedPalette,
-    rng: &mut Random,
-    [x, y, z]: [i32; 3],
-    wet: bool,
-    space: i32,
-) -> Result<()> {
+fn floor_plant(rng: &mut Random, wet: bool, space: i32) -> Option<(&'static str, i32)> {
     if wet {
-        let len = match rng.bounded(10) {
-            0 | 1 if space > 1 => 2,
-            2 | 3 if space > 2 => rng.bounded((space - 2).min(5)) + 3,
-            _ => return Ok(()),
-        };
-        let face = ["north", "east", "south", "west"][Random::unseeded().bounded(4) as usize];
-        for a in 0..len {
-            let w = r.block(x, y, z + a).is_some_and(|i| p.name(i) == "water");
-            let state = if len == 2 {
-                let half = if a == 0 { "lower" } else { "upper" };
-                format!("small_dripleaf[facing={face},half={half},waterlogged={w}]")
-            } else if a == len - 1 {
-                format!("big_dripleaf[facing={face},tilt=none,waterlogged={w}]")
-            } else {
-                format!("big_dripleaf_stem[facing={face},waterlogged={w}]")
-            };
-            r.set_block(x, y, z + a, p.intern(&state)?);
+        match rng.bounded(10) {
+            0 | 1 if space > 1 => Some(("small_dripleaf", 2)),
+            2 | 3 if space > 2 => Some(("big_dripleaf", rng.bounded((space - 2).min(5)) + 3)),
+            _ => None,
         }
     } else {
         match rng.bounded(20) {
-            0..=2 => r.set_block(x, y, z, p.intern("grass")?),
-            3..=5 if space > 1 => {
-                r.set_block(x, y, z, p.intern("tall_grass[half=lower]")?);
-                r.set_block(x, y, z + 1, p.intern("tall_grass[half=upper]")?);
-            }
-            6 => r.set_block(x, y, z, p.intern("flowering_azalea")?),
-            7..=9 => r.set_block(x, y, z, p.intern("moss_carpet")?),
-            _ => {}
+            0..=2 => Some(("grass", 1)),
+            3..=5 if space > 1 => Some(("tall_grass", 2)),
+            6 => Some(("flowering_azalea", 1)),
+            7..=9 => Some(("moss_carpet", 1)),
+            _ => None,
         }
     }
-    Ok(())
 }
 #[allow(clippy::too_many_arguments)]
 fn spike(

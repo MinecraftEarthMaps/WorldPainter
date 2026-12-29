@@ -25,6 +25,10 @@ pub struct Transform {
 }
 const SIDES: [&str; 4] = ["north", "east", "south", "west"];
 impl Transform {
+    pub const IDENTITY: Self = Self {
+        mirror: Mirror::None,
+        turns: 0,
+    };
     pub fn pick(o: &Object, rng: &mut Random) -> Self {
         let both = o.flag("randomRotation", true);
         let mirror = if (both || o.flag("randomMirroringOnly", false)) && rng.next(1) != 0 {
