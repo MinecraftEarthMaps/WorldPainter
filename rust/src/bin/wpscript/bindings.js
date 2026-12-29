@@ -2305,6 +2305,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             if (typeof fn!=="function") throw new TypeError("Expected Filter.modifyStrength");
             this.modifyStrength=(x,y,strength)=>Math.fround(fn(x|0,y|0,Math.fround(strength)));
         }
+        getClass() { return this.constructor; }
         static build(d) { return new FilterBuilder(d); }
         and(other) {
             return new CombinedFilter(other instanceof CombinedFilter ? [...other.children,this] : [other,this]);
@@ -2341,8 +2342,10 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     }
     const Condition = enumType(["EQUAL","LOWER_THAN_OR_EQUAL","HIGHER_THAN_OR_EQUAL"]);
     class LayerValue {
+        getClass() { return LayerValue; }
         constructor(layer,value=-1,condition=arguments.length===1 ? null : Condition.EQUAL) {
             const limit=layer.getDataSize().maxValue;
+            if (arguments.length>1 && limit<0) throw new Error("Data size "+layer.getDataSize()+" not supported");
             value=Number(value)|0;
             if (arguments.length>1 && Math.abs(value)>limit) throw new Error("value "+value);
             Object.assign(this,{layer,value,condition});
@@ -2352,6 +2355,32 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     const ObjectType=enumType(["TERRAIN","BIT_LAYER","INT_LAYER_ANY","INT_LAYER_EQUAL",
         "INT_LAYER_EQUAL_OR_HIGHER","INT_LAYER_EQUAL_OR_LOWER","BIOME","WATER","LAND","LAVA",
         "AUTO_BIOME","ANNOTATION_ANY","ANNOTATION"]);
+    const gradientLabel=__gradientLabel;
+    delete globalThis.__gradientLabel;
+    const compileViewFilter=__viewFilter;
+    delete globalThis.__viewFilter;
+    function filterRoute(d) {
+        const route=dimensionIds.get(d);
+        return route?.[1].detached==null ? route : null;
+    }
+    // Read through the dimension's public methods. In particular a scaled
+    // view may use different coordinates for discrete and continuous layers.
+    function viewReader(d,x,y,layer=null) {
+        return (field,name)=>{
+            switch (field) {
+                case "terrain": return d.getTerrainAt(x,y)?.ordinal() ?? null;
+                case "height": return d.getIntHeightAt(x,y);
+                case "water": return d.getWaterLevelAt(x,y);
+                case "slope": return d.getSlope(x,y);
+                case "autoBiome": return d.getAutoBiome(x,y);
+                case "value": {
+                    const l=name==="layer" ? layer : builtins.get(name);
+                    return l.size==="BIT" || l.size==="BIT_PER_CHUNK"
+                        ? Number(d.getBitLayerValueAt(l,x,y)) : d.getLayerValueAt(l,x,y);
+                }
+            }
+        };
+    }
     class TerrainOrLayerFilter extends Filter {
         constructor(dimension,item,prefix) {
             super();
@@ -2372,6 +2401,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
                 const lv=item instanceof LayerValue;
                 const layer=lv ? item.layer : item;
                 const bit=layer.getDataSize().maxValue===1;
+                this.inputLayer=layer;
                 this.steps=step("Layer",null,layer);
                 if (lv && layer===builtins.get("Biome")) {
                     this.type=item.value<0 ? ObjectType.AUTO_BIOME : ObjectType.BIOME;
@@ -2385,7 +2415,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
                     }
                 } else {
                     if (lv && (bit || layer.getDataSize()===LayerDataSize.NONE))
-                        throw new Error("Layer value of type "+layer.getName()+" not supported");
+                        throw new Error("Layer value of type "+layer.getClass().getSimpleName()+" not supported");
                     this.layer=layer;
                     this.type=bit ? ObjectType.BIT_LAYER : ObjectType.INT_LAYER_ANY;
                     if (lv && item.condition) {
@@ -2410,7 +2440,33 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         getTerrain() { return this.terrain; }
         getLayer() { return this.layer; }
         getValue() { return this.value; }
-        specs() { return [{steps:this.steps,dimension:dimensionIds.get(this.dimension)}]; }
+        toString() {
+            switch (this.type) {
+                case ObjectType.BIOME: return "biome "+this.value;
+                case ObjectType.AUTO_BIOME: return "auto biome "+this.value;
+                case ObjectType.BIT_LAYER:
+                case ObjectType.INT_LAYER_ANY: return "layer "+this.layer.getName().toLowerCase();
+                case ObjectType.INT_LAYER_EQUAL: return "layer "+this.layer+" is "+this.value;
+                case ObjectType.INT_LAYER_EQUAL_OR_HIGHER: return "layer "+this.layer+" >= "+this.value;
+                case ObjectType.INT_LAYER_EQUAL_OR_LOWER: return "layer "+this.layer+" <= "+this.value;
+                case ObjectType.TERRAIN: return "terrain "+this.terrain.name().toLowerCase();
+                case ObjectType.ANNOTATION_ANY: return "annotations";
+                case ObjectType.ANNOTATION: return annotations.getColourName(this.value).toLowerCase()+" annotations";
+                default: return this.type.name().toLowerCase();
+            }
+        }
+        specs() {
+            const dimension=filterRoute(this.dimension);
+            return dimension ? [{steps:this.steps,dimension}] : null;
+        }
+        modifyStrength(x,y,strength) {
+            const layer=this.inputLayer;
+            const kind=layer===builtins.get("Biome") ? "Biome" :
+                layer===builtins.get("Annotations") ? "Annotations" : layer?.size ?? "";
+            this.evaluate??=compileViewFilter(JSON.stringify(this.steps),kind);
+            // Standalone selectors pass through the original strength on a match.
+            return this.evaluate(viewReader(this.dimension,x|0,y|0,layer),1) ? Math.fround(strength) : 0;
+        }
     }
     Object.assign(TerrainOrLayerFilter,{LAND:"Land",WATER:"Water",LAVA:"Lava",AUTO_BIOMES:"Automatic Biomes",ObjectType});
     class OnlyOnTerrainOrLayerFilter extends TerrainOrLayerFilter {
@@ -2420,6 +2476,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         constructor(d,item) { super(d,item,"exceptOn"); }
     }
     class FilterBuilder {
+        getClass() { return FilterBuilder; }
         // Builder's Java int fields default to zero, unlike CreateFilterOp.
         constructor(d) { this.args=[d,false,false,0,0,false,false,null,false,null,0,false]; }
         inSelection() { this.args[1]=true; return this; }
@@ -2448,13 +2505,14 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             if (inside || outside) this.steps.push([inside ? "inSelection" : "outsideSelection",null,null]);
             if (feather) this.steps.push(["feather",null,null]);
             if ((degrees|0)>=0) this.steps.push([higher ? "slopeIsAbove" : "slopeIsBelow",degrees|0,null]);
-            for (const [name,enabled,item,cls] of [["exceptOn",except,off,ExceptOnTerrainOrLayerFilter],
-                ["onlyOn",only,on,OnlyOnTerrainOrLayerFilter]]) {
-                if (item==null) continue;
-                const target=cls.create(d,item);
-                this.layers[name]=target.getLayer?.();
-                if (enabled) this.targets.push(target);
-            }
+            this.only=only;
+            this.except=except;
+            this.onlyFilter=on==null ? null : OnlyOnTerrainOrLayerFilter.create(d,on);
+            this.exceptFilter=off==null ? null : ExceptOnTerrainOrLayerFilter.create(d,off);
+            this.layers.onlyOn=this.onlyFilter?.getLayer?.();
+            this.layers.exceptOn=this.exceptFilter?.getLayer?.();
+            if (except) this.targets.push(this.exceptFilter);
+            if (only) this.targets.push(this.onlyFilter);
         }
         getAboveLevel() { return this.steps.findLast(s => s[0] === "aboveLevel")?.[1] ?? -2147483648; }
         getBelowLevel() { return this.steps.findLast(s => s[0] === "belowLevel")?.[1] ?? -2147483648; }
@@ -2463,19 +2521,58 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         getExceptOnLayer() { return this.layers.exceptOn ?? null; }
         setDimension(d) {
             this.dimension=d;
-            for (const target of this.targets) if (target instanceof TerrainOrLayerFilter) target.dimension=d;
+            for (const target of [this.onlyFilter,this.exceptFilter]) if (target instanceof TerrainOrLayerFilter) target.dimension=d;
         }
         getDimension() { return this.dimension; }
+        toString() {
+            const parts=[];
+            let target=this.isInSelection() ? "in selection" :
+                this.steps.some(s=>s[0]==="outsideSelection") ? "outside selection" : "";
+            if (this.only) target+=(target ? " and " : "")+"only on "+this.onlyFilter;
+            if (this.except) target+=(target ? " " : "")+"except on "+this.exceptFilter;
+            if (target) parts.push(target);
+            const above=this.getAboveLevel(),below=this.getBelowLevel(),none=-2147483648;
+            if (above!==none && below!==none)
+                parts.push("height "+(above>below ? "not " : "")+"between "+above+" and "+below);
+            else if (above!==none) parts.push("height at or above "+above);
+            else if (below!==none) parts.push("height at or below "+below);
+            const gradient=this.steps.find(s=>s[0]==="slopeIsAbove" || s[0]==="slopeIsBelow");
+            if (gradient) parts.push("gradient "+(gradient[0]==="slopeIsAbove" ? "above " : "below ")+gradientLabel(gradient[1]));
+            return "DefaultFilter{"+parts.join(" and ")+"}";
+        }
         specs() {
-            const dimension=dimensionIds.get(this.dimension);
-            // Compile single selectors into one native DefaultFilter so selection,
-            // exclusions, inclusions, level and slope run in WPCore order.
+            const dimension=filterRoute(this.dimension);
+            if (!dimension) return null;
             if (this.targets.every(t=>t instanceof TerrainOrLayerFilter))
                 return [{steps:[...this.targets.flatMap(t=>t.steps),...this.steps],dimension}];
-            return [...this.targets.flatMap(t=>t.specs()),{steps:this.steps,dimension}];
+            const selectors=[];
+            for (const target of this.targets) {
+                const specs=target?.specs();
+                if (!specs) return null;
+                selectors.push(...specs);
+            }
+            const [selection,rest]=this.splitSteps();
+            return [{steps:selection,dimension},...selectors,{steps:rest,dimension}];
+        }
+        splitSteps() {
+            const selection=s=>s[0]==="inSelection" || s[0]==="outsideSelection";
+            return [this.steps.filter(selection),this.steps.filter(s=>!selection(s))];
+        }
+        modifyStrength(x,y,strength) {
+            strength=Math.fround(strength);
+            if (!(strength>0)) return 0;
+            const read=viewReader(this.dimension,x|0,y|0);
+            if (!this.viewRules) {
+                this.viewRules=this.splitSteps().map(steps=>steps.length ? compileViewFilter(JSON.stringify(steps),"") : null);
+            }
+            const [selection,rest]=this.viewRules;
+            if (selection && !selection(read,strength)) return 0;
+            for (const target of this.targets) if (target.modifyStrength(x,y,strength)<=0) return 0;
+            return rest ? rest(read,strength) : strength;
         }
     }
-    Object.assign(DefaultFilter,{Condition,LayerValue,Builder:FilterBuilder});
+    const LevelType=enumType(["BETWEEN","OUTSIDE","ABOVE","BELOW"]);
+    Object.assign(DefaultFilter,{Condition,LevelType,LayerValue,Builder:FilterBuilder});
     function createFilter() {
         // CreateFilterOp stores actual selectors. In particular withValue
         // replaces the selected Layer with a LayerValue at call time.
@@ -4840,6 +4937,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         ["org.pepsoft.worldpainter.panels.DefaultFilter", DefaultFilter],
         ["org.pepsoft.worldpainter.panels.DefaultFilter$Builder", FilterBuilder],
         ["org.pepsoft.worldpainter.panels.DefaultFilter$Condition", Condition],
+        ["org.pepsoft.worldpainter.panels.DefaultFilter$LevelType", LevelType],
         ["org.pepsoft.worldpainter.panels.DefaultFilter$LayerValue", LayerValue],
         ["org.pepsoft.worldpainter.panels.TerrainOrLayerFilter", TerrainOrLayerFilter],
         ["org.pepsoft.worldpainter.panels.TerrainOrLayerFilter$ObjectType", ObjectType],
@@ -5096,10 +5194,11 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         return arrayTypes.get(name);
     }
     for (const [name,type] of types) {
-        if (type===Layer || type?.prototype instanceof Layer) {
+        if (type===Layer || type?.prototype instanceof Layer || type===Filter ||
+            type?.prototype instanceof Filter || type===FilterBuilder || type===LayerValue) {
             Object.defineProperties(type,{
                 getName:{value:()=>name},
-                getSimpleName:{value:()=>name.slice(name.lastIndexOf(".")+1)},
+                getSimpleName:{value:()=>name.split(/[.$]/).pop()},
                 isInstance:{value:value=>value instanceof type},
                 isAssignableFrom:{value:other=>type===other || other?.prototype instanceof type}
             });

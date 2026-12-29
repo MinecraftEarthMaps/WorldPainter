@@ -234,6 +234,11 @@ in X-major order. Rust samples each mapped input before calling the filter,
 including coordinates in gaps between tiles. It looks up the destination
 again after the callback, so nested edits are visible to the current write.
 
+Filters bound to scaled and flattened dimensions read through the view's
+accessors. They share the native filter rules and short-circuit in Java order.
+For automatic biomes the view selects the tile at the requested coordinates
+and, on flattened terrain, the source tile that owns that chunk.
+
 `wp.installCustomTerrain()` uses the world's mixed material slots. A positive
 `inSlot(n)` selects slot `n - 1`. Omitting it selects the first free slot.
 The world setter updates the change number and fires an indexed property

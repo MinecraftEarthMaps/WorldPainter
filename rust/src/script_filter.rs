@@ -159,6 +159,49 @@ impl FilterSource<'_> {
     }
 }
 
+/// A live filter input at one coordinate. Delegating dimensions can compute
+/// each quantity differently, so read only the properties the rules reach.
+pub trait FilterCell {
+    type Error;
+    fn terrain(&self) -> std::result::Result<Option<Terrain>, Self::Error>;
+    fn value(&self, layer: Layer) -> std::result::Result<u8, Self::Error>;
+    fn water(&self) -> std::result::Result<i32, Self::Error>;
+    fn height(&self) -> std::result::Result<i32, Self::Error>;
+    fn auto_biome(&self) -> std::result::Result<i32, Self::Error>;
+    fn slope(&self) -> std::result::Result<f32, Self::Error>;
+}
+
+struct NativeCell<'a> {
+    source: FilterSource<'a>,
+    x: i32,
+    y: i32,
+    biomes: &'a TerrainBiomes,
+}
+impl FilterCell for NativeCell<'_> {
+    type Error = std::convert::Infallible;
+    fn terrain(&self) -> std::result::Result<Option<Terrain>, Self::Error> {
+        Ok(self.source.terrain_at(self.x, self.y))
+    }
+    fn value(&self, layer: Layer) -> std::result::Result<u8, Self::Error> {
+        Ok(self.source.value(layer, self.x, self.y))
+    }
+    fn water(&self) -> std::result::Result<i32, Self::Error> {
+        Ok(self.source.water_at(self.x, self.y).unwrap_or(i32::MIN))
+    }
+    fn height(&self) -> std::result::Result<i32, Self::Error> {
+        Ok(self
+            .source
+            .int_height_at(self.x, self.y)
+            .unwrap_or(i32::MIN))
+    }
+    fn auto_biome(&self) -> std::result::Result<i32, Self::Error> {
+        Ok(self.source.auto_biome(self.x, self.y, -1, self.biomes))
+    }
+    fn slope(&self) -> std::result::Result<f32, Self::Error> {
+        Ok(self.source.slope(self.x, self.y))
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Target {
     Terrain(Terrain),
@@ -188,41 +231,30 @@ impl Target {
         Ok(Self::Value(layer, value))
     }
 
-    fn accepts(
-        self,
-        d: FilterSource<'_>,
-        x: i32,
-        y: i32,
-        except: bool,
-        biomes: &TerrainBiomes,
-    ) -> bool {
+    fn accepts<C: FilterCell>(self, d: &C, except: bool) -> std::result::Result<bool, C::Error> {
         let matches = match self {
-            Self::Terrain(t) => d.terrain_at(x, y) == Some(t),
-            Self::Layer(l) => d.value(l, x, y) != 0,
+            Self::Terrain(t) => d.terrain()? == Some(t),
+            Self::Layer(l) => d.value(l)? != 0,
             // LayerValue encodes a specific automatic biome by negating
             // its ID. OnlyOn also checks for an unpainted biome, whereas
             // ExceptOn always compares the inferred biome. A zero ID is
             // treated as a painted ocean, since Java's -0 is 0.
             Self::Value(BIOME, id) if id < 0 => {
-                (except || d.value(BIOME, x, y) == 255) && d.auto_biome(x, y, -1, biomes) == -id
+                (except || d.value(BIOME)? == 255) && d.auto_biome()? == -id
             }
             Self::Value(layer @ (BIOME | ANNOTATIONS), value) => {
-                i32::from(d.value(layer, x, y)) == value
+                i32::from(d.value(layer)?) == value
             }
             // OnlyOnTerrainOrLayerFilter rejects equality for ordinary
             // INT_LAYER_EQUAL, while ExceptOn rejects inequality.
-            Self::Value(layer, value) => i32::from(d.value(layer, x, y)) != value,
-            Self::Higher(layer, value) => i32::from(d.value(layer, x, y)) < value,
-            Self::Lower(layer, value) => i32::from(d.value(layer, x, y)) > value,
-            Self::Lava => {
-                d.water_at(x, y) > d.int_height_at(x, y) && d.value(FLOOD_WITH_LAVA, x, y) != 0
-            }
-            Self::Water => {
-                d.water_at(x, y) > d.int_height_at(x, y) && d.value(FLOOD_WITH_LAVA, x, y) == 0
-            }
-            Self::Land => d.water_at(x, y) <= d.int_height_at(x, y),
+            Self::Value(layer, value) => i32::from(d.value(layer)?) != value,
+            Self::Higher(layer, value) => i32::from(d.value(layer)?) < value,
+            Self::Lower(layer, value) => i32::from(d.value(layer)?) > value,
+            Self::Lava => d.water()? > d.height()? && d.value(FLOOD_WITH_LAVA)? != 0,
+            Self::Water => d.water()? > d.height()? && d.value(FLOOD_WITH_LAVA)? == 0,
+            Self::Land => d.water()? <= d.height()?,
         };
-        matches != except
+        Ok(matches != except)
     }
 }
 
@@ -241,6 +273,10 @@ pub struct ScriptFilter {
 }
 
 impl ScriptFilter {
+    pub fn gradient(degrees: i32) -> f32 {
+        (f64::from(degrees) / (180.0 / std::f64::consts::PI)).tan() as f32
+    }
+
     /// Supply `value` for integer methods, `layer` for layer methods and
     /// neither for zero-argument methods. Layer handles are resolved by the host.
     pub fn push(&mut self, method: &str, value: Option<i32>, layer: Option<Layer>) -> Result<()> {
@@ -264,7 +300,7 @@ impl ScriptFilter {
                 if self.slope.is_some() {
                     return Err("aboveDegrees and belowDegrees may not both be specified".into());
                 }
-                let slope = (f64::from(n) / (180.0 / std::f64::consts::PI)).tan() as f32;
+                let slope = Self::gradient(n);
                 self.slope = Some((slope, matches!(method, "aboveDegrees" | "slopeIsAbove")));
             }
             "inSelection" | "outsideSelection" => {
@@ -368,27 +404,44 @@ impl ScriptFilter {
         strength: f32,
         biomes: &TerrainBiomes,
     ) -> f32 {
+        let Ok(value) = self.modify_cell(
+            &NativeCell {
+                source: d,
+                x,
+                y,
+                biomes,
+            },
+            strength,
+        );
+        value
+    }
+
+    pub fn modify_cell<C: FilterCell>(
+        &self,
+        d: &C,
+        strength: f32,
+    ) -> std::result::Result<f32, C::Error> {
         if strength <= 0.0 || strength.is_nan() {
-            return 0.0;
+            return Ok(0.0);
         }
         if let Some(inside) = self.in_selection {
-            let selected =
-                d.value(SELECTION_CHUNK, x, y) != 0 || d.value(SELECTION_BLOCK, x, y) != 0;
+            let selected = d.value(SELECTION_CHUNK)? != 0 || d.value(SELECTION_BLOCK)? != 0;
             if inside != selected {
-                return 0.0;
+                return Ok(0.0);
             }
         }
-        if self
-            .except
-            .is_some_and(|t| !t.accepts(d, x, y, true, biomes))
-            || self
-                .only
-                .is_some_and(|t| !t.accepts(d, x, y, false, biomes))
-        {
-            return 0.0;
+        if let Some(t) = self.except {
+            if !t.accepts(d, true)? {
+                return Ok(0.0);
+            }
+        }
+        if let Some(t) = self.only {
+            if !t.accepts(d, false)? {
+                return Ok(0.0);
+            }
         }
         if self.above.is_some() || self.below.is_some() {
-            let h = d.int_height_at(x, y).unwrap_or(i32::MIN);
+            let h = d.height()?;
             let fade = |delta: i32| 1.0 - delta as f32 / 4.0;
             // DefaultFilter returns from the level check for feathered
             // fringe pixels, before checking the slope.
@@ -404,20 +457,20 @@ impl ScriptFilter {
                 _ => None,
             };
             if let Some(factor) = factor {
-                return if self.feather {
+                return Ok(if self.feather {
                     (factor * strength).max(0.0)
                 } else {
                     0.0
-                };
+                });
             }
         }
         if let Some((limit, above)) = self.slope {
-            let slope = d.slope(x, y);
+            let slope = d.slope()?;
             if (above && slope < limit) || (!above && slope > limit) {
-                return 0.0;
+                return Ok(0.0);
             }
         }
-        strength
+        Ok(strength)
     }
 
     /// MappingOp.go skips zero strength. Only greyscale layer mappings

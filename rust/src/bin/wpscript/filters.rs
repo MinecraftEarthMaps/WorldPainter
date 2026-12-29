@@ -162,3 +162,93 @@ impl<'a> Chain<'a> {
         strength
     }
 }
+
+// Virtual dimensions (e.g. ScaledDimension) have no stored dimension ID.
+// Query their accessors lazily, without borrowing the host across a callback.
+use rquickjs::{function::Func, Exception, Function, Object, Result as JsResult};
+use wp_slope::{
+    script_filter::FilterCell,
+    terrain::Terrain,
+    tile::{DataSize, Layer, LayerId, ANNOTATIONS, BIOME},
+};
+
+struct ViewCell<'js>(Function<'js>);
+impl FilterCell for ViewCell<'_> {
+    type Error = rquickjs::Error;
+
+    fn terrain(&self) -> JsResult<Option<Terrain>> {
+        Ok(self.0.call::<_, Option<u8>>(("terrain",))?.map(Terrain))
+    }
+    fn value(&self, layer: Layer) -> JsResult<u8> {
+        let name = match layer.id {
+            LayerId::Builtin(name) => name,
+            LayerId::Project(_) => "layer",
+        };
+        self.0.call(("value", name))
+    }
+    fn water(&self) -> JsResult<i32> {
+        self.0.call(("water",))
+    }
+    fn height(&self) -> JsResult<i32> {
+        self.0.call(("height",))
+    }
+    fn auto_biome(&self) -> JsResult<i32> {
+        self.0.call(("autoBiome",))
+    }
+    fn slope(&self) -> JsResult<f32> {
+        self.0.call(("slope",))
+    }
+}
+
+// Compile a single selector or the selection/height/slope portion of a
+// DefaultFilter. The script holds the actual layer and supplies its value.
+fn view_filter(json: &str, kind: &str) -> Result<ScriptFilter> {
+    let steps: Vec<(String, Option<i32>, Option<usize>)> = serde_json::from_str(json)?;
+    let layer = match kind {
+        "Biome" => Some(BIOME),
+        "Annotations" => Some(ANNOTATIONS),
+        "" => None,
+        size => Some(Layer {
+            id: LayerId::Project(0),
+            size: match size {
+                "BIT" => DataSize::Bit,
+                "BIT_PER_CHUNK" => DataSize::BitPerChunk,
+                "NIBBLE" => DataSize::Nibble,
+                _ => DataSize::Byte,
+            },
+            default: 0,
+        }),
+    };
+    let mut filter = ScriptFilter::default();
+    for (name, value, _) in steps {
+        filter.push(&name, value, layer)?;
+    }
+    Ok(filter)
+}
+
+// DefaultFilter.toString prints the single-precision gradient, not degrees.
+fn gradient_label(degrees: i32) -> String {
+    let slope = ScriptFilter::gradient(degrees);
+    if slope == 0.0 || (0.001..1e7).contains(&slope.abs()) {
+        return format!("{slope:?}");
+    }
+    let text = format!("{slope:E}");
+    match text.split_once('E') {
+        Some((mantissa, power)) if !mantissa.contains('.') => format!("{mantissa}.0E{power}"),
+        _ => text,
+    }
+}
+
+pub fn install(globals: &Object<'_>) -> JsResult<()> {
+    globals.set("__gradientLabel", Func::from(gradient_label))?;
+    globals.set(
+        "__viewFilter",
+        Func::from(|ctx: rquickjs::Ctx, json: String, kind: String| {
+            let filter = view_filter(&json, &kind)
+                .map_err(|e| Exception::throw_message(&ctx, &e.to_string()))?;
+            Ok::<_, rquickjs::Error>(Func::from(move |read: Function, strength: f32| {
+                filter.modify_cell(&ViewCell(read), strength)
+            }))
+        }),
+    )
+}

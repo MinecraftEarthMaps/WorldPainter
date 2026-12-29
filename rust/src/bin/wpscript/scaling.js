@@ -159,6 +159,18 @@ globalThis.__scalingBindings=function({types,call,Dimension,Tile,Point,HashSet,H
             }
             return this.all;
         }
+        // Dimension.getAutoBiome uses the virtual tile lookup, not the
+        // delegate's unscaled coordinates. Resolve the owning chunk on overlays.
+        getAutoBiome(x,y,missing=-1,defaultBiome=-1) {
+            const tileArg=x instanceof Tile;
+            const dim=this.getAnchor().dim;
+            if (dim===1 || dim===2) return dim===1 ? 8 : 9;
+            let tile=tileArg ? x : this.getTile(x>>7,y>>7);
+            if (!tile) return missing;
+            const u=tileArg ? y : x&127, v=tileArg ? missing : y&127;
+            if (typeof tile.at==="function") tile=tile.at(u,v);
+            return tile.d.getAutoBiome(tile,u,v,tileArg ? defaultBiome : missing);
+        }
         getTerrainAt(x,y) {
             [x,y]=coordinates(x,y);
             return this.getTile(x>>7,y>>7)?.getTerrain(x&127,y&127) ?? null;
