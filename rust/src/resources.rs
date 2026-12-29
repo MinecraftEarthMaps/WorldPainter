@@ -213,6 +213,23 @@ fn saved(s: &Stream, h: Handle) -> Result<Vec<Settings>> {
     }
     Ok(rows)
 }
+// None means the dimension has no settings for Resources. An exporter
+// created solely for a painted tile still has its own platform defaults.
+pub(crate) fn configured_minimum(s: &Stream, source: Handle, settings: Handle) -> Option<u8> {
+    let resources = s.string_field(source, "subsurfaceMaterial") == Some("RESOURCES");
+    let saved = || s.int(settings, "minimumLevel", 8).clamp(0, 15) as u8;
+    if s.legacy_world(source) {
+        // WorldIO.migrate copies the old settings, then disables automatic
+        // deposits unless the world used Resources as its subsurface.
+        Some(if resources { saved() } else { 0 })
+    } else if s.int(source, "wpVersion", 0) < 1 && resources {
+        // Dimension.readObject replaces the entire settings entry.
+        Some(8)
+    } else {
+        (settings != Handle::default()).then(saved)
+    }
+}
+
 impl ResourcesExporter {
     pub fn load(
         d: &Dimension,
@@ -241,45 +258,30 @@ impl ResourcesExporter {
             .find(|(k, _)| s.class_name(*k) == Some("org.pepsoft.worldpainter.layers.Resources"))
             .map(|(_, v)| v)
             .unwrap_or_default();
-        let resources = s.string_field(source, "subsurfaceMaterial") == Some("RESOURCES");
-        // WorldIO and Dimension.readObject can install settings even when
-        // no Resources entry was present in the serialized layer map.
-        let migrated = s.legacy_world(source) || (s.int(source, "wpVersion", 0) < 1 && resources);
-        let (minimum, rows) = if s.legacy_world(source) {
-            // WorldIO copies the old world's layer settings on top of a new
-            // MCRegion dimension before restoring its resource distribution.
-            let minimum = if resources {
-                s.int(settings, "minimumLevel", 8).clamp(0, 15) as u8
-            } else {
-                0
-            };
-            if minimum == 0 && !d.has_layer(RESOURCES) {
-                return Ok(None);
-            }
+        let configured = configured_minimum(s, source, settings);
+        let minimum_layer = configured.is_some_and(|level| level > 0);
+        if !minimum_layer && !d.has_layer(RESOURCES) {
+            return Ok(None);
+        }
+        let minimum = configured.unwrap_or(if d.cave_floor { 0 } else { 8 });
+        let rows = if s.legacy_world(source) {
             let mut rows = if settings == Handle::default() {
                 defaults(d, 0, true)
             } else {
                 saved(s, settings)?
             };
             restore_terrain(&mut rows, true);
-            (minimum, rows)
-        } else if s.int(source, "wpVersion", 0) < 1 && resources {
+            rows
+        } else if s.int(source, "wpVersion", 0) < 1
+            && s.string_field(source, "subsurfaceMaterial") == Some("RESOURCES")
+        {
             let mut rows = defaults(d, 1343, true);
             restore_terrain(&mut rows, false);
-            (8, rows)
+            rows
         } else if settings == Handle::default() {
-            if !d.has_layer(RESOURCES) {
-                return Ok(None);
-            }
-            let cave_floor =
-                s.string_field(s.reference(source, "anchor"), "role") == Some("CAVE_FLOOR");
-            (if cave_floor { 0 } else { 8 }, defaults(d, version, false))
+            defaults(d, version, false)
         } else {
-            let minimum = s.int(settings, "minimumLevel", 8).clamp(0, 15) as u8;
-            if minimum == 0 && !d.has_layer(RESOURCES) {
-                return Ok(None);
-            }
-            (minimum, saved(s, settings)?)
+            saved(s, settings)?
         };
         let mut deposits = Vec::new();
         for row in rows.into_iter().filter(|r| r.chance > 0) {
@@ -318,7 +320,7 @@ impl ResourcesExporter {
         Ok(Some(Self {
             // Default exporter intensity on a painted tile does not add the
             // layer to Dimension.getMinimumLayers on unpainted tiles.
-            minimum_layer: minimum > 0 && (migrated || settings != Handle::default()),
+            minimum_layer,
             minimum,
             deposits,
         }))

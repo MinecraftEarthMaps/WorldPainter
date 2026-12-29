@@ -247,8 +247,8 @@ impl<'a> WorldPainterChunkFactory<'a> {
         Self {
             dimension,
             roof: None,
-            top_relative: false,
-            subsurface_relative: false,
+            top_relative: dimension.top_relative,
+            subsurface_relative: dimension.subsurface_relative,
             supports_population: false,
             mc_region: false,
             column_biomes: false,

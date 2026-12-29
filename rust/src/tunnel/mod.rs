@@ -174,8 +174,7 @@ impl Loader<'_> {
         for (layer, h, floating, custom) in resolved {
             let decorations =
                 decoration::Decorations::load(w, d, h, custom.is_some(), self.p, self.pending)?;
-            let prepared =
-                custom.map(|(key, project)| (project.source, Arc::clone(&self.floors[key])));
+            let prepared = custom.map(|(key, _)| Arc::clone(&self.floors[key]));
             let biome_names = (version >= 2860).then(|| {
                 let source = custom.map_or_else(|| &w.dimensions[anchor], |(_, floor)| floor);
                 &source.custom_biomes

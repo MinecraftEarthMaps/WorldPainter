@@ -34,7 +34,7 @@ pub(crate) fn load(
     let present = |layer| d.has_layer(layer);
     if present(VOID) {
         out.push(Box::new(VoidEdge {
-            inverted: s.int(s.reference(h, "anchor"), "invert", 0) != 0,
+            inverted: d.inverted,
             noise: PerlinNoise::new(d.seed().wrapping_add(142644289)),
         }));
     }

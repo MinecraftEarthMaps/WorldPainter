@@ -465,8 +465,6 @@ impl World2 {
         factory.numbered_biomes = version == 1343;
         factory.named_biomes = version >= 2860;
         factory.column_biomes = version == 2230;
-        factory.top_relative = s.string_field(h, "topLayerAnchor") == Some("TERRAIN");
-        factory.subsurface_relative = s.string_field(h, "subsurfaceLayerAnchor") == Some("TERRAIN");
         let mut palette = NamedPalette::with_definitions(d.seed(), definitions.clone());
         palette.set_platform(version);
         palette.load_custom(self)?;

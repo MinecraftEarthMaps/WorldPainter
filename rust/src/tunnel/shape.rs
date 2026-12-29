@@ -109,8 +109,6 @@ pub(super) struct Shape {
     floating: bool,
     pub custom: Option<Arc<Dimension>>,
     biome_names: Option<std::collections::HashMap<u8, String>>,
-    pub top_relative: bool,
-    pub sub_relative: bool,
 }
 #[derive(Clone, Copy)]
 pub(super) struct Column {
@@ -127,7 +125,7 @@ impl Shape {
         d: &Dimension,
         layer: Layer,
         h: Handle,
-        custom: Option<(Handle, Arc<Dimension>)>,
+        custom: Option<Arc<Dimension>>,
         biome_names: Option<&std::collections::HashMap<u8, String>>,
         floating: bool,
     ) -> Result<Self> {
@@ -159,7 +157,6 @@ impl Shape {
                 }
             }
         };
-        let src = custom.as_ref().map(|c| c.0).unwrap_or_default();
         Ok(Self {
             layer,
             order: crate::layer_order::LayerOrder::load(s, h, 22),
@@ -168,10 +165,8 @@ impl Shape {
             roof,
             edge,
             floating,
-            custom: custom.map(|c| c.1),
+            custom,
             biome_names: biome_names.cloned(),
-            top_relative: s.string_field(src, "topLayerAnchor") == Some("TERRAIN"),
-            sub_relative: s.string_field(src, "subsurfaceLayerAnchor") == Some("TERRAIN"),
         })
     }
     /// BiomeUtils.findBiomeName prefers the built-in table, then the
@@ -190,10 +185,7 @@ impl Shape {
         Ok(())
     }
     pub fn factory(&self) -> WorldPainterChunkFactory<'_> {
-        let mut f = WorldPainterChunkFactory::new(self.custom.as_ref().unwrap());
-        f.top_relative = self.top_relative;
-        f.subsurface_relative = self.sub_relative;
-        f
+        WorldPainterChunkFactory::new(self.custom.as_ref().unwrap())
     }
     pub fn column(&self, walls: &mut Walls, d: &Dimension, x: i32, y: i32) -> Option<Column> {
         let h = d.int_height_at(x, y)?;

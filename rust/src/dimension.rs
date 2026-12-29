@@ -74,6 +74,10 @@ pub struct Dimension {
     pub(crate) minimum_layers: Vec<Layer>,
     pub(crate) combined_members: Arc<BTreeMap<Layer, Vec<Layer>>>,
     pub realm: Realm,
+    pub(crate) inverted: bool,
+    pub(crate) cave_floor: bool,
+    pub(crate) top_relative: bool,
+    pub(crate) subsurface_relative: bool,
     pub border: crate::border::Border,
     pub top_layer: TopLayer,
     pub bottomless: bool,
@@ -94,6 +98,10 @@ impl Dimension {
         assert!((1..=65536).contains(&(i64::from(max) - i64::from(min))));
         Self {
             realm,
+            inverted: false,
+            cave_floor: false,
+            top_relative: false,
+            subsurface_relative: false,
             minimum_layers: Vec::new(),
             combined_members: Arc::default(),
             master: None,

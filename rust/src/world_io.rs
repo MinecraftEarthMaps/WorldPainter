@@ -164,7 +164,8 @@ fn read_tile(
     }
     let tile = d.ensure_tile(x, y);
     let terrain = s.array(h, "terrain", b'B')?;
-    let tall = s.int(h, "tall", 0) != 0;
+    // Tile.init resets tall on legacy tiles without a saved height limit.
+    let tall = s.int(h, "maxHeight", 0) != 0 && s.int(h, "tall", 0) != 0;
     let (height, water, step) = if tall {
         (
             s.array(h, "tallHeightMap", b'I')?,
@@ -207,6 +208,9 @@ fn read_tile(
         };
         let l = layer(s, key, layers)?;
         if l == BIOME
+            // WorldIO transfers old World tiles directly. Preserve full
+            // byte buffers and unpack only the historical nibble format.
+            && (!s.legacy_world(dimension) || data.len() == AREA / 2)
             && s.int(dimension, "wpVersion", 0) < 1
             && s.int(dimension, "biomesConverted", 0) == 0
         {
@@ -233,7 +237,9 @@ fn read_dimension(
     let a = s.reference(h, "anchor");
     let version = s.int(h, "wpVersion", 0);
     let legacy = s.int(h, "dim", 0);
-    let anchor = if version < 6 && a == Handle::default() {
+    // Dimension.readObject replaces even a stale anchor for the six old
+    // dimension numbers. Inverted dimensions use the complement of dim.
+    let anchor = if version < 6 && (-3..=2).contains(&legacy) {
         Anchor {
             dim: if legacy < 0 { !legacy } else { legacy },
             role: "DETAIL".into(),
@@ -276,9 +282,25 @@ fn read_dimension(
         h
     };
     let min = s.int(factory, "minHeight", 0);
-    let max = match s.int(factory, "maxHeight", 128) {
+    let saved_max = match s.int(factory, "maxHeight", 128) {
         0 if version < 1 => 128,
         n => n,
+    };
+    // Dimension.readObject sets ceilingHeight before it repairs a stale
+    // maxHeight from the first embedded tile. Region files in a ZIP are
+    // attached later, and WorldIO.migrate takes its limits from the factory.
+    let tiles = s.entries(s.reference(h, "tiles"))?;
+    let ceiling_height = if version < 3 {
+        saved_max
+    } else {
+        s.int(h, "ceilingHeight", saved_max)
+    };
+    let max = match tiles.first() {
+        Some(&(_, tile)) if !old_world => match s.int(tile, "maxHeight", 0) {
+            0 => 128,
+            n => n,
+        },
+        _ => saved_max,
     };
     if !(1..=65536).contains(&(i64::from(max) - i64::from(min))) {
         return Err("invalid dimension height".into());
@@ -295,22 +317,35 @@ fn read_dimension(
         value => value.unwrap_or(seed),
     };
     let mut d = Dimension::new(realm, seed, min, max);
+    d.inverted = anchor.invert;
+    d.cave_floor = anchor.role == "CAVE_FLOOR";
+    // Before version four both material layers were anchored to bedrock.
+    if version >= 4 {
+        d.top_relative = s.string_field(h, "topLayerAnchor") == Some("TERRAIN");
+        d.subsurface_relative = s.string_field(h, "subsurfaceLayerAnchor") == Some("TERRAIN");
+    }
     // Dimension.getMinimumLayers includes these even when the selected
     // tiles contain no paint for them. They participate in export setup.
+    let mut resources = Handle::default();
     for (key, settings) in s.entries(s.reference(h, "layerSettings"))? {
         let field = match s.class_name(key).and_then(|c| c.rsplit('.').next()) {
             Some("Caves") => "cavesEverywhereLevel",
             Some("Caverns") => "cavernsEverywhereLevel",
             Some("Chasms") => "chasmsEverywhereLevel",
             Some("Frost") => "frostEverywhere",
-            Some("Resources" | "PineForest" | "DeciduousForest" | "Jungle" | "SwampLand") => {
-                "minimumLevel"
+            Some("Resources") => {
+                resources = settings;
+                continue;
             }
+            Some("PineForest" | "DeciduousForest" | "Jungle" | "SwampLand") => "minimumLevel",
             _ => continue,
         };
         if s.int(settings, field, 0) > 0 {
             d.minimum_layers.push(layer(s, key, layers)?);
         }
+    }
+    if crate::resources::configured_minimum(s, h, resources).is_some_and(|n| n > 0) {
+        d.minimum_layers.push(RESOURCES);
     }
     d.border = crate::border::Border::load(s, h)?;
     d.top_layer.minimum = s.int(h, "topLayerMinDepth", 3);
@@ -345,7 +380,7 @@ fn read_dimension(
                 .into(),
         );
     }
-    for (_, tile) in s.entries(s.reference(h, "tiles"))? {
+    for (_, tile) in tiles {
         read_tile(s, tile, h, &mut d, layers)?;
     }
     Ok((
@@ -353,11 +388,7 @@ fn read_dimension(
         ProjectDimension {
             dimension: d,
             minecraft_seed,
-            ceiling_height: if s.int(h, "wpVersion", 0) < 3 {
-                max
-            } else {
-                s.int(h, "ceilingHeight", max)
-            },
+            ceiling_height,
             custom_biomes,
             source: h,
         },
@@ -459,10 +490,15 @@ impl World2 {
         };
         let mut layers = HashMap::new();
         let mut dimensions = BTreeMap::new();
-        let mut map = s.reference(source, "dimensionsByAnchor");
-        if map == Handle::default() {
-            map = s.reference(source, "dimensions");
-        }
+        let legacy_map = s.reference(source, "dimensions");
+        let anchored_map = s.reference(source, "dimensionsByAnchor");
+        let map = if anchored_map == Handle::default()
+            || (s.int(source, "wpVersion", 0) < 10 && legacy_map != Handle::default())
+        {
+            legacy_map
+        } else {
+            anchored_map
+        };
         let parts = match parts {
             Some(parts) => parts,
             None if old_world => vec![(source, vec![])],
@@ -540,7 +576,7 @@ impl World2 {
             }
         }
         if version < 13 {
-            migrate_floating_floors(&s, &mut dimensions)?;
+            migrate_floating_floors(&s, &mut dimensions, &layers)?;
         }
         crate::combined::register_children(&s, &mut layers)?;
         Ok(Self {
@@ -581,6 +617,7 @@ fn migrate_biomes(s: &Stream, w: Handle, d: &mut Dimension) -> Result<()> {
 fn migrate_floating_floors(
     s: &Stream,
     dims: &mut BTreeMap<Anchor, ProjectDimension>,
+    layers: &Layers,
 ) -> Result<()> {
     let mut moves = Vec::new();
     for anchor in dims.keys().filter(|a| a.role == "CAVE_FLOOR") {
@@ -592,20 +629,30 @@ fn migrate_floating_floors(
         let Some(detail) = dims.get(&parent) else {
             continue;
         };
-        if s.list(s.reference(detail.source, "customLayers"))?
-            .into_iter()
-            .any(|l| {
-                s.class_name(l) == Some("org.pepsoft.worldpainter.layers.tunnel.TunnelLayer")
-                    && s.string_field(l, "mode") == Some("FLOATING")
-                    && s.number(s.reference(l, "floorDimensionId"), "value")
-                        == Some(anchor.id as i64)
-            })
-        {
-            moves.push(anchor.clone());
+        // Dimension.readObject restores omitted custom layers from the
+        // tile buffers and removes duplicates by ID, keeping the first.
+        let saved = s.list(s.reference(detail.source, "customLayers"))?;
+        let painted = layers.values().filter_map(|&(key, h)| {
+            (s.class_name(h) == Some("org.pepsoft.worldpainter.layers.tunnel.TunnelLayer")
+                && detail.dimension.has_layer(key))
+            .then_some(h)
+        });
+        let mut seen = std::collections::HashSet::new();
+        for l in saved.into_iter().chain(painted) {
+            if seen.insert(s.layer_id(l)?)
+                && s.class_name(l) == Some("org.pepsoft.worldpainter.layers.tunnel.TunnelLayer")
+                && s.int(l, "wpVersion", 0) >= 4
+                && s.string_field(l, "mode") == Some("FLOATING")
+                && s.number(s.reference(l, "floorDimensionId"), "value") == Some(anchor.id as i64)
+            {
+                moves.push(anchor.clone());
+                break;
+            }
         }
     }
     for mut a in moves {
-        let floor = dims.remove(&a).unwrap();
+        let mut floor = dims.remove(&a).unwrap();
+        floor.dimension.cave_floor = false;
         a.role = "FLOATING_FLOOR".into();
         if dims.insert(a, floor).is_some() {
             return Err("duplicate floating floor".into());
