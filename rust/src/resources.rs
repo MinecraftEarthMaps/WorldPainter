@@ -32,10 +32,10 @@ pub struct ResourcesExporter {
     deposits: Vec<Deposit>,
     deepslate: [MaterialId; 4],
 }
-fn defaults(d: &Dimension) -> Result<Vec<Settings>> {
+fn defaults(d: &Dimension, version: i32, legacy: bool) -> Result<Vec<Settings>> {
     let (min, limit) = d.build_limits();
     let max = limit - 1;
-    let rows = match d.realm {
+    let rows = match if legacy { Realm::Normal } else { d.realm } {
         Realm::Normal => vec![
             ("dirt", 0, max, 57),
             ("gravel", min, max, 28),
@@ -67,6 +67,30 @@ fn defaults(d: &Dimension) -> Result<Vec<Settings>> {
         .map(|(state, min, max, chance)| {
             let high = (random.next(32) as i64) << 32;
             let offset = high.wrapping_add(random.next(32) as i32 as i64);
+            // ResourcesExporterSettings.VERSION_MAP gates defaults only.
+            // Keep advancing Random for disabled entries as putResource does.
+            let chance = match state {
+                "emerald_ore" if version < 1343 => 0,
+                "ancient_debris" if version < 2230 => 0,
+                "copper_ore" if version < 2724 => 0,
+                _ => chance,
+            };
+            let (chance, max) = if legacy {
+                // Dimension.readObject restores the original Resources terrain
+                // as STONE plus a global Resources layer on old projects.
+                match state {
+                    "gold_ore" | "lapis_ore" => (1, 32),
+                    "iron_ore" => (5, 48),
+                    "coal_ore" | "dirt" | "gravel" => (9, i32::MAX),
+                    "diamond_ore" => (1, 16),
+                    "redstone_ore[lit=false]" => (6, 16),
+                    "water[level=0]" => (1, i32::MAX),
+                    "lava[level=0]" => (1, 80),
+                    _ => (chance, max),
+                }
+            } else {
+                (chance, max)
+            };
             Settings {
                 state: state.into(),
                 min,
@@ -151,17 +175,36 @@ impl ResourcesExporter {
         source: Handle,
         palette: &mut NamedPalette,
     ) -> Result<Option<Self>> {
+        Self::load_for_version(
+            d,
+            s,
+            source,
+            palette,
+            if palette.numbered() { 1343 } else { 2860 },
+        )
+    }
+    pub(crate) fn load_for_version(
+        d: &Dimension,
+        s: &Stream,
+        source: Handle,
+        palette: &mut NamedPalette,
+        version: i32,
+    ) -> Result<Option<Self>> {
         let settings = s
             .entries(s.reference(source, "layerSettings"))?
             .into_iter()
             .find(|(k, _)| s.class_name(*k) == Some("org.pepsoft.worldpainter.layers.Resources"))
             .map(|(_, v)| v)
             .unwrap_or_default();
-        let (minimum, rows) = if settings == Handle::default() {
+        let (minimum, rows) = if s.int(source, "wpVersion", 0) < 1
+            && s.string_field(source, "subsurfaceMaterial") == Some("RESOURCES")
+        {
+            (8, defaults(d, 1343, true)?)
+        } else if settings == Handle::default() {
             if !d.has_layer(RESOURCES) {
                 return Ok(None);
             }
-            (8, defaults(d)?)
+            (8, defaults(d, version, false)?)
         } else {
             (
                 s.int(settings, "minimumLevel", 8).clamp(0, 15) as u8,
@@ -263,7 +306,8 @@ impl FirstPassLayerExporter for ResourcesExporter {
                 let min = bottoms[(x + 16 * z) as usize].max(chunk.min);
                 for y in (min..=top).rev() {
                     for deposit in &self.deposits {
-                        if y < deposit.min || y > deposit.max {
+                        if deposit.threshold[intensity] > 0.5 || y < deposit.min || y > deposit.max
+                        {
                             continue;
                         }
                         let scale = deposit.scale;

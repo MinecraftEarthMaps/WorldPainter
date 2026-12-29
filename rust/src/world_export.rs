@@ -222,7 +222,13 @@ impl World2 {
         let s = &self.stream;
         let mut out: Vec<Box<dyn crate::chunk_factory::FirstPassLayerExporter>> = Vec::new();
         if !skip_resources {
-            if let Some(resources) = crate::resources::ResourcesExporter::load(d, s, h, palette)? {
+            if let Some(resources) = crate::resources::ResourcesExporter::load_for_version(
+                d,
+                s,
+                h,
+                palette,
+                self.export_version()?,
+            )? {
                 out.push(Box::new(resources));
             }
             for pockets in crate::pockets::Pockets::load(self, d, palette)? {

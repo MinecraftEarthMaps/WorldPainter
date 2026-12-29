@@ -282,6 +282,11 @@ fn read_dimension(
     let sub = s
         .string_field(h, "subsurfaceMaterial")
         .unwrap_or("STONE_MIX");
+    let sub = if version < 1 && sub == "RESOURCES" {
+        "STONE"
+    } else {
+        sub
+    };
     d.subsurface =
         Terrain::from_enum_name(sub).ok_or_else(|| format!("unknown subsurface material {sub}"))?;
     let mut custom_biomes = HashMap::new();
