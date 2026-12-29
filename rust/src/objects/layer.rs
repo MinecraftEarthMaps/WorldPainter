@@ -262,6 +262,9 @@ impl SecondPassLayerExporter for Bo2LayerExporter {
         }
         Ok(())
     }
+    fn discard_fixups(&mut self) {
+        self.fixups.clear();
+    }
     fn finish(&mut self, d: &Dimension, region: &mut Region, p: &mut NamedPalette) -> Result<()> {
         let mut w = Renderer {
             region,

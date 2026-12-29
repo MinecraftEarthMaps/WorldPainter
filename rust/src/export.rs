@@ -67,6 +67,7 @@ pub trait SecondPassLayerExporter {
     fn finish(&mut self, _: &Dimension, _: &mut Region, _: &mut NamedPalette) -> Result<()> {
         Ok(())
     }
+    fn discard_fixups(&mut self) {}
     fn after_fixups(&mut self, _: &Dimension, _: &mut Region, _: &mut NamedPalette) -> Result<()> {
         Ok(())
     }
@@ -89,8 +90,16 @@ pub struct ExportStats {
 }
 
 pub fn regions(d: &Dimension, selection: Option<&HashSet<Coordinates>>) -> Vec<Coordinates> {
+    region_order(d, None, selection)
+}
+fn region_order(
+    d: &Dimension,
+    ceiling: Option<&Dimension>,
+    selection: Option<&HashSet<Coordinates>>,
+) -> Vec<Coordinates> {
     let mut regions = d
         .tiles()
+        .chain(ceiling.into_iter().flat_map(|c| c.tiles()))
         .filter(|t| selection.is_none_or(|s| s.contains(&(t.x, t.y))))
         .map(|t| (t.x >> 2, t.y >> 2))
         .collect::<HashSet<_>>()
@@ -114,6 +123,16 @@ pub fn export_regions(
     selection: Option<&HashSet<Coordinates>>,
     palette: &mut NamedPalette,
     layers: &mut [Box<dyn SecondPassLayerExporter + '_>],
+    save: impl FnMut(&mut Region, &mut NamedPalette) -> Result<()>,
+) -> Result<ExportStats> {
+    export_with_ceiling(factory, selection, palette, layers, None, save)
+}
+pub fn export_with_ceiling(
+    factory: &mut WorldPainterChunkFactory<'_>,
+    selection: Option<&HashSet<Coordinates>>,
+    palette: &mut NamedPalette,
+    layers: &mut [Box<dyn SecondPassLayerExporter + '_>],
+    mut ceiling: Option<&mut crate::ceiling::Ceiling<'_>>,
     mut save: impl FnMut(&mut Region, &mut NamedPalette) -> Result<()>,
 ) -> Result<ExportStats> {
     let mut stats = ExportStats::default();
@@ -123,8 +142,22 @@ pub fn export_regions(
             l.export_index().unwrap_or(l.priority()),
         )
     });
-    let margin = layers.iter().map(|l| l.margin()).max().unwrap_or(1).max(1);
-    for (rx, rz) in regions(factory.dimension, selection) {
+    let mut margin = layers.iter().map(|l| l.margin()).max().unwrap_or(1).max(1);
+    if let Some(c) = ceiling.as_mut() {
+        let (min, max) = factory.dimension.build_limits();
+        if c.factory.dimension.build_limits() != (min, max) || c.height <= min || c.height > max {
+            return Err("incompatible ceiling build limits".into());
+        }
+        c.layers.sort_by_key(|l| {
+            (
+                l.export_index().is_none(),
+                l.export_index().unwrap_or(l.priority()),
+            )
+        });
+        margin = margin.max(c.layers.iter().map(|l| l.margin()).max().unwrap_or(1));
+    }
+    let upper = ceiling.as_ref().map(|c| c.factory.dimension);
+    for (rx, rz) in region_order(factory.dimension, upper, selection) {
         let mut region = Region {
             coords: (rx, rz),
             chunks: BTreeMap::new(),
@@ -144,9 +177,9 @@ pub fn export_regions(
         let z0 = oz.saturating_sub(margin);
         let x1 = (ox + 31).saturating_add(margin);
         let z1 = (oz + 31).saturating_add(margin);
-        for tile in factory
-            .dimension
-            .tiles_in([x0 >> 3, z0 >> 3], [x1 >> 3, z1 >> 3])
+        for tile in std::iter::once(factory.dimension)
+            .chain(upper)
+            .flat_map(|d| d.tiles_in([x0 >> 3, z0 >> 3], [x1 >> 3, z1 >> 3]))
         {
             let (tx, tz) = (tile.x * 8, tile.y * 8);
             if selection.is_some_and(|s| !s.contains(&(tile.x, tile.y))) {
@@ -159,7 +192,8 @@ pub fn export_regions(
             }
         }
         candidates.sort_unstable();
-        for (x, z) in candidates {
+        candidates.dedup();
+        for &(x, z) in &candidates {
             if let Some(chunk) = factory.create_chunk(x, z, palette)? {
                 if region.owns(x, z) {
                     stats.chunks += 1;
@@ -170,6 +204,16 @@ pub fn export_regions(
                 region.chunks.insert((x, z), chunk);
             }
         }
+        if let Some(c) = ceiling.as_mut() {
+            for (x, z) in candidates {
+                if let Some(chunk) = c.factory.create_chunk(x, z, &mut c.palette)? {
+                    if region.owns(x, z) && !region.chunks.contains_key(&(x, z)) {
+                        stats.chunks += 1;
+                    }
+                    c.merge(&mut region, palette, chunk, factory.dimension.bottomless)?;
+                }
+            }
+        }
         if stats.chunks == before {
             continue;
         }
@@ -177,6 +221,9 @@ pub fn export_regions(
             for layer in layers.iter_mut().filter(|l| l.supports(stage)) {
                 layer.render(stage, factory.dimension, &mut region, palette)?;
             }
+        }
+        if let Some(c) = ceiling.as_mut() {
+            c.features(&mut region, palette)?;
         }
         for layer in layers.iter_mut() {
             layer.finish(factory.dimension, &mut region, palette)?;

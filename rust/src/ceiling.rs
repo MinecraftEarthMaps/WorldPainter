@@ -1,0 +1,220 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! AbstractWorldExporter.mergeCeilingChunk, InvertedChunk and InvertedWorld.
+use crate::{
+    anvil::Result,
+    chunk_factory::{Chunk, MaterialId, TerrainPalette, WorldPainterChunkFactory},
+    dimension::Realm,
+    export::{Region, SecondPassLayerExporter, Stage},
+    materials::NamedPalette,
+};
+use fastnbt::Value;
+
+pub struct Ceiling<'a> {
+    pub factory: WorldPainterChunkFactory<'a>,
+    pub palette: NamedPalette,
+    pub layers: Vec<Box<dyn SecondPassLayerExporter>>,
+    pub height: i32,
+    pub to_floor: Vec<MaterialId>,
+    pub to_ceiling: Vec<MaterialId>,
+}
+
+/// Material.determineVerticalOrientation selects the first matching scheme.
+fn inverted(state: &str) -> String {
+    let Some((name, fields)) = state.split_once('[') else {
+        return state.into();
+    };
+    let mut fields: Vec<_> = fields.trim_end_matches(']').split(',').collect();
+    let find = |key: &str, values: &[&str]| {
+        fields.iter().position(|field| {
+            field
+                .split_once('=')
+                .is_some_and(|(k, v)| k == key && values.contains(&v))
+        })
+    };
+    if let Some(i) = find("half", &["top", "bottom"]) {
+        fields[i] = if fields[i] == "half=top" {
+            "half=bottom"
+        } else {
+            "half=top"
+        };
+    } else if let Some(i) = find("up", &["true", "false"]) {
+        if let Some(j) = find("down", &["true", "false"]) {
+            let up = fields[i] == "up=true";
+            fields[i] = if fields[j] == "down=true" {
+                "up=true"
+            } else {
+                "up=false"
+            };
+            fields[j] = if up { "down=true" } else { "down=false" };
+        } else {
+            fields[i] = if fields[i] == "up=true" {
+                "up=false"
+            } else {
+                "up=true"
+            };
+        }
+    } else if let Some(i) = find("type", &["top", "bottom"]) {
+        fields[i] = if fields[i] == "type=top" {
+            "type=bottom"
+        } else {
+            "type=top"
+        };
+    } else if let Some(i) = find("vertical_direction", &["up", "down"]) {
+        fields[i] = if fields[i] == "vertical_direction=up" {
+            "vertical_direction=down"
+        } else {
+            "vertical_direction=up"
+        };
+    } else {
+        return state.into();
+    }
+    format!("{name}[{}]", fields.join(","))
+}
+fn translate(
+    from: &NamedPalette,
+    to: &mut NamedPalette,
+    table: &mut Vec<MaterialId>,
+) -> Result<()> {
+    for i in table.len()..from.state_count() {
+        table.push(to.intern(&inverted(from.state(i as MaterialId)))?);
+    }
+    Ok(())
+}
+fn flip_entities(chunk: &mut Chunk, axis: i32, counts: (usize, usize)) {
+    for tag in &mut chunk.nbt.entities[counts.0..] {
+        if let Value::Compound(fields) = tag {
+            if let Some(Value::List(pos)) = fields.get_mut("Pos") {
+                if let Some(Value::Double(y)) = pos.get_mut(1) {
+                    *y = axis as f64 - *y;
+                }
+            }
+        }
+    }
+    for tag in &mut chunk.nbt.block_entities[counts.1..] {
+        if let Value::Compound(fields) = tag {
+            if let Some(Value::Int(y)) = fields.get_mut("y") {
+                *y = axis - *y;
+            }
+        }
+    }
+}
+impl Ceiling<'_> {
+    pub fn merge(
+        &mut self,
+        r: &mut Region,
+        p: &mut NamedPalette,
+        mut source: Chunk,
+        bottomless: bool,
+    ) -> Result<()> {
+        translate(&self.palette, p, &mut self.to_floor)?;
+        let min = source.min;
+        let span = (self.height - min) as usize;
+        let overwrite_top = !self.factory.dimension.bottomless;
+        let dest = r.chunks.entry((source.x, source.z)).or_insert_with(|| {
+            let default = match self.factory.dimension.realm {
+                Realm::Normal => 1,
+                Realm::Nether => 8,
+                Realm::End => 9,
+            };
+            Chunk {
+                x: source.x,
+                z: source.z,
+                min,
+                max: source.max,
+                columns: vec![vec![p.materials().air; (source.max - min) as usize]; 256],
+                biomes: vec![[default; 16]; source.biomes.len()],
+                heights: [min; 256],
+                terrain_populated: true,
+                nbt: Default::default(),
+                land_area: 0,
+                water_area: 0,
+            }
+        });
+        for (column, ceiling) in dest.columns.iter_mut().zip(&source.columns) {
+            for i in usize::from(!bottomless && !(span == 1 && overwrite_top))..span {
+                let old = p.properties(column[i]);
+                let top = overwrite_top && i == span - 1;
+                if !top && !old.very_insubstantial {
+                    continue;
+                }
+                let id = self.to_floor[ceiling[span - 1 - i] as usize];
+                let new = p.properties(id);
+                if top
+                    || if old.air {
+                        !new.air
+                    } else {
+                        !new.very_insubstantial
+                    }
+                {
+                    column[i] = id;
+                }
+            }
+        }
+        flip_entities(&mut source, self.height + min - 1, (0, 0));
+        dest.nbt.entities.append(&mut source.nbt.entities);
+        for tag in source.nbt.block_entities {
+            if let Value::Compound(fields) = &tag {
+                if let (Some(Value::Int(x)), Some(Value::Int(y)), Some(Value::Int(z))) =
+                    (fields.get("x"), fields.get("y"), fields.get("z"))
+                {
+                    if (min..self.height).contains(y)
+                        && p.properties(dest.material((x & 15) as usize, *y, (z & 15) as usize))
+                            .tile_entity
+                    {
+                        dest.nbt.block_entities.push(tag);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+    /// Flip the merged columns in place, preserving the space above a lowered
+    /// ceiling. The floor and ceiling own separate seeded material palettes.
+    pub fn features(&mut self, r: &mut Region, p: &mut NamedPalette) -> Result<()> {
+        if self.layers.is_empty() {
+            return Ok(());
+        }
+        translate(p, &mut self.palette, &mut self.to_ceiling)?;
+        let d = self.factory.dimension;
+        let (min, max) = d.build_limits();
+        let span = (self.height - min) as usize;
+        let mut tail = Vec::new();
+        let mut counts = Vec::new();
+        for c in r.chunks.values_mut() {
+            counts.push((c.nbt.entities.len(), c.nbt.block_entities.len()));
+            for col in &mut c.columns {
+                tail.extend_from_slice(&col[span..]);
+                col[span..].fill(self.palette.materials().air);
+                col[..span].reverse();
+                for id in &mut col[..span] {
+                    *id = self.to_ceiling[*id as usize];
+                }
+            }
+        }
+        for stage in [Stage::Carve, Stage::AddFeatures] {
+            for layer in self.layers.iter_mut().filter(|l| l.supports(stage)) {
+                layer.render(stage, d, r, &mut self.palette)?;
+            }
+        }
+        // AbstractWorldExporter ignores the fixups returned by the ceiling
+        // second pass. Discard them before this exporter handles another region.
+        for layer in &mut self.layers {
+            layer.discard_fixups();
+        }
+        translate(&self.palette, p, &mut self.to_floor)?;
+        let mut saved = tail.as_slice();
+        for (c, initial) in r.chunks.values_mut().zip(counts) {
+            for col in &mut c.columns {
+                let (restore, rest) = saved.split_at((max - self.height) as usize);
+                col[span..].copy_from_slice(restore);
+                saved = rest;
+                col[..span].reverse();
+                for id in &mut col[..span] {
+                    *id = self.to_floor[*id as usize];
+                }
+            }
+            flip_entities(c, self.height + min - 1, initial);
+        }
+        Ok(())
+    }
+}

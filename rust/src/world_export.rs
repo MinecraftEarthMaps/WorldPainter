@@ -3,7 +3,7 @@
 use crate::{
     anvil::{self, Result},
     chunk_factory::WorldPainterChunkFactory,
-    export::{export_regions, ExportStats},
+    export::{export_with_ceiling, ExportStats},
     materials::NamedPalette,
     mc118::AnvilWriter,
     object_stream::{Field, Handle},
@@ -153,6 +153,42 @@ impl World2 {
         Ok(root)
     }
 
+    fn passes<'a>(
+        &self,
+        project: &'a ProjectDimension,
+    ) -> Result<(
+        WorldPainterChunkFactory<'a>,
+        NamedPalette,
+        Vec<Box<dyn crate::export::SecondPassLayerExporter>>,
+    )> {
+        let s = &self.stream;
+        let h = project.source;
+        let d = &project.dimension;
+        let mut factory = WorldPainterChunkFactory::new(d);
+        factory.supports_population = true;
+        factory.top_relative = s.string_field(h, "topLayerAnchor") == Some("TERRAIN");
+        factory.subsurface_relative = s.string_field(h, "subsurfaceLayerAnchor") == Some("TERRAIN");
+        let mut palette = NamedPalette::new(d.seed());
+        palette.load_custom(self)?;
+        if let Some(resources) = crate::resources::ResourcesExporter::load(d, s, h, &mut palette)? {
+            factory.add_exporter(Box::new(resources));
+        }
+        factory.roof = match s.string_field(h, "roofType") {
+            Some("BEDROCK") => Some(palette.intern("bedrock")?),
+            Some("BARIER") => Some(palette.intern("barrier")?),
+            _ => None,
+        };
+        let mut second_pass = crate::trees::TreesExporter::load(s, h, d)?;
+        second_pass.extend(crate::objects::layer::Bo2LayerExporter::load(
+            self,
+            d,
+            &mut palette,
+        )?);
+        if let Some(frost) = crate::frost::FrostExporter::load(s, h, d)? {
+            second_pass.push(Box::new(frost));
+        }
+        Ok((factory, palette, second_pass))
+    }
     /// Export into a new directory so a failed export cannot overwrite an existing world.
     pub fn export(&self, path: &Path) -> Result<ExportReport> {
         let time = SystemTime::now().duration_since(UNIX_EPOCH)?;
@@ -162,6 +198,9 @@ impl World2 {
         let s = &self.stream;
         fs::create_dir(path)?;
         for (a, project) in &self.dimensions {
+            if a.invert && a.role == "DETAIL" && a.id == 0 && self.detail(a.dim).is_some() {
+                continue;
+            }
             if a.role != "DETAIL" || a.invert || a.id != 0 {
                 pending.insert(format!("unmerged dimension {a:?}"));
                 continue;
@@ -173,23 +212,23 @@ impl World2 {
                 _ => return Err("unsupported realm".into()),
             };
             let h = project.source;
-            let d = &project.dimension;
-            let mut factory = WorldPainterChunkFactory::new(d);
-            factory.supports_population = true;
-            factory.top_relative = s.string_field(h, "topLayerAnchor") == Some("TERRAIN");
-            factory.subsurface_relative =
-                s.string_field(h, "subsurfaceLayerAnchor") == Some("TERRAIN");
-            let mut palette = NamedPalette::new(d.seed());
-            palette.load_custom(self)?;
-            if let Some(resources) =
-                crate::resources::ResourcesExporter::load(d, s, h, &mut palette)?
-            {
-                factory.add_exporter(Box::new(resources));
-            }
-            factory.roof = match s.string_field(h, "roofType") {
-                Some("BEDROCK") => Some(palette.intern("bedrock")?),
-                Some("BARIER") => Some(palette.intern("barrier")?),
-                _ => None,
+            let (mut factory, mut palette, mut second_pass) = self.passes(project)?;
+            let ceiling_project = self.dimensions.get(&crate::world_io::Anchor {
+                invert: true,
+                ..a.clone()
+            });
+            let mut ceiling = if let Some(upper) = ceiling_project {
+                let (factory, palette, layers) = self.passes(upper)?;
+                Some(crate::ceiling::Ceiling {
+                    factory,
+                    palette,
+                    layers,
+                    height: upper.ceiling_height,
+                    to_floor: Vec::new(),
+                    to_ceiling: Vec::new(),
+                })
+            } else {
+                None
             };
             for field in ["border", "wallType"] {
                 if s.reference(h, field) != Handle::default() {
@@ -221,22 +260,14 @@ impl World2 {
             let writer = AnvilWriter {
                 custom_biomes: project.custom_biomes.clone(),
             };
-            let mut second_pass = crate::trees::TreesExporter::load(s, h, d)?;
-            second_pass.extend(crate::objects::layer::Bo2LayerExporter::load(
-                self,
-                d,
-                &mut palette,
-            )?);
-            if let Some(frost) = crate::frost::FrostExporter::load(s, h, d)? {
-                second_pass.push(Box::new(frost));
-            }
             let post = crate::post_process::PostProcessor::load(s, h);
             let properties = crate::lighting::BlockPropertiesCalculator::load(s, h);
-            let stats = export_regions(
+            let stats = export_with_ceiling(
                 &mut factory,
                 None,
                 &mut palette,
                 &mut second_pass,
+                ceiling.as_mut(),
                 |region, p| {
                     post.apply(region, p)?;
                     properties.calculate(region, p)?;

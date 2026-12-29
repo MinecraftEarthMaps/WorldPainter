@@ -105,6 +105,9 @@ impl NamedPalette {
     pub fn properties(&self, id: MaterialId) -> Properties {
         self.properties[id as usize]
     }
+    pub(crate) fn state_count(&self) -> usize {
+        self.states.len()
+    }
     pub fn state(&self, id: MaterialId) -> &str {
         &self.states[id as usize]
     }

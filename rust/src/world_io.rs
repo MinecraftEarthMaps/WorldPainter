@@ -251,7 +251,11 @@ fn read_dimension(
         ProjectDimension {
             dimension: d,
             minecraft_seed: s.number(h, "minecraftSeed").unwrap_or(seed),
-            ceiling_height: s.int(h, "ceilingHeight", max),
+            ceiling_height: if s.int(h, "wpVersion", 0) < 3 {
+                max
+            } else {
+                s.int(h, "ceilingHeight", max)
+            },
             custom_biomes,
             source: h,
         },
