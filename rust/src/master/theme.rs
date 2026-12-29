@@ -233,10 +233,60 @@ impl Theme {
             noise: (s.int(h, "randomise", 0) != 0).then(|| PerlinNoise::new(seed)),
         }))
     }
+    // HeightMapImporter starts with HeightMapTileFactory.createTile. The
+    // importer replaces terrain, water and height on every column but keeps
+    // layers outside the image and the allocation state of layers inside it.
+    pub(crate) fn needs_import_pass(&self) -> bool {
+        let Self::Simple(theme) = self else {
+            return true;
+        };
+        // FastPerlin's 2D gradient dot products are bounded by two and
+        // scaled by 0.5. Allow a block of slack for float rounding in the
+        // factory's 58 + (noise + 0.5) * 20. Most default themes place
+        // frost above this entire interval, so no initial layer can be set.
+        let max = theme.min + theme.terrain.len() as i32 - 1;
+        let at = |z: i32| (z.clamp(theme.min, max) - theme.min) as usize;
+        theme
+            .levels
+            .iter()
+            .any(|(layer, values)| values[at(47)..=at(89)].iter().any(|&v| v != layer.default))
+    }
+
+    pub(crate) fn initialise_import_tile(
+        &self,
+        t: &mut Tile,
+        noise: &PerlinNoise,
+        min: i32,
+        max: i32,
+    ) {
+        let scale = f64::from(65.537f32);
+        for u in 0..crate::tile::SIZE {
+            let x = f64::from(t.x * 128 + u as i32) / scale;
+            for v in 0..crate::tile::SIZE {
+                let y = f64::from(t.y * 128 + v as i32) / scale;
+                let value = noise.at_2d_double(x, y);
+                let z = (58.0 + (f64::from(value) + 0.5) * 20.0) as f32;
+                t.set_height(u, v, z.clamp(min as f32, (max - 1) as f32));
+                match self {
+                    Self::Simple(theme) => {
+                        theme.apply_layers(t, u, v, t.int_height(u, v).clamp(min, max - 1))
+                    }
+                    Self::Fancy(theme) => theme.apply(t, u, v),
+                }
+            }
+        }
+    }
+
     pub fn contains(&self, l: Layer) -> bool {
         match self {
             Self::Simple(theme) => theme.levels.iter().any(|(key, _)| *key == l),
             Self::Fancy(theme) => theme.contains(l),
+        }
+    }
+    pub(super) fn water_height(&self) -> i32 {
+        match self {
+            Self::Simple(s) => s.water,
+            Self::Fancy(f) => f.water,
         }
     }
     pub fn apply(&self, t: &mut Tile, u: usize, v: usize) {
@@ -255,7 +305,6 @@ impl Simple {
     fn apply(&self, t: &mut Tile, u: usize, v: usize) {
         let max = self.min + self.terrain.len() as i32 - 1;
         let z = t.int_height(u, v).clamp(self.min, max);
-        t.set_water_level(u, v, self.water);
         let terrain = if self.beaches && (self.water - 2..=self.water + 1).contains(&z) {
             Terrain::BEACHES
         } else {
@@ -268,6 +317,10 @@ impl Simple {
             self.terrain[(a.clamp(self.min, max) - self.min) as usize]
         };
         t.set_terrain(u, v, terrain.0);
+        self.apply_layers(t, u, v, z);
+    }
+
+    fn apply_layers(&self, t: &mut Tile, u: usize, v: usize, z: i32) {
         for (l, values) in &self.levels {
             let level = values[(z - self.min) as usize];
             let value = match l.size {

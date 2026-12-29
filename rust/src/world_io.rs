@@ -5,6 +5,7 @@ pub mod custom_biomes;
 pub mod generator;
 mod history;
 pub mod import;
+pub mod import_theme;
 mod layer_settings;
 pub mod platform;
 mod properties;

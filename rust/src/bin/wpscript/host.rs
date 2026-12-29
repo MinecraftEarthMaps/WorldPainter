@@ -19,6 +19,10 @@ use wp_slope::{
 #[derive(Default)]
 pub struct Host {
     worlds: Vec<World2>,
+    themes: std::collections::BTreeMap<
+        (usize, Anchor),
+        wp_slope::world_io::import_theme::DimensionTheme,
+    >,
     script_packs: std::collections::HashMap<usize, Vec<std::path::PathBuf>>,
     layers: Vec<super::assets::LayerAsset>,
     models: Vec<super::models::SharedModel>,
@@ -1230,6 +1234,36 @@ impl Host {
                 let world = self.worlds.get_mut(wi).ok_or("unknown world")?;
                 let anchor: Anchor = serde_json::from_value(a[2].clone())?;
                 match method {
+                    "applyTheme" => {
+                        let x: i32 = serde_json::from_value(a[4].clone())?;
+                        let y: i32 = serde_json::from_value(a[5].clone())?;
+                        if world
+                            .dimensions
+                            .get(&anchor)
+                            .ok_or("unknown dimension")?
+                            .dimension
+                            .tile(x >> 7, y >> 7)
+                            .is_none()
+                        {
+                            return Ok(Value::Null);
+                        }
+                        let theme = match self.themes.entry((wi, anchor.clone())) {
+                            std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+                            std::collections::btree_map::Entry::Vacant(e) => {
+                                e.insert(world.dimension_theme(&anchor)?)
+                            }
+                        };
+                        if let Some((t, u, v)) = world
+                            .dimensions
+                            .get_mut(&anchor)
+                            .unwrap()
+                            .dimension
+                            .at_mut(x, y)
+                        {
+                            theme.apply(t, u, v);
+                        }
+                        return Ok(Value::Null);
+                    }
                     "getDistancesToEdge" | "getEdgeHeights" => {
                         let map = world.script_edge_map(
                             &anchor,

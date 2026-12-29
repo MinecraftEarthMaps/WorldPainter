@@ -438,6 +438,7 @@ impl HeightMapTileFactory {
 
     fn apply(&self, t: &mut Tile, u: usize, v: usize, height: f32) {
         t.set_height(u, v, height);
+        t.set_water_level(u, v, self.theme.water_height());
         if self.lava {
             t.set_value(FLOOD_WITH_LAVA, u, v, 1);
         }

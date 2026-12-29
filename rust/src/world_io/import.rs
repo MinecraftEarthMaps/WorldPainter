@@ -80,6 +80,10 @@ impl World2 {
         let water = options.with_water_level.unwrap_or(62);
         let levels = options.to_levels.unwrap_or([0, 255]);
         let (min, max) = options.limits(platform, water, levels)?;
+        if min >= max {
+            return Err("lower build limit must be below upper build limit".into());
+        }
+        s.resize_import_theme(theme, min, max)?;
         let id = s.append_node(Node::Text(platform.to_owned()));
         let platform = s.object("org.pepsoft.worldpainter.Platform", &[("id", Ref(id))]);
         let file = options
@@ -114,6 +118,7 @@ impl World2 {
         let mut fields = vec![
             ("id", Ref(s.new_id())),
             ("importTheme", Ref(theme)),
+            ("importWaterHeight", Number(water.into())),
             ("importFlatSnow", Number((!high_res).into())),
             ("gridSize", Number(config.grid_size.into())),
             ("gridEnabled", Number(config.grid_enabled.into())),
@@ -213,13 +218,18 @@ impl World2 {
         let floor = water.saturating_sub(20).max(min);
         let variation = (water.saturating_sub(floor) / 2).min(15);
         let noise = PerlinNoise::new(seed);
+        let initialise_layers = theme.needs_import_pass();
         for tx in x0 >> 7..=x1 >> 7 {
             for ty in y0 >> 7..=y1 >> 7 {
                 let tile = d.ensure_tile(tx, ty);
+                if initialise_layers {
+                    theme.initialise_import_tile(tile, &noise, min, max);
+                }
                 for u in 0..128 {
                     for v in 0..128 {
                         let x = tx * 128 + u as i32;
                         let y = ty * 128 + v as i32;
+                        tile.set_water_level(u, v, water);
                         if x < x0 || x > x1 || y < y0 || y > y1 {
                             let z = floor as f32
                                 + (noise.at_2d(x as f32 / 32.771, y as f32 / 32.771) + 0.5)
@@ -249,7 +259,6 @@ impl World2 {
                             tile.set_height(u, v, (z as f32).clamp(min as f32, (max - 1) as f32));
                             theme.apply(tile, u, v);
                         }
-                        tile.set_water_level(u, v, water);
                     }
                 }
             }

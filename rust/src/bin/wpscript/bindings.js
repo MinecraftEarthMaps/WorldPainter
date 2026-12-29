@@ -335,6 +335,7 @@ globalThis.print = (...args) => __print(args.join(" "));
             getEdgeHeights: (layer,r)=>heightMaps.tileCache(invoke("getEdgeHeights",layer.index,Math.fround(r))),
             getTopLayerDepth: (x,y,z)=>invoke("getTopLayerDepth",Number(x),Number(y),Number(z)),
             getAllTerrains: ()=>terrainSet(invoke("getAllTerrains")),
+            applyTheme(x,y) { invoke("applyTheme",...coordinates(x,y)); },
             getExtent() {
                 const r=invoke("extent");
                 return new heightMaps.Rectangle(r.lowestX,r.lowestY,r.width,r.height);

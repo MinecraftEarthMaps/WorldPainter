@@ -105,7 +105,7 @@ impl Graph {
         let (min, max) = d.build_limits();
         let seed = d.seed();
         let factory = self.get("factory")?;
-        let water = self.s.int(project.source, "borderLevel", 62);
+        let water = self.s.int(project.source, "importWaterHeight", 62);
         for (k, v) in [
             ("seed", seed),
             ("minHeight", min.into()),
@@ -130,6 +130,13 @@ impl Graph {
         }
         let configured = self.s.reference(project.source, "importTheme");
         if configured != Handle::default() {
+            if self.s.int(configured, "resizedRanges", 0) != 0 {
+                let entries = self
+                    .s
+                    .entries(self.s.reference(configured, "terrainRanges"))?;
+                let ranges = self.tree_map(entries)?;
+                self.s.set_field(configured, "terrainRanges", Ref(ranges))?;
+            }
             self.s.set_field(factory, "theme", Ref(configured))?;
             return Ok(factory);
         }
@@ -166,23 +173,15 @@ impl Graph {
         self.s.set_field(theme, "terrainRangesTable", Ref(table))?;
         let frost = line(64.);
         for (filter, _) in self.s.entries(self.s.reference(theme, "layerMap"))? {
-            for (k, v) in [
-                ("startHeight", frost),
-                ("stopHeight", max),
-                ("start", frost.saturating_sub(2).max(min)),
-                (
-                    "fullStart",
-                    if frost > min {
-                        frost.saturating_add(2)
-                    } else {
-                        min
-                    },
-                ),
-                ("end", max - 1),
-                ("fullEnd", max - 1),
-            ] {
-                self.s.set_field(filter, k, Number(v.into()))?;
-            }
+            super::import_theme::set_height_filter(
+                &mut self.s,
+                filter,
+                min,
+                max,
+                frost,
+                max,
+                true,
+            )?;
         }
         Ok(factory)
     }

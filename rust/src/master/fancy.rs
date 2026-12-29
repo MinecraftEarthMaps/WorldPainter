@@ -17,7 +17,7 @@ pub(crate) struct Fancy {
     temperature: Heights,
     forest: Heights,
     noise: Heights,
-    water: i32,
+    pub(super) water: i32,
     desert_max: f32,
     base: Terrain,
     dirt: Terrain,
@@ -105,7 +105,6 @@ impl Fancy {
         let (x, y) = (t.x * 128 + u as i32, t.y * 128 + v as i32);
         let h = t.height(u, v);
         let water = self.water as f32;
-        t.set_water_level(u, v, self.water);
         let noise = self.noise.sample(x, y);
         let temp = self.temperature.sample(x, y) - f64::from((h - water).max(0.) / 2.) + noise;
         let humidity = self.humidity.sample(x, y) + noise;
