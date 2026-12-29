@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! ScalingHelper and FlatteningDimension for WorldPainter's 1:16 master dimension.
 mod fancy;
-mod theme;
+pub(crate) mod theme;
 use crate::{
     anvil::Result,
     dimension::Dimension,
@@ -17,7 +17,7 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
 };
 
-mod heights;
+pub(crate) mod heights;
 use heights::Heights;
 
 pub(crate) const HEIGHT_MAP_FACTORY: &str = "org.pepsoft.worldpainter.HeightMapTileFactory";

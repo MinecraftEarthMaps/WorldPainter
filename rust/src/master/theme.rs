@@ -3,11 +3,11 @@
 use super::*;
 use crate::{object_stream::Node, random::Random, terrain::Terrain, tile::DataSize};
 
-pub(super) enum Theme {
+pub(crate) enum Theme {
     Simple(Simple),
     Fancy(Box<fancy::Fancy>),
 }
-pub(super) struct Simple {
+pub(crate) struct Simple {
     min: i32,
     water: i32,
     beaches: bool,
@@ -17,6 +17,47 @@ pub(super) struct Simple {
 }
 
 impl Theme {
+    /// SimpleTheme.createDefault used by TileFactoryFactory.createNoiseTileFactory.
+    pub(crate) fn imported(seed: i64, min: i32, max: i32, water: i32) -> Self {
+        let factor = max.min(320) as f32 / 128.;
+        let line = |n: f32| water.saturating_add((n * factor) as i32);
+        let terrain = (min..max)
+            .map(|z| {
+                if z > line(80.) {
+                    Terrain::DEEP_SNOW
+                } else if z > line(48.) {
+                    Terrain::STONE_MIX
+                } else if z > line(32.) {
+                    Terrain::PERMADIRT
+                } else {
+                    Terrain::GRASS
+                }
+            })
+            .collect();
+        let frost = line(64.);
+        let start = (frost - 2).max(min);
+        let full = if frost > min { frost + 2 } else { min };
+        let levels = (min..max)
+            .map(|z| {
+                if z < start {
+                    0
+                } else if z < full {
+                    (15 - (full - z) * 15 / (full - start + 1)) as u8
+                } else {
+                    15
+                }
+            })
+            .collect();
+        Self::Simple(Simple {
+            min,
+            water,
+            beaches: true,
+            noise: Some(PerlinNoise::new(seed)),
+            terrain,
+            levels: vec![(crate::tile::FROST, levels)],
+        })
+    }
+
     pub fn load(
         w: &World2,
         h: Handle,

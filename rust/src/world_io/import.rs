@@ -1,0 +1,336 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! ImportHeightMapOp and HeightMapImporter.importToNewWorld.
+use super::*;
+use crate::{
+    master::{heights::bicubic, theme::Theme},
+    object_stream::Field::{Number, Ref},
+    perlin::PerlinNoise,
+};
+use std::collections::BTreeSet;
+
+#[derive(serde::Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ImportOptions {
+    pub platform: Option<String>,
+    pub from_levels: Option<[i32; 2]>,
+    pub to_levels: Option<[i32; 2]>,
+    pub shift: [i32; 2],
+    pub scale: Option<i32>,
+    pub with_water_level: Option<i32>,
+    pub with_lower_build_limit: Option<i32>,
+    pub with_upper_build_limit: Option<i32>,
+}
+impl ImportOptions {
+    fn limits(&self, platform: &str, water: i32, [low, high]: [i32; 2]) -> Result<(i32, i32)> {
+        let (mins, maxs, normal_min, normal_max): (&[i32], &[i32], i32, i32) = match platform {
+            "org.pepsoft.mcregion" => (&[0], &[32, 64, 128, 256, 512, 1024, 2048], 0, 128),
+            "org.pepsoft.anvil" | "org.pepsoft.anvil.1.13" => (&[0], &[256], 0, 256),
+            "org.pepsoft.anvil.1.17" => (&[0], &[256, 320, 512, 1024, 1536, 2032], 0, 256),
+            "org.pepsoft.anvil.1.18"
+            | "org.pepsoft.anvil.1.19"
+            | "org.pepsoft.anvil.1.20.5"
+            | "org.pepsoft.anvil.1.21.11"
+            | "org.pepsoft.anvil.26.1" => (
+                &[0, -64, -128, -256, -512, -1024, -2032],
+                &[256, 320, 512, 1024, 1536, 2032],
+                -64,
+                320,
+            ),
+            _ => return Err(format!("Unknown platform {platform}").into()),
+        };
+        let min = self
+            .with_lower_build_limit
+            .or_else(|| {
+                mins.iter()
+                    .copied()
+                    .find(|&n| n <= normal_min && n <= low.min(water))
+            })
+            .ok_or("map format not deep enough")?;
+        let max = self
+            .with_upper_build_limit
+            .or_else(|| {
+                maxs.iter()
+                    .copied()
+                    .find(|&n| n >= normal_max && n > high.max(water))
+            })
+            .ok_or("map format not high enough")?;
+        if min < *mins.last().unwrap()
+            || min > mins[0]
+            || max < maxs[0]
+            || max > *maxs.last().unwrap()
+        {
+            return Err(format!("invalid build limits {min}..{max} for {platform}").into());
+        }
+        Ok((min, max))
+    }
+}
+
+impl World2 {
+    pub fn import_height_map(
+        name: String,
+        size: [i32; 2],
+        seed: i64,
+        options: ImportOptions,
+        config: Option<&[u8]>,
+        sample: impl Fn(i32, i32) -> f64,
+    ) -> Result<Self> {
+        let mut s = match config {
+            Some(bytes) => Stream::read(bytes)?,
+            None => Stream::empty(),
+        };
+        let cfg = s.roots.first().copied().unwrap_or_default();
+        let defaults = s.reference(cfg, "defaultTerrainAndLayerSettings");
+        let theme = s.reference(cfg, "heightMapDefaultTheme");
+        let platform = options
+            .platform
+            .as_deref()
+            .or_else(|| s.string_field(cfg, "defaultPlatformId"))
+            .unwrap_or("org.pepsoft.anvil.26.1");
+        let water = options.with_water_level.unwrap_or(62);
+        let levels = options.to_levels.unwrap_or([0, 255]);
+        let (min, max) = options.limits(platform, water, levels)?;
+        let id = s.append_node(Node::Text(platform.to_owned()));
+        let platform = s.object("org.pepsoft.worldpainter.Platform", &[("id", Ref(id))]);
+        let source = s.object(
+            "org.pepsoft.worldpainter.World2",
+            &[
+                ("wpVersion", Number(13)),
+                ("minHeight", Number(min.into())),
+                ("maxheight", Number(max.into())),
+                ("platform", Ref(platform)),
+                ("gameTypeObj", Ref(s.reference(cfg, "defaultGameTypeObj"))),
+                (
+                    "allowCheats",
+                    Number(s.number(cfg, "defaultAllowCheats").unwrap_or(0)),
+                ),
+                (
+                    "mapFeatures",
+                    Number(s.number(cfg, "defaultMapFeatures").unwrap_or(1)),
+                ),
+                (
+                    "createGoodiesChest",
+                    Number(s.number(cfg, "defaultCreateGoodiesChest").unwrap_or(1)),
+                ),
+            ],
+        );
+        let resources = if s.int(cfg, "version", 0) < 22 {
+            8
+        } else {
+            s.int(cfg, "defaultResourcesMinimumLevel", 8)
+        };
+        let mut fields = vec![
+            ("wpVersion", Number(10)),
+            ("seed", Number(seed)),
+            ("minecraftSeed", Number(27594263)),
+            ("minHeight", Number(min.into())),
+            ("maxHeight", Number(max.into())),
+            ("ceilingHeight", Number(max.into())),
+            ("borderLevel", Number(water.into())),
+            ("coverSteepTerrain", Number(1)),
+            ("generator", Ref(s.reference(cfg, "defaultGeneratorObj"))),
+            ("importResourcesMinimumLevel", Number(resources.into())),
+        ];
+        for (key, fallback) in [
+            ("topLayerMinDepth", 3),
+            ("topLayerVariation", 4),
+            ("bottomless", 0),
+            ("populate", 0),
+            ("borderSize", 2),
+        ] {
+            fields.push((key, Number(s.number(defaults, key).unwrap_or(fallback))));
+        }
+        for key in [
+            "layerSettings",
+            "border",
+            "wallType",
+            "roofType",
+            "subsurfaceMaterial",
+        ] {
+            fields.push((key, Ref(s.reference(defaults, key))));
+        }
+        let dim = s.object("org.pepsoft.worldpainter.Dimension", &fields);
+        let mut layers = Layers::new();
+        let (anchor, mut project) = read_dimension(&s, dim, &mut layers)?;
+        for (_, key) in s.entries(s.reference(theme, "layerMap"))? {
+            layer(&s, key, &mut layers)?;
+        }
+        let snow = s.reference(theme, "snowLayer");
+        if snow != Handle::default() {
+            layer(&s, snow, &mut layers)?;
+        }
+        let mut world = Self {
+            name,
+            spawn: [0, 0],
+            dimensions: BTreeMap::new(),
+            layers,
+            source,
+            stream: s,
+            repaired_terrains: Vec::new(),
+        };
+        let d = &mut project.dimension;
+        let theme = if theme == Handle::default() {
+            Theme::imported(seed, min, max, water)
+        } else {
+            let mut pending = BTreeSet::new();
+            let value = Theme::load(&world, theme, Handle::default(), None, d, &mut pending)?;
+            if let Some(error) = pending.into_iter().next() {
+                return Err(error.into());
+            }
+            value
+        };
+        let scale = options.scale.unwrap_or(100);
+        if scale <= 0 || size.iter().any(|&n| n <= 0) {
+            return Err("invalid image size or scale".into());
+        }
+        let inverse = f64::from(1.0f32 / (scale as f32 / 100.));
+        let [x0, y0] = options.shift;
+        let [width, height] = size.map(|n| (n as f64 / inverse).ceil() as i32);
+        let x1 = x0
+            .checked_add(width - 1)
+            .ok_or("image exceeds coordinate range")?;
+        let y1 = y0
+            .checked_add(height - 1)
+            .ok_or("image exceeds coordinate range")?;
+        world.spawn = [x0 + width / 2, y0 + height / 2];
+        let from = options.from_levels.unwrap_or([0, 255]);
+        let ratio = (levels[1] as f64 - levels[0] as f64) / (from[1] as f64 - from[0] as f64);
+        let high_res = from[1] >= max && levels[1] < max;
+        let floor = water.saturating_sub(20).max(min);
+        let variation = (water.saturating_sub(floor) / 2).min(15);
+        let noise = PerlinNoise::new(seed);
+        for tx in x0 >> 7..=x1 >> 7 {
+            for ty in y0 >> 7..=y1 >> 7 {
+                let tile = d.ensure_tile(tx, ty);
+                for u in 0..128 {
+                    for v in 0..128 {
+                        let x = tx * 128 + u as i32;
+                        let y = ty * 128 + v as i32;
+                        if x < x0 || x > x1 || y < y0 || y > y1 {
+                            let z = floor as f32
+                                + (noise.at_2d(x as f32 / 32.771, y as f32 / 32.771) + 0.5)
+                                    * variation as f32;
+                            tile.set_height(u, v, z);
+                            tile.set_terrain(u, v, Terrain::BEACHES.0);
+                        } else {
+                            let image = if scale == 100 {
+                                sample(x - x0, y - y0)
+                            } else {
+                                let axis = |n: i32, offset: i32| {
+                                    (n as f32 as f64 * inverse - offset as f64 * inverse) as f32
+                                };
+                                bicubic(axis(x, x0), axis(y, y0), size, false, |a, b| {
+                                    sample(a as i32, b as i32)
+                                })
+                            };
+                            let z = if !high_res && from == levels {
+                                if scale == 100 {
+                                    image - 0.4375
+                                } else {
+                                    image
+                                }
+                            } else {
+                                (image - from[0] as f64) * ratio + levels[0] as f64
+                            };
+                            tile.set_height(u, v, (z as f32).clamp(min as f32, (max - 1) as f32));
+                            theme.apply(tile, u, v);
+                        }
+                        tile.set_water_level(u, v, water);
+                    }
+                }
+            }
+        }
+        world.dimensions.insert(anchor, project);
+        Ok(world)
+    }
+}
+
+impl World2 {
+    /// InstallCustomTerrainOp accepts one-based slots, or the first unused slot.
+    pub fn install_terrain(&mut self, data: &[u8], slot: i32) -> Result<i32> {
+        let s = &mut self.stream;
+        let array = s.reference(self.source, "mixedMaterials");
+        let mut slots = s.elements(array).collect::<Vec<_>>();
+        if array == Handle::default() && s.int(self.source, "wpVersion", 0) < 1 {
+            slots = s
+                .elements(s.reference(self.source, "customMaterials"))
+                .collect();
+        }
+        slots.resize(96, Handle::default());
+        let idx = if slot > 0 {
+            usize::try_from(slot - 1)?
+        } else {
+            slots
+                .iter()
+                .position(|&h| h == Handle::default())
+                .ok_or("No free custom terrain slots")?
+        };
+        let terrain = Terrain::from_enum_name(&format!("CUSTOM_{}", idx + 1))
+            .ok_or("Invalid terrain slot")?;
+        let h = *s
+            .read_part(GzDecoder::new(data))?
+            .first()
+            .ok_or("empty terrain file")?;
+        if s.class_name(h) != Some("org.pepsoft.worldpainter.MixedMaterial") {
+            return Err("invalid custom terrain".into());
+        }
+        slots[idx] = h;
+        let array = s.append_node(Node::Objects(slots));
+        s.set_field(self.source, "mixedMaterials", Ref(array))?;
+        self.repaired_terrains.retain(|&(_, t)| t != terrain);
+        for project in self.dimensions.values_mut() {
+            project
+                .dimension
+                .set_terrain_biome(terrain, u8::try_from(s.int(h, "biome", -1)).ok());
+        }
+        Ok(terrain.script_index())
+    }
+    pub fn import_layer(&mut self, data: &[u8]) -> Result<Layer> {
+        let s = &mut self.stream;
+        let root = *s
+            .read_part(GzDecoder::new(data))?
+            .first()
+            .ok_or("empty layer file")?;
+        if !s.instance_of(root, "org.pepsoft.worldpainter.layers.Layer") {
+            return Err("invalid layer file".into());
+        }
+        let key = layer(s, root, &mut self.layers)?;
+        crate::combined::register_children(s, &mut self.layers)?;
+        Ok(key)
+    }
+    pub fn set_cover_parameters(
+        &mut self,
+        key: Layer,
+        thickness: Option<i32>,
+        width: Option<i32>,
+    ) -> Result<()> {
+        let &(_, h) = self
+            .layers
+            .values()
+            .find(|(l, _)| *l == key)
+            .ok_or("unknown layer")?;
+        if !self.stream.instance_of(
+            h,
+            "org.pepsoft.worldpainter.layers.groundcover.GroundCoverLayer",
+        ) {
+            return Err("expected a GroundCoverLayer".into());
+        }
+        for (k, n) in [("thickness", thickness), ("edgeWidth", width)] {
+            if let Some(v) = n {
+                self.stream.set_field(h, k, Number(v.into()))?;
+            }
+        }
+        Ok(())
+    }
+    pub fn layer_by_name(&self, name: &str) -> Option<Layer> {
+        self.layers
+            .values()
+            .find(|(key, h)| {
+                self.stream.string_field(*h, "name") == Some(name)
+                    && self
+                        .dimensions
+                        .values()
+                        .any(|p| p.dimension.has_layer(*key))
+            })
+            .map(|(l, _)| *l)
+    }
+}

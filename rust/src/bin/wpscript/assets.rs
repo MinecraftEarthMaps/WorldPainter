@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use super::mapping;
+use flate2::read::GzDecoder;
+use serde_json::{json, Value};
+use std::{collections::HashMap, fs};
+use wp_slope::{anvil::Result, object_stream::Stream, tile::Layer, world_io::World2};
+
+enum Source {
+    Builtin(Layer),
+    Project(usize, Layer),
+    File(Vec<u8>),
+}
+pub struct LayerAsset {
+    source: Source,
+    bound: HashMap<usize, Layer>,
+    thickness: Option<i32>,
+    width: Option<i32>,
+}
+impl LayerAsset {
+    pub fn load(
+        worlds: &[World2],
+        world: Option<usize>,
+        name: Option<&str>,
+        file: Option<&str>,
+    ) -> Result<(Self, Value)> {
+        let (source, info) = if let Some(file) = file {
+            let bytes = fs::read(file).map_err(|e| format!("{file}: {e}"))?;
+            let s = Stream::read(GzDecoder::new(bytes.as_slice()))?;
+            let &h = s.roots.first().ok_or("empty layer")?;
+            let size = s.text(s.reference(h, "dataSize")).ok_or("not a layer")?;
+            let info = json!({"name":s.text(s.reference(h,"name")),"size":size});
+            (Source::File(bytes), info)
+        } else {
+            let name = name.ok_or("name not set")?;
+            let (source, l) = if let Some(id) = world {
+                let w = worlds.get(id).ok_or("unknown world")?;
+                let layer = w
+                    .layer_by_name(name)
+                    .or_else(|| {
+                        mapping::builtin(name).filter(|l| {
+                            w.dimensions
+                                .values()
+                                .any(|p| p.dimension.tiles().any(|t| t.layers().any(|x| x == *l)))
+                        })
+                    })
+                    .ok_or_else(|| format!("World contains no layer named {name}"))?;
+                (Source::Project(id, layer), layer)
+            } else {
+                let layer = mapping::builtin(name)
+                    .ok_or_else(|| format!("No default layer named {name}"))?;
+                (Source::Builtin(layer), layer)
+            };
+            (source, json!({"name":name,"size":mapping::size(l)}))
+        };
+        Ok((
+            Self {
+                source,
+                bound: HashMap::new(),
+                thickness: None,
+                width: None,
+            },
+            info,
+        ))
+    }
+    pub fn bind(&mut self, id: usize, world: &mut World2) -> Result<Layer> {
+        if let Some(&l) = self.bound.get(&id) {
+            return Ok(l);
+        }
+        let layer = match &self.source {
+            Source::Builtin(l) => *l,
+            Source::Project(i, l) if *i == id => *l,
+            Source::Project(..) => return Err("layer belongs to another world".into()),
+            Source::File(data) => world.import_layer(data)?,
+        };
+        if self.thickness.is_some() || self.width.is_some() {
+            world.set_cover_parameters(layer, self.thickness, self.width)?;
+        }
+        self.bound.insert(id, layer);
+        Ok(layer)
+    }
+    pub fn set(&mut self, worlds: &mut [World2], key: &str, value: i32) -> Result<()> {
+        match key {
+            "thickness" => self.thickness = Some(value),
+            "edgeWidth" => self.width = Some(value),
+            _ => return Err("invalid layer property".into()),
+        }
+        for (&i, &layer) in &self.bound {
+            worlds[i].set_cover_parameters(layer, self.thickness, self.width)?;
+        }
+        Ok(())
+    }
+}

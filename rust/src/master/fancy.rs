@@ -11,7 +11,7 @@ enum Elevation {
     Saved(Box<Dimension>),
 }
 
-pub(super) struct Fancy {
+pub(crate) struct Fancy {
     elevation: Elevation,
     humidity: Heights,
     temperature: Heights,

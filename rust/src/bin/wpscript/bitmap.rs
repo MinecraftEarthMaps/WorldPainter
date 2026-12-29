@@ -72,3 +72,37 @@ impl Bitmap {
         }
     }
 }
+
+impl Bitmap {
+    pub fn colour(&self, x: i32, y: i32) -> Result<u32> {
+        if x < 0 || y < 0 || x as usize >= self.width || y as usize >= self.height {
+            return Ok(0);
+        }
+        let offset = (x as usize + self.width * y as usize) * self.stride;
+        let channel = |i: usize| -> Result<u32> {
+            Ok(match &self.samples {
+                DecodingResult::U8(v) => u32::from(v[offset + i]),
+                DecodingResult::U16(v) => (u32::from(v[offset + i]) + 128) / 257,
+                _ => return Err("unsupported colour raster".into()),
+            })
+        };
+        let (r, g, b) = if self.stride >= 3 {
+            (channel(0)?, channel(1)?, channel(2)?)
+        } else {
+            let linear = self.sample(x, y) / ((1u64 << self.bits.min(32)) - 1) as f64;
+            let srgb = if linear <= 0.0031308 {
+                12.92 * linear
+            } else {
+                1.055 * linear.powf(1. / 2.4) - 0.055
+            };
+            let value = (srgb.clamp(0., 1.) * 255.).round() as u32;
+            (value, value, value)
+        };
+        let alpha = if matches!(self.stride, 2 | 4) {
+            channel(self.stride - 1)?
+        } else {
+            255
+        };
+        Ok((alpha << 24) | (r << 16) | (g << 8) | b)
+    }
+}

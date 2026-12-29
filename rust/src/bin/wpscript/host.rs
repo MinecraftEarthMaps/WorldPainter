@@ -18,8 +18,10 @@ use wp_slope::{
 #[derive(Default)]
 pub struct Host {
     worlds: Vec<World2>,
+    layers: Vec<super::assets::LayerAsset>,
+    terrains: Vec<Vec<u8>>,
     bitmaps: Vec<super::bitmap::Bitmap>,
-    configs: Vec<Stream>,
+    configs: Vec<Vec<u8>>,
     selected: Option<usize>,
 }
 fn index(v: &Value) -> Result<usize> {
@@ -38,6 +40,95 @@ impl Host {
         let a: Value = serde_json::from_str(request)?;
         let op = string(&a[0])?;
         match op {
+            "getLayer" => {
+                let world = if a[1].is_null() {
+                    None
+                } else {
+                    Some(index(&a[1])?)
+                };
+                let (layer, mut result) = super::assets::LayerAsset::load(
+                    &self.worlds,
+                    world,
+                    a[2].as_str(),
+                    a[3].as_str(),
+                )?;
+                result["index"] = json!(self.layers.len());
+                self.layers.push(layer);
+                Ok(result)
+            }
+            "layerProperty" => {
+                let l = self.layers.get_mut(index(&a[1])?).ok_or("unknown layer")?;
+                l.set(
+                    &mut self.worlds,
+                    string(&a[2])?,
+                    serde_json::from_value(a[3].clone())?,
+                )?;
+                Ok(Value::Null)
+            }
+            "getTerrain" => {
+                let file = string(&a[1])?;
+                let bytes = fs::read(file).map_err(|e| format!("{file}: {e}"))?;
+                let s = Stream::read(flate2::read::GzDecoder::new(bytes.as_slice()))?;
+                let &h = s.roots.first().ok_or("empty terrain file")?;
+                if s.class_name(h) != Some("org.pepsoft.worldpainter.MixedMaterial") {
+                    return Err("invalid terrain file".into());
+                }
+                let result =
+                    json!({"index":self.terrains.len(),"name":s.text(s.reference(h,"name"))});
+                self.terrains.push(bytes);
+                Ok(result)
+            }
+            "installTerrain" => {
+                let w = self.worlds.get_mut(index(&a[1])?).ok_or("unknown world")?;
+                let data = self
+                    .terrains
+                    .get(index(&a[2])?)
+                    .ok_or("unknown custom terrain")?;
+                Ok(json!(w.install_terrain(
+                    data,
+                    serde_json::from_value(a[3].clone())?
+                )?))
+            }
+            "mapping" => {
+                let request: super::mapping::Mapping = serde_json::from_value(a[1].clone())?;
+                let w = self.worlds.get_mut(request.world).ok_or("unknown world")?;
+                let mut layers = std::collections::HashMap::new();
+                for i in request
+                    .layer
+                    .into_iter()
+                    .chain(request.filter.iter().filter_map(|f| f.2))
+                {
+                    let l = self
+                        .layers
+                        .get_mut(i)
+                        .ok_or("unknown layer")?
+                        .bind(request.world, w)?;
+                    layers.insert(i, l);
+                }
+                let image = request
+                    .image
+                    .map(|i| self.bitmaps.get(i).ok_or("unknown height map"))
+                    .transpose()?;
+                let mask = request
+                    .mask
+                    .map(|(i, _, _)| self.bitmaps.get(i).ok_or("unknown filter mask"))
+                    .transpose()?;
+                request.apply(w, image, mask, &layers)?;
+                Ok(Value::Null)
+            }
+            "samples" => {
+                let image = self
+                    .bitmaps
+                    .get(index(&a[1])?)
+                    .ok_or("unknown height map")?;
+                let (x, y, width) = (index(&a[2])?, index(&a[3])?, index(&a[4])?);
+                if y >= image.height || x.saturating_add(width) > image.width {
+                    return Err("invalid sample bounds".into());
+                }
+                Ok(json!((x..x + width)
+                    .map(|u| image.sample(u as i32, y as i32) as i32)
+                    .collect::<Vec<_>>()))
+            }
             "heightMap" => {
                 let file = string(&a[1])?;
                 let image = super::bitmap::Bitmap::load(file, a[2].as_u64().map(|n| n as usize))?;
@@ -60,14 +151,15 @@ impl Host {
             "canonical" => Ok(json!(fs::canonicalize(string(&a[1])?)?)),
             "readString" => Ok(json!(fs::read_to_string(string(&a[1])?)?)),
             "config" => {
-                let s = Stream::read(reader(string(&a[1])?)?)?;
+                let bytes = fs::read(string(&a[1])?)?;
+                let s = Stream::read(bytes.as_slice())?;
                 let &root = s.roots.first().ok_or("empty configuration")?;
                 if s.class_name(root) != Some("org.pepsoft.worldpainter.Configuration") {
                     return Err("not a WorldPainter configuration".into());
                 }
                 let defaults = s.reference(root, "defaultTerrainAndLayerSettings");
                 let result = json!({"index":self.configs.len(),"subsurface":s.text(s.reference(defaults,"subsurfaceMaterial"))});
-                self.configs.push(s);
+                self.configs.push(bytes);
                 Ok(result)
             }
             "selectConfig" => {
@@ -77,6 +169,31 @@ impl Host {
                 }
                 self.selected = Some(id);
                 Ok(Value::Null)
+            }
+            "createWorld" => {
+                let image = self
+                    .bitmaps
+                    .get(index(&a[1])?)
+                    .ok_or("unknown height map")?;
+                let options = serde_json::from_value(a[3].clone())?;
+                // MC Earth Maps ships a patched ImportHeightMapOp which
+                // replaces Random.nextLong with 326 before factory creation.
+                let seed = if env::var_os("MCEM_EXPORT_DIRECTORY").is_some() {
+                    326
+                } else {
+                    wp_slope::random::Random::unseeded().next_long()
+                };
+                let world = World2::import_height_map(
+                    string(&a[2])?.to_owned(),
+                    [image.width.try_into()?, image.height.try_into()?],
+                    seed,
+                    options,
+                    self.selected.map(|i| self.configs[i].as_slice()),
+                    |x, y| image.sample(x, y),
+                )?;
+                let result = json!({"index":self.worlds.len(),"name":world.name});
+                self.worlds.push(world);
+                Ok(result)
             }
             "getWorld" => {
                 let world = World2::load_file(reader(string(&a[1])?)?)?;
@@ -118,7 +235,18 @@ impl Host {
                 Ok(Value::Null)
             }
             "dimension" => {
-                let world = self.worlds.get_mut(index(&a[1])?).ok_or("unknown world")?;
+                let wi = index(&a[1])?;
+                let world = self.worlds.get_mut(wi).ok_or("unknown world")?;
+                let clear = if a[3] == "clearLayer" {
+                    Some(
+                        self.layers
+                            .get_mut(index(&a[4])?)
+                            .ok_or("unknown layer")?
+                            .bind(wi, world)?,
+                    )
+                } else {
+                    None
+                };
                 let id = i32::try_from(a[2].as_i64().ok_or("invalid dimension")?)?;
                 if !(-3..=2).contains(&id) {
                     return Ok(Value::Null);
@@ -138,12 +266,25 @@ impl Host {
                     "getSeed" => return Ok(json!(d.seed().to_string())),
                     "getMinecraftSeed" => return Ok(json!(project.minecraft_seed.to_string())),
                     "setMinecraftSeed" => project.minecraft_seed = string(&a[4])?.parse()?,
+                    method @ ("setWaterLevelAt" | "getWaterLevelAt") => {
+                        let (x, y): (i32, i32) = serde_json::from_value(json!([a[4], a[5]]))?;
+                        if method == "getWaterLevelAt" {
+                            return Ok(json!(d.water_at(x, y).unwrap_or(i32::MIN)));
+                        }
+                        if d.tile(x >> 7, y >> 7).is_some() {
+                            d.ensure_tile(x >> 7, y >> 7).set_water_level(
+                                (x & 127) as usize,
+                                (y & 127) as usize,
+                                serde_json::from_value(a[6].clone())?,
+                            );
+                        }
+                    }
                     "isPopulate" => return Ok(json!(d.populate)),
                     "setPopulate" => d.populate = a[4].as_bool().ok_or("boolean required")?,
-                    "clearPopulate" => {
+                    "clearPopulate" | "clearLayer" => {
                         let coords: Vec<_> = d.tiles().map(|t| (t.x, t.y)).collect();
                         for (x, y) in coords {
-                            d.ensure_tile(x, y).clear_layer(POPULATE);
+                            d.ensure_tile(x, y).clear_layer(clear.unwrap_or(POPULATE));
                         }
                     }
                     _ => return Err("unknown dimension method".into()),

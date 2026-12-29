@@ -33,30 +33,129 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
         for (const method of setters) builder[method] = function(value) { options[method] = value; return this; };
         return builder;
     }
-    const populate = {getName: () => "Populate", getDataSize: () => DataSize.BIT_PER_CHUNK};
+    const populate = wrapLayer(call("getLayer", null, "Populate", null));
     function dimension(world, id) {
         const invoke = (method, ...args) => call("dimension", world, id, method, ...args);
         if (!invoke("exists")) return null;
         return {
+            setWaterLevelAt: (x,y,z) => invoke("setWaterLevelAt", Number(x), Number(y), Number(z)),
+            getWaterLevelAt: (x,y) => invoke("getWaterLevelAt", Number(x), Number(y)),
             getSeed: () => BigInt(invoke("getSeed")),
             getMinecraftSeed: () => BigInt(invoke("getMinecraftSeed")),
             setMinecraftSeed: seed => invoke("setMinecraftSeed", String(seed)),
             isPopulate: () => invoke("isPopulate"),
             setPopulate: value => invoke("setPopulate", value),
             clearLayerData(layer) {
-                if (layer !== populate) throw new Error("Unsupported layer");
-                invoke("clearPopulate");
+                if (layer === populate) invoke("clearPopulate");
+                else invoke("clearLayer", layer.index);
             }
         };
     }
     const worlds = new WeakMap();
-    function loadWorld(file) {
-        const {index, name} = call("getWorld", file);
+    function wrapWorld({index, name}) {
         const world = {getName: () => name, getDimension: id => dimension(index, id)};
         worlds.set(world, index);
         return world;
     }
+    function wrapLayer(layer) {
+        layer.getName = () => layer.name;
+        layer.getDataSize = () => layer.size;
+        layer.setThickness = n => call("layerProperty", layer.index, "thickness", Number(n));
+        layer.setEdgeWidth = n => call("layerProperty", layer.index, "edgeWidth", Number(n));
+        return layer;
+    }
+    function createFilter() {
+        const steps = [];
+        const builder = operation("createFilter", [], () => steps.slice());
+        const names = ["aboveLevel", "belowLevel", "feather", "withValue", "orHigher", "orLower",
+            "aboveDegrees", "belowDegrees", "inSelection", "outsideSelection"];
+        for (const prefix of ["onlyOn", "exceptOn"]) {
+            for (const kind of ["Terrain","Layer","Biome","AutoBiome","AutoBiomes","Water","Land"]) {
+                names.push(prefix + kind);
+            }
+        }
+        for (const key of names) {
+            builder[key] = value => {
+                const isLayer = key.endsWith("Layer");
+                steps.push([key, value == null || isLayer ? null : Number(value), isLayer ? value.index : null]);
+                return builder;
+            };
+        }
+        return builder;
+    }
+    function mapping(operationName, source) {
+        const req = {mode: "set", dimension: 0, filter: [], ranges: [], colours: [], shift: [0, 0], scale: 100};
+        if (source == null) throw new Error("No data source specified");
+        if (operationName === "applyHeightMap") req.image = source.index;
+        if (operationName === "applyLayer") req.layer = source.index;
+        if (operationName === "applyTerrain") {
+            req.mode = "terrain";
+            req.value = Number(source);
+        }
+        const builder = operation(operationName, [], () => call("mapping", req));
+        const next = fn => (...args) => { fn(...args); return builder; };
+        builder.toWorld = next(world => { req.world = worlds.get(world); });
+        builder.applyToLayer = next(layer => {
+            req.layer = layer.index;
+            if (req.mode === "terrain") req.mode = "set";
+        });
+        builder.applyToTerrain = next(() => { req.layer = null; req.mode = "terrain"; });
+        ["Surface", "Nether", "End"].forEach((key, i) => {
+            builder["applyTo" + key] = next(() => { req.dimension = i; });
+            builder["applyTo" + key + "Ceiling"] = next(() => { req.dimension = ~i; });
+        });
+        builder.setAlways = next(() => { req.mode = "set"; });
+        builder.setWhenHigher = next(() => { req.mode = "higher"; });
+        builder.setWhenLower = next(() => { req.mode = "lower"; });
+        builder.shift = next((x,y) => { req.shift = [Number(x), Number(y)]; });
+        builder.scale = next(n => { req.scale = Number(n); });
+        builder.withFilter = next(filter => {
+            req.mask = filter?.mask;
+            req.filter = req.mask ? [] : filter ?? [];
+        });
+        let lo = 0, hi = 0, colour = null;
+        builder.fromLevel = builder.fromLevels = next((a,b = a) => {
+            if (req.colours.length) throw new Error("Cannot mix grey scale and colour mapping");
+            lo = Number(a);
+            hi = Number(b);
+        });
+        builder.fromColour = next((...channels) => {
+            if (channels.length === 3) channels.unshift(255);
+            if (channels.length !== 4 || channels.some(n => n < 0 || n > 255)) throw new Error("Invalid colour");
+            colour = channels.reduce((packed, n) => packed * 256 + Number(n), 0);
+        });
+        function assign(value) {
+            if (colour == null) req.ranges.push([lo,hi,value,value]);
+            else {
+                req.colours.push([colour,value]);
+                colour = null;
+            }
+        }
+        builder.toLevel = next(n => {
+            req.value = Number(n);
+            assign(req.value);
+        });
+        builder.toTerrain = next(n => assign(Number(n)));
+        builder.toLevels = next((a,b) => {
+            if (colour != null) throw new Error("Cannot map a colour to a range");
+            req.ranges.push([lo,hi,Number(a),Number(b)]);
+        });
+        return builder;
+    }
     globalThis.wp = {
+        createFilter,
+        applyHeightMap: map => mapping("applyHeightMap", map),
+        applyLayer: layer => mapping("applyLayer", layer),
+        applyTerrain: terrain => mapping("applyTerrain", terrain),
+        getLayer: () => operation("getLayer", ["fromFile","withName","fromWorld"], o =>
+            wrapLayer(call("getLayer", worlds.get(o.fromWorld), o.withName, o.fromFile))),
+        getTerrain: () => operation("getTerrain", ["fromFile"], o => {
+            const material = call("getTerrain", o.fromFile);
+            material.getName = () => material.name;
+            return material;
+        }),
+        installCustomTerrain: terrain => operation("installCustomTerrain", ["inSlot","toWorld"], o =>
+            call("installTerrain", worlds.get(o.toWorld), terrain.index, Number(o.inSlot ?? 0))),
         commandLine: true, checkGoCalled,
         getVersion: () => __version,
         get version() { return __version; },
@@ -67,14 +166,47 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
             if (!platform) throw new Error("Unknown map format " + (withId ?? withName));
             return platform;
         }),
-        getWorld: () => operation("getWorld", ["fromFile"], o => loadWorld(o.fromFile)),
+        getWorld: () => operation("getWorld", ["fromFile"], o => wrapWorld(call("getWorld", o.fromFile))),
         exportWorld: world => operation("exportWorld", ["toDirectory"], o => call("exportWorld", worlds.get(world), o.toDirectory)),
+        createWorld() {
+            let image;
+            const opts = {};
+            const builder = operation("createWorld", [], () => {
+                if (!image) throw new Error("heightMap not set");
+                const name = image.getName().replace(/\.[^.]*$/, "");
+                return wrapWorld(call("createWorld", image.index, name, opts));
+            });
+            builder.fromHeightMap = value => { image = value; return builder; };
+            builder.withMapFormat = format => { opts.platform = format.id; return builder; };
+            for (const key of ["scale", "withWaterLevel", "withLowerBuildLimit", "withUpperBuildLimit"]) {
+                builder[key] = value => { opts[key] = Number(value); return builder; };
+            }
+            for (const key of ["shift", "fromLevels", "toLevels"]) {
+                builder[key] = (a, b) => {
+                    if (key !== "shift" && opts[key]) throw new Error("Only one mapped range supported, for now");
+                    opts[key] = [Number(a), Number(b)];
+                    return builder;
+                };
+            }
+            return builder;
+        },
         getHeightMap() {
             let channel;
             const builder = operation("getHeightMap", ["fromFile"], o => {
                 const b = call("heightMap", o.fromFile, channel);
                 return Object.assign(b, {
                     getName: () => b.name,
+                    getClass: () => ({getDeclaredField(name) {
+                        if (name !== "image") throw new Error("Unknown field " + name);
+                        return {setAccessible() {}, get: map => map};
+                    }}),
+                    getRaster: () => ({getSamples(x,y,w,h,band,buf) {
+                        if (band !== 0) throw new Error("Only the height channel is available");
+                        buf ??= new Int32Array(w*h);
+                        for (let row = 0; row < h; row++)
+                            buf.set(call("samples", b.index, x, y+row, w), row*w);
+                        return buf;
+                    }}),
                     getWidth: () => b.width,
                     getHeight: (x, y) => x === undefined ? b.height : call("sample", b.index, Number(x), Number(y)),
                     getBitDepth: () => b.bitDepth,
@@ -102,7 +234,7 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
         },
         setInstance: config => call("selectConfig", config.index)
     };
-    const System = {getenv: key => call("getenv", key)};
+    const System = {getenv: key => call("getenv", key), gc: () => __gc()};
     const types = new Map([
         ["java.io.File", File],
         ["java.nio.file.Files", {readString: path => call("readString", path)}],
@@ -110,11 +242,23 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
         ["org.pepsoft.worldpainter.Configuration", Configuration],
         ["org.pepsoft.worldpainter.layers.Populate", {INSTANCE: populate}],
         // The native exporter constructs its per-seed mesa palette synchronously.
-        ["org.mcearthmaps.WorldPainterSupport", {prepareExport(d) {
+        ["org.mcearthmaps.WorldPainterSupport", {treeSlopeFilter(directory, x, y) {
+            const image = call("heightMap", directory + "/tree_slope_allowed.tif", null);
+            return {mask: [image.index, x, y]};
+        }, seed(d) {
+            if (d.getSeed() !== 326n) throw new Error("Unexpected terrain seed");
+            d.setMinecraftSeed(326);
+            this.prepareExport(d);
+        }, prepareExport(d) {
             if (!d) throw new Error("Missing export dimension");
         }}]
     ]);
-    globalThis.java = {lang: {System}, io: {File}};
+    globalThis.java = {lang: {System, Integer: {TYPE: "int"}, reflect: {Array: {
+        newInstance(type, n) {
+            if (type !== "int") throw new Error("Unsupported array type " + type);
+            return new Int32Array(n);
+        }
+    }}}, io: {File}};
     globalThis.Java = {type(name) {
         if (!types.has(name)) throw new Error("No native binding for " + name);
         return types.get(name);

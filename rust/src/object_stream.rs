@@ -86,15 +86,52 @@ pub struct Stream {
     pub(crate) material_noise: Mutex<HashMap<Handle, Arc<Mutex<crate::random::Random>>>>,
 }
 impl Stream {
-    pub fn read(input: impl Read) -> Result<Self> {
-        let mut stream = Self {
+    pub(crate) fn empty() -> Self {
+        Self {
             nodes: vec![Node::Null],
             roots: vec![],
             materials: Vec::new(),
             material_ids: HashMap::new(),
             migrated_ids: Mutex::default(),
             material_noise: Mutex::default(),
+        }
+    }
+
+    pub(crate) fn append_node(&mut self, node: Node) -> Handle {
+        let h = Handle(self.nodes.len());
+        self.nodes.push(node);
+        h
+    }
+
+    /// Script-created objects use the same arena as imported settings and layers.
+    pub(crate) fn object(&mut self, name: &str, fields: &[(&str, Field)]) -> Handle {
+        let class = self.append_node(Node::Descriptor(Descriptor {
+            name: name.into(),
+            version: 1,
+            flags: 2,
+            fields: Vec::new(),
+            parent: Handle::default(),
+        }));
+        self.append_node(Node::Object {
+            class,
+            fields: fields
+                .iter()
+                .map(|(k, v)| (Arc::from(*k), v.clone()))
+                .collect(),
+            annotations: Vec::new(),
+        })
+    }
+
+    pub(crate) fn set_field(&mut self, h: Handle, key: &str, value: Field) -> Result<()> {
+        let Node::Object { fields, .. } = &mut self.nodes[h.0] else {
+            return Err("expected object for field assignment".into());
         };
+        fields.insert(Arc::from(key), value);
+        Ok(())
+    }
+
+    pub fn read(input: impl Read) -> Result<Self> {
+        let mut stream = Self::empty();
         stream.roots = stream.read_part(input)?;
         Ok(stream)
     }
@@ -115,14 +152,23 @@ impl Stream {
         };
         let mut roots = Vec::new();
         let mut token = [0];
-        while parser.input.read(&mut token)? != 0 {
-            if token[0] == 0x79 {
-                parser.handles.clear();
-                continue;
+        let parsed = (|| -> Result<()> {
+            while parser.input.read(&mut token)? != 0 {
+                if token[0] == 0x79 {
+                    parser.handles.clear();
+                    continue;
+                }
+                roots.push(parser.content(token[0])?);
             }
-            roots.push(parser.content(token[0])?);
-        }
+            Ok(())
+        })();
+        // A script can catch an invalid layer or terrain and continue using
+        // the open world. Restore its arena on both success and failure.
         self.nodes = parser.nodes;
+        if let Err(e) = parsed {
+            self.nodes.truncate(start);
+            return Err(e);
+        }
         self.resolve_materials(start, &mut roots)?;
         Ok(roots)
     }

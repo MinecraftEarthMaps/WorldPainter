@@ -310,6 +310,9 @@ fn saved(s: &Stream, h: Handle) -> Result<Vec<Settings>> {
 // None means the dimension has no settings for Resources. An exporter
 // created solely for a painted tile still has its own platform defaults.
 pub(crate) fn configured_minimum(s: &Stream, source: Handle, settings: Handle) -> Option<u8> {
+    if let Some(level) = s.number(source, "importResourcesMinimumLevel") {
+        return Some(level.clamp(0, 15) as u8);
+    }
     let resources = s.string_field(source, "subsurfaceMaterial") == Some("RESOURCES");
     let saved = || s.int(settings, "minimumLevel", 8).clamp(0, 15) as u8;
     if s.legacy_world(source) {

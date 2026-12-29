@@ -8,8 +8,10 @@ use rquickjs::{
 };
 use std::{collections::BTreeMap, env, fs, path::Path};
 use wp_slope::anvil::Result;
+mod assets;
 mod bitmap;
 mod host;
+mod mapping;
 
 fn evaluate<'js>(ctx: Ctx<'js>, file: String) -> rquickjs::Result<Value<'js>> {
     let mut options = EvalOptions::default();
@@ -68,6 +70,7 @@ fn run() -> Result<()> {
         globals.set("params", ctx.json_parse(serde_json::to_string(&params)?)?)?;
         globals.set("__version", version)?;
         globals.set("__print", Func::from(|line: String| println!("{line}")))?;
+        globals.set("__gc", Func::from(|ctx: Ctx| ctx.run_gc()))?;
         globals.set("load", Func::from(evaluate))?;
         let mut host = host::Host::default();
         globals.set(
