@@ -63,8 +63,8 @@ impl FirstPassLayerExporter for Floating {
                 }
                 let (x, y) = (c.x * 16 + i, c.z * 16 + j);
                 let h = t.int_height(u, v);
-                let bottom = self.shape.bottom(d, x, y, h);
-                bottoms[(i + 16 * j) as usize] = bottom;
+                let (bottom, layer_bottom) = self.shape.bottoms(d, x, y, h);
+                bottoms[(i + 16 * j) as usize] = layer_bottom;
                 if t.bit(VOID, u, v) {
                     continue;
                 }

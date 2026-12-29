@@ -200,11 +200,20 @@ impl Shape {
             upper: upper > 0,
         })
     }
-    pub fn bottom(&self, d: &Dimension, x: i32, y: i32, h: i32) -> i32 {
+    /// FloatingLayerExporter uses a different minHeightField for first-pass
+    /// layers than for terrain. Both use the same edge interpolation.
+    pub fn bottoms(&self, d: &Dimension, x: i32, y: i32, h: i32) -> (i32, i32) {
         let f = self.custom.as_ref().unwrap();
         let (min, max) = f.build_limits();
         let low = min + i32::from(!f.bottomless);
-        let floor = self.floor.height(x, y, h, h).clamp(low, max - 1);
+        let floor = self.floor.height(x, y, h, h);
+        let layer_floor = match self.floor.mode {
+            Mode::Depth | Mode::Inverted => {
+                self.floor
+                    .height(x, y, d.int_height_at(x, y).unwrap_or(i32::MIN), h)
+            }
+            _ => floor,
+        };
         let distance = self.distance(d, x, y);
         let fraction = if self.roof.wall == 0 {
             1.
@@ -217,8 +226,8 @@ impl Shape {
             Edge::Rounded => fraction.sqrt(),
         };
         let noise = self.roof.variation(x, y) * m;
-        let base = if self.roof.mode == Mode::Fixed {
-            let mut edge = min as f32;
+        let fixed = if self.roof.mode == Mode::Fixed {
+            let mut edge = d.build_limits().0 as f32;
             if m < 1. {
                 crate::geometry::filled_circle(self.roof.wall.max(self.floor.wall), |a, b| {
                     let (u, v) = (x + a, y + b);
@@ -231,11 +240,17 @@ impl Shape {
                     }
                 });
             }
-            edge as f64 * (1. - m) + self.roof.level as f64 * m
+            Some(edge as f64 * (1. - m) + self.roof.level as f64 * m)
         } else {
-            (floor as f64 - m * self.roof.level as f64)
-                .clamp(self.roof.min as f64, self.roof.max as f64)
+            None
         };
-        ((base + noise).clamp(low as f64, (max - 1) as f64) + 0.5).floor() as i32
+        let bottom = |level: i32, lower: i32| {
+            let base = fixed.unwrap_or_else(|| {
+                (level.clamp(lower, max - 1) as f64 - m * self.roof.level as f64)
+                    .clamp(self.roof.min as f64, self.roof.max as f64)
+            });
+            ((base + noise).clamp(lower as f64, (max - 1) as f64) + 0.5).floor() as i32
+        };
+        (bottom(floor, low), bottom(layer_floor, min))
     }
 }
