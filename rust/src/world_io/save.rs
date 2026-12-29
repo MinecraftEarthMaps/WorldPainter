@@ -4,6 +4,7 @@ use super::*;
 use crate::{
     object_stream::{
         schema::Graph,
+        ArrayView,
         Field::{Float, Number, Ref},
     },
     perlin::PerlinNoise,
@@ -12,6 +13,33 @@ use flate2::{write::GzEncoder, Compression};
 use std::{collections::HashSet, io::Write};
 
 const MATERIALS: &str = "[Lorg.pepsoft.worldpainter.MixedMaterial;";
+/// A successful script save also discards empty buffers on the live tiles.
+/// No events or undo entries are generated for this housekeeping operation.
+#[derive(Default)]
+pub struct SaveCleanup(HashMap<Handle, Vec<(i32, i32, Layer)>>);
+impl SaveCleanup {
+    pub fn apply(self, world: &mut World2) {
+        for project in world.dimensions.values_mut() {
+            if let Some(empty) = self.0.get(&project.source) {
+                for &(x, y, layer) in empty {
+                    project.dimension.ensure_tile(x, y).clear_layer(layer);
+                }
+            }
+        }
+    }
+}
+#[derive(Default)]
+struct TilePayloads<'a> {
+    arrays: HashMap<Handle, ArrayView<'a>>,
+    cleanup: SaveCleanup,
+}
+impl<'a> TilePayloads<'a> {
+    fn array(&mut self, graph: &mut Graph, view: ArrayView<'a>) -> Result<Handle> {
+        let h = graph.array(view.kind(), Vec::new())?;
+        self.arrays.insert(h, view);
+        Ok(h)
+    }
+}
 impl Graph {
     fn point(&mut self, [x, y]: [i32; 2]) -> Result<Handle> {
         self.object(
@@ -32,16 +60,33 @@ impl Graph {
         }
         self.map(fields)
     }
-    fn tile(&mut self, t: &Tile, layers: &BTreeMap<Layer, Handle>) -> Result<Handle> {
+    fn tile<'a>(
+        &mut self,
+        t: &'a Tile,
+        layers: &BTreeMap<Layer, Handle>,
+        dimension: Handle,
+        payloads: &mut TilePayloads<'a>,
+        used: &mut std::collections::BTreeSet<Layer>,
+    ) -> Result<Handle> {
         let (min, max) = t.build_limits();
         let tall = max - min > 256;
-        let (height, water) = t.elevation_bytes();
-        let terrain = self.array(b'B', t.terrain_ordinals().to_vec())?;
-        let height = self.array(if tall { b'I' } else { b'S' }, height)?;
-        let water = self.array(if tall { b'S' } else { b'B' }, water)?;
+        let [height, water] = t.elevation_arrays();
+        let terrain = payloads.array(self, ArrayView::Bytes(t.terrain_ordinals()))?;
+        let height = payloads.array(self, height)?;
+        let water = payloads.array(self, water)?;
         let mut bits = vec![];
         let mut data = vec![];
         for (layer, bytes) in t.packed_layers() {
+            if layer.empty_buffer(bytes) {
+                payloads
+                    .cleanup
+                    .0
+                    .entry(dimension)
+                    .or_default()
+                    .push((t.x, t.y, layer));
+                continue;
+            }
+            used.insert(layer);
             let key = match layer.id {
                 LayerId::Project(_) => *layers.get(&layer).ok_or("missing custom layer")?,
                 LayerId::Builtin(name) => {
@@ -57,17 +102,13 @@ impl Graph {
             };
             match layer.size {
                 DataSize::Bit | DataSize::BitPerChunk => {
-                    let mut words = bytes.to_vec();
-                    for word in words.chunks_exact_mut(8) {
-                        word.reverse();
-                    }
-                    let array = self.array(b'J', words)?;
+                    let array = payloads.array(self, ArrayView::BitSet(bytes))?;
                     bits.push((
                         key,
                         self.object("java.util.BitSet", &[("bits", Ref(array))])?,
                     ));
                 }
-                _ => data.push((key, self.array(b'B', bytes.to_vec())?)),
+                _ => data.push((key, payloads.array(self, ArrayView::Bytes(bytes))?)),
             }
         }
         let data = self.map(data)?;
@@ -180,10 +221,11 @@ impl Graph {
 }
 
 impl Graph {
-    fn dimension(
+    fn dimension<'a>(
         &mut self,
         world: Handle,
-        p: &ProjectDimension,
+        p: &'a ProjectDimension,
+        payloads: &mut TilePayloads<'a>,
         spawn: Handle,
         layers: &BTreeMap<Layer, Handle>,
     ) -> Result<Handle> {
@@ -199,9 +241,8 @@ impl Graph {
             hx = hx.max(t.x);
             ly = ly.min(t.y);
             hy = hy.max(t.y);
-            used.extend(t.layers());
             let position = self.point([t.x, t.y])?;
-            tiles.push((position, self.tile(t, layers)?));
+            tiles.push((position, self.tile(t, layers, h, payloads, &mut used)?));
         }
         let tiles = self.map(tiles)?;
         for (k, v) in [
@@ -342,8 +383,18 @@ impl World2 {
         &self,
         out: impl Write,
         history: Option<&[serde_json::Value]>,
-        mut material: Option<&mut dyn FnMut(usize) -> Result<Option<Vec<u8>>>>,
+        material: Option<&mut dyn FnMut(usize) -> Result<Option<Vec<u8>>>>,
     ) -> Result<()> {
+        self.save_with_cleanup(out, history, material).map(drop)
+    }
+    /// Apply the returned cleanup to this world immediately after publication,
+    /// before handing control back to the script.
+    pub fn save_with_cleanup(
+        &self,
+        out: impl Write,
+        history: Option<&[serde_json::Value]>,
+        mut material: Option<&mut dyn FnMut(usize) -> Result<Option<Vec<u8>>>>,
+    ) -> Result<SaveCleanup> {
         self.check_factory_save()?;
         let source = self.source;
         if self.stream.legacy_world(source) {
@@ -412,9 +463,10 @@ impl World2 {
                 .s
                 .set_field(source, "mixedMaterials", Ref(materials))?;
         }
+        let mut payloads = TilePayloads::default();
         let mut anchors = vec![];
         for p in self.dimensions.values() {
-            let anchor = graph.dimension(source, p, spawn, &layers)?;
+            let anchor = graph.dimension(source, p, &mut payloads, spawn, &layers)?;
             anchors.push((anchor, p.source));
         }
         if graph.s.int(source, "wpVersion", 0) >= 10 {
@@ -469,9 +521,11 @@ impl World2 {
             }
         }
         let mut gzip = GzEncoder::new(out, Compression::default());
-        graph.s.write_part(&mut gzip, &roots)?;
+        graph
+            .s
+            .write_with_arrays(&mut gzip, &roots, &payloads.arrays)?;
         gzip.finish()?;
-        Ok(())
+        Ok(payloads.cleanup)
     }
 }
 

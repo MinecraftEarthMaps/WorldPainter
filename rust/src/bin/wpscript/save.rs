@@ -7,7 +7,10 @@ use std::{
     path::Path,
 };
 use tempfile::NamedTempFile;
-use wp_slope::{anvil::Result, world_io::World2};
+use wp_slope::{
+    anvil::Result,
+    world_io::{SaveCleanup, World2},
+};
 
 pub fn save(
     world: &World2,
@@ -15,7 +18,7 @@ pub fn save(
     backups: usize,
     history: Option<&[serde_json::Value]>,
     mut material: impl FnMut(usize) -> Result<Option<Vec<u8>>>,
-) -> Result<()> {
+) -> Result<SaveCleanup> {
     let path = Path::new(file);
     let dir = path
         .parent()
@@ -39,9 +42,10 @@ pub fn save(
         Err(e) => return Err(e.into()),
     };
     let mut tmp = NamedTempFile::new_in(dir)?;
+    let cleanup;
     {
         let mut out = BufWriter::new(tmp.as_file_mut());
-        world.save_with_script_state(&mut out, history, Some(&mut material))?;
+        cleanup = world.save_with_cleanup(&mut out, history, Some(&mut material))?;
         out.flush()?;
     }
     if let Some(m) = &existing {
@@ -64,5 +68,5 @@ pub fn save(
         previous.persist(backup(1))?;
     }
     tmp.persist(path)?;
-    Ok(())
+    Ok(cleanup)
 }

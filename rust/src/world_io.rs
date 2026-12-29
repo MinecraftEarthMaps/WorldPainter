@@ -7,11 +7,12 @@ pub mod generator;
 mod history;
 pub mod import;
 pub mod import_theme;
-pub mod undo;
 mod layer_settings;
 pub mod platform;
 mod properties;
 mod save;
+pub mod undo;
+pub use save::SaveCleanup;
 pub mod scaling;
 pub mod script_combined;
 pub mod script_custom;
@@ -214,24 +215,28 @@ fn read_tile(
         return Err("invalid tile dimensions".into());
     }
     let base = s.int(h, "minHeight", min);
-    for (i, &ordinal) in terrain.iter().enumerate() {
-        let (u, v) = (i % SIZE, i / SIZE);
-        let (raw, level) = if tall {
-            (
-                i32::from_be_bytes(height[4 * i..4 * i + 4].try_into()?),
-                u16::from_be_bytes(water[2 * i..2 * i + 2].try_into()?) as i32,
-            )
-        } else {
-            (
-                u16::from_be_bytes(height[2 * i..2 * i + 2].try_into()?) as i32,
-                water[i] as i32,
-            )
-        };
+    tile.read_terrain(terrain);
+    if base == min && s.int(h, "maxHeight", 0) == max && tall == (max - min > 256) {
+        tile.read_raw_elevations(height, water);
+    } else {
         let delta = i64::from(base) - i64::from(min);
-        let raw = (i64::from(raw) + delta * 256).clamp(0, i64::from(max - min) * 256 - 1);
-        tile.set_raw_height(u, v, raw as i32);
-        tile.set_water_level(u, v, base.saturating_add(level).clamp(min, max - 1));
-        tile.set_terrain(u, v, ordinal);
+        for i in 0..AREA {
+            let (u, v) = (i % SIZE, i / SIZE);
+            let (raw, level) = if tall {
+                (
+                    i32::from_be_bytes(height[4 * i..4 * i + 4].try_into()?),
+                    u16::from_be_bytes(water[2 * i..2 * i + 2].try_into()?) as i32,
+                )
+            } else {
+                (
+                    u16::from_be_bytes(height[2 * i..2 * i + 2].try_into()?) as i32,
+                    water[i] as i32,
+                )
+            };
+            let raw = (i64::from(raw) + delta * 256).clamp(0, i64::from(max - min) * 256 - 1);
+            tile.set_raw_height(u, v, raw as i32);
+            tile.set_water_level(u, v, base.saturating_add(level).clamp(min, max - 1));
+        }
     }
     for (key, value) in s.entries(s.reference(h, "layerData"))? {
         let Node::PrimitiveArray(b'B', data, _) = s.node(value) else {

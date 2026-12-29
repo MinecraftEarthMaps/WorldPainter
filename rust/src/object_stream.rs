@@ -5,6 +5,7 @@ mod collections;
 pub(crate) mod attributes;
 pub(crate) mod schema;
 mod writer;
+pub(crate) use writer::ArrayView;
 use crate::anvil::Result;
 use std::{
     collections::{BTreeMap, HashMap},

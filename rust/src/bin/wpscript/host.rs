@@ -1654,9 +1654,10 @@ impl Host {
                 .ok_or("unknown world")?
                 .script_history()?)),
             "saveWorld" => {
-                let w = self.worlds.get(index(&a[1])?).ok_or("unknown world")?;
+                let wi = index(&a[1])?;
+                let w = self.worlds.get(wi).ok_or("unknown world")?;
                 w.check_factory_save()?;
-                super::save::save(
+                let cleanup = super::save::save(
                     w,
                     string(&a[2])?,
                     index(&a[5])?,
@@ -1668,6 +1669,7 @@ impl Host {
                             .transpose()
                     },
                 )?;
+                cleanup.apply(&mut self.worlds[wi]);
                 Ok(Value::Null)
             }
             "platformExportDirectory" => {

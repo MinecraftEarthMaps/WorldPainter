@@ -45,13 +45,28 @@ impl Layer {
             default,
         }
     }
-    fn storage(self) -> Vec<u8> {
+    fn default_byte(self) -> u8 {
         match self.size {
-            DataSize::Bit => vec![0; AREA / 8],
-            DataSize::BitPerChunk => vec![0; AREA / 256 / 8],
-            DataSize::Nibble => vec![self.default * 17; AREA / 2],
-            DataSize::Byte => vec![self.default; AREA],
+            DataSize::Bit | DataSize::BitPerChunk => 0,
+            DataSize::Nibble => self.default << 4 | self.default,
+            DataSize::Byte => self.default,
         }
+    }
+    // Tile.prepareForSaving compares both nibbles of a packed byte.
+    pub(crate) fn empty_buffer(self, bytes: &[u8]) -> bool {
+        let default = self.default_byte();
+        bytes.iter().all(|&b| b == default)
+    }
+    fn storage_len(self) -> usize {
+        match self.size {
+            DataSize::Bit => AREA / 8,
+            DataSize::BitPerChunk => AREA / 256 / 8,
+            DataSize::Nibble => AREA / 2,
+            DataSize::Byte => AREA,
+        }
+    }
+    fn storage(self) -> Vec<u8> {
+        vec![self.default_byte(); self.storage_len()]
     }
     fn address(self, x: usize, y: usize) -> (usize, usize, u8) {
         let i = index(x, y);
@@ -255,16 +270,35 @@ impl Tile {
             .iter()
             .map(|(&key, data)| (key, data.as_slice()))
     }
-    pub(crate) fn elevation_bytes(&self) -> (Vec<u8>, Vec<u8>) {
+    /// Tile.readObject leaves the raw buffers intact. The caller validates
+    /// array lengths and handles legacy build limit conversions separately.
+    pub(crate) fn read_raw_elevations(&mut self, heights: &[u8], levels: &[u8]) {
+        fn read_shorts(dst: &mut [u16], src: &[u8]) {
+            for (n, bytes) in dst.iter_mut().zip(src.chunks_exact(2)) {
+                *n = u16::from_be_bytes([bytes[0], bytes[1]]);
+            }
+        }
+        match &mut self.elevations {
+            Elevations::Standard { height, water } => {
+                read_shorts(height, heights);
+                water.copy_from_slice(levels);
+            }
+            Elevations::Tall { height, water } => {
+                for (n, bytes) in height.iter_mut().zip(heights.chunks_exact(4)) {
+                    *n = i32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+                }
+                read_shorts(water, levels);
+            }
+        }
+    }
+    pub(crate) fn read_terrain(&mut self, ordinals: &[u8]) {
+        self.terrain.copy_from_slice(ordinals);
+    }
+    pub(crate) fn elevation_arrays(&self) -> [crate::object_stream::ArrayView<'_>; 2] {
+        use crate::object_stream::ArrayView::*;
         match &self.elevations {
-            Elevations::Standard { height, water } => (
-                height.iter().flat_map(|n| n.to_be_bytes()).collect(),
-                water.clone(),
-            ),
-            Elevations::Tall { height, water } => (
-                height.iter().flat_map(|n| n.to_be_bytes()).collect(),
-                water.iter().flat_map(|n| n.to_be_bytes()).collect(),
-            ),
+            Elevations::Standard { height, water } => [Shorts(height), Bytes(water)],
+            Elevations::Tall { height, water } => [Ints(height), Shorts(water)],
         }
     }
     pub fn layers(&self) -> impl Iterator<Item = Layer> + '_ {
@@ -275,7 +309,7 @@ impl Tile {
         layer: Layer,
         mut data: Vec<u8>,
     ) -> crate::anvil::Result<()> {
-        let len = layer.storage().len();
+        let len = layer.storage_len();
         if matches!(layer.size, DataSize::Bit | DataSize::BitPerChunk) {
             // BitSet omits trailing zero words, but can retain unused capacity.
             if data
@@ -369,11 +403,7 @@ impl Tile {
                         continue;
                     }
                     let width = data.len() / SIZE / 8;
-                    let default = if key.size == DataSize::Nibble {
-                        key.default * 17
-                    } else {
-                        key.default
-                    };
+                    let default = key.default_byte();
                     for row in y..y + 16 {
                         let start = key.address(x, row).0;
                         let bytes = start..start + width;

@@ -256,6 +256,13 @@ per-block `NotPresentBlock` mask and preserve the chunk-level `NotPresent`
 flags. The helper follows WPCore's unsupported-operation behavior for the
 `SMOOTH` floating bottom shape.
 
+Project saves stream terrain and layer bytes from the tiles. Height, water
+and bit-set arrays reuse a conversion buffer for Java byte order. Following
+`Tile.prepareForSaving()`, a successful script save drops empty bit sets and
+layers containing only their default values, including automatic biome 255.
+The cleanup leaves the custom layer palette and undo history intact. Reloading
+tiles with matching build limits preserves raw elevation and water buffers.
+
 The preview bindings support detail tiles, ARGB image buffers, bilinear and
 bicubic scaling and PNG output. They implement a subset of Java2D. Pixel equivalence with
 WorldPainter has not been verified.

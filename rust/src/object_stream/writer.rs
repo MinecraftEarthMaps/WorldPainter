@@ -5,7 +5,55 @@
 use super::*;
 use std::io::Write;
 
+/// Primitive array data borrowed from live tiles while a project is saved.
+/// The graph holds ordinary array handles so references and class descriptors
+/// keep ObjectOutputStream order. Only the payload is supplied at write time.
+#[derive(Clone, Copy)]
+pub(crate) enum ArrayView<'a> {
+    Bytes(&'a [u8]),
+    Shorts(&'a [u16]),
+    Ints(&'a [i32]),
+    BitSet(&'a [u8]),
+}
+impl ArrayView<'_> {
+    pub(crate) fn kind(self) -> u8 {
+        match self {
+            Self::Bytes(_) => b'B',
+            Self::Shorts(_) => b'S',
+            Self::Ints(_) => b'I',
+            Self::BitSet(_) => b'J',
+        }
+    }
+    fn write(self, out: &mut impl Write, scratch: &mut Vec<u8>) -> Result<()> {
+        scratch.clear();
+        match self {
+            Self::Bytes(bytes) => return Ok(out.write_all(bytes)?),
+            Self::Shorts(values) => scratch.extend(values.iter().flat_map(|n| n.to_be_bytes())),
+            Self::Ints(values) => scratch.extend(values.iter().flat_map(|n| n.to_be_bytes())),
+            Self::BitSet(bytes) => {
+                scratch.extend_from_slice(bytes);
+                for word in scratch.chunks_exact_mut(8) {
+                    word.reverse();
+                }
+            }
+        }
+        out.write_all(scratch)?;
+        Ok(())
+    }
+    fn len(self) -> Result<usize> {
+        match self {
+            Self::Bytes(v) => Ok(v.len()),
+            Self::Shorts(v) => Ok(v.len()),
+            Self::Ints(v) => Ok(v.len()),
+            Self::BitSet(v) if v.len() % 8 == 0 => Ok(v.len() / 8),
+            Self::BitSet(_) => Err("partial BitSet word".into()),
+        }
+    }
+}
+
 struct Writer<'a, W> {
+    arrays: &'a HashMap<Handle, ArrayView<'a>>,
+    scratch: Vec<u8>,
     arena: &'a Stream,
     out: W,
     handles: HashMap<Handle, u32>,
@@ -13,10 +61,21 @@ struct Writer<'a, W> {
 impl Stream {
     /// Write a Java stream from the supplied roots. The caller controls
     /// compression and must publish the destination only after success.
-    pub fn write_part(&self, mut out: impl Write, roots: &[Handle]) -> Result<()> {
+    pub fn write_part(&self, out: impl Write, roots: &[Handle]) -> Result<()> {
+        self.write_with_arrays(out, roots, &HashMap::new())
+    }
+
+    pub(crate) fn write_with_arrays(
+        &self,
+        mut out: impl Write,
+        roots: &[Handle],
+        arrays: &HashMap<Handle, ArrayView<'_>>,
+    ) -> Result<()> {
         out.write_all(&[0xac, 0xed, 0, 5])?;
         let mut writer = Writer {
             arena: self,
+            arrays,
+            scratch: Vec::new(),
             out,
             handles: HashMap::new(),
         };
@@ -115,6 +174,13 @@ impl<W: Write> Writer<'_, W> {
             }
             Node::PrimitiveArray(code, data, class) => {
                 self.header(0x75, h, *class, depth)?;
+                if let Some(&view) = self.arrays.get(&h) {
+                    if view.kind() != *code || !data.is_empty() {
+                        return Err("invalid borrowed primitive array".into());
+                    }
+                    self.count(view.len()?)?;
+                    return view.write(&mut self.out, &mut self.scratch);
+                }
                 let unit = width(*code)?;
                 if data.len() % unit != 0 {
                     return Err("partial primitive array element".into());
