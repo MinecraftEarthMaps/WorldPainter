@@ -226,6 +226,7 @@ impl World2 {
                 d,
                 &mut palette,
             )?);
+            let post = crate::post_process::PostProcessor::load(s, h);
             let properties = crate::lighting::BlockPropertiesCalculator::load(s, h);
             let stats = export_regions(
                 &mut factory,
@@ -233,6 +234,7 @@ impl World2 {
                 &mut palette,
                 &mut second_pass,
                 |region, p| {
+                    post.apply(region, p)?;
                     properties.calculate(region, p)?;
                     writer.write_region(&dir, region, p, time.as_secs() as u32)
                 },

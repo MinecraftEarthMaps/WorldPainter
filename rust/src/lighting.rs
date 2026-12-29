@@ -16,7 +16,6 @@ pub struct BlockPropertiesCalculator {
     block: bool,
     distance: bool,
     remove: bool,
-    persistent: bool,
 }
 impl BlockPropertiesCalculator {
     pub fn load(s: &Stream, dimension: Handle) -> Self {
@@ -27,11 +26,10 @@ impl BlockPropertiesCalculator {
             block: calculate("calculateBlockLight"),
             distance: calculate("calculateLeafDistance"),
             remove: s.int(h, "removeFloatingLeaves", 0) != 0,
-            persistent: s.int(h, "makeAllLeavesPersistent", 0) != 0,
         }
     }
     pub fn calculate(&self, r: &mut Region, p: &mut NamedPalette) -> Result<()> {
-        if self.distance || self.persistent {
+        if self.distance {
             self.leaves(r, p)?;
         }
         if self.sky || self.block {
@@ -81,17 +79,11 @@ impl BlockPropertiesCalculator {
             let new = if let Some(&v) = cache.get(&(id, d)) {
                 v
             } else {
-                let mut v = id;
-                if self.persistent {
-                    v = p.with_property(v, "persistent", "true")?;
-                }
-                if self.distance {
-                    v = if self.remove && d > 6 && !p.state(v).contains("persistent=true") {
-                        p.materials().air
-                    } else {
-                        p.with_property(v, "distance", &d.to_string())?
-                    };
-                }
+                let v = if self.remove && d > 6 && !p.state(id).contains("persistent=true") {
+                    p.materials().air
+                } else {
+                    p.with_property(id, "distance", &d.to_string())?
+                };
                 cache.insert((id, d), v);
                 v
             };
@@ -143,14 +135,9 @@ impl BlockPropertiesCalculator {
                     let at = base + j + 1;
                     let props = p.properties(id);
                     let water = p.name(id) == "water";
-                    let wet = props.watery
-                        || p.state(id).contains("waterlogged=true")
-                        || (water
-                            && (!p.state(id).contains("level=")
-                                || p.state(id).contains("level=0")));
                     let loss = if props.opacity == 15 {
                         15
-                    } else if wet {
+                    } else if props.contains_water {
                         1
                     } else {
                         props.opacity

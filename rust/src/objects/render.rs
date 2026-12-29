@@ -30,13 +30,6 @@ fn connects(p: &NamedPalette, a: MaterialId, b: MaterialId) -> bool {
     (connecting(a) || connecting(b) || a == "cobblestone_wall" || b == "cobblestone_wall")
         && (a == b || first.opacity == 15 || second.opacity == 15)
 }
-fn water(p: &NamedPalette, id: MaterialId) -> bool {
-    let state = p.state(id);
-    p.properties(id).watery
-        || state.contains("waterlogged=true")
-        || (p.name(id) == "water" && (!state.contains("level=") || state.contains("level=0")))
-}
-
 #[derive(Clone, Copy)]
 pub struct Placement {
     pub anchor: Point,
@@ -121,7 +114,7 @@ impl Renderer<'_> {
     }
     fn write(&mut self, o: &Object, [x, y, z]: Point, mut id: MaterialId) -> Result<()> {
         let old = self.id([x, y, z]);
-        let wet = water(self.p, old);
+        let wet = self.p.properties(old).contains_water;
         let leaf = self.p.properties(id).leaf;
         if leaf && o.attr("leafDecay", 1) != 1 {
             id = self.p.with_property(
@@ -147,7 +140,7 @@ impl Renderer<'_> {
                 .with_property(id, "waterlogged", if wet { "true" } else { "false" })?;
         }
         let props = self.p.properties(id);
-        if props.very_insubstantial && wet && !water(self.p, id) && !props.empty {
+        if props.very_insubstantial && wet && !props.contains_water && !props.empty {
             return Ok(());
         }
         let connector = connecting(self.p.name(id));

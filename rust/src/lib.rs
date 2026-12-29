@@ -54,6 +54,7 @@ pub mod mixed_material;
 pub mod object_stream;
 pub mod objects;
 pub mod perlin;
+pub mod post_process;
 pub mod resources;
 pub mod terrain;
 pub mod tile;

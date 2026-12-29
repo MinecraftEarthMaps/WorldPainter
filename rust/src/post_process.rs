@@ -1,0 +1,311 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Java1_15PostProcessor and the block and fluid drop rules of PostProcessor.
+use crate::{
+    anvil::Result,
+    chunk_factory::{MaterialId, TerrainPalette},
+    export::Region,
+    materials::{legacy_state, NamedPalette},
+    object_stream::{Handle, Stream},
+};
+
+#[derive(Clone, Copy, PartialEq)]
+enum FloatMode {
+    Leave,
+    Drop,
+    Support,
+}
+pub struct PostProcessor {
+    sand: FloatMode,
+    gravel: FloatMode,
+    cement: FloatMode,
+    water: FloatMode,
+    lava: FloatMode,
+    persistent: bool,
+    leave_plants: bool,
+}
+fn large(name: &str) -> bool {
+    matches!(
+        name,
+        "sunflower" | "lilac" | "tall_grass" | "large_fern" | "rose_bush" | "peony"
+    )
+}
+fn valid_plant(p: &NamedPalette, below: MaterialId, id: MaterialId, above: MaterialId) -> bool {
+    let (name, base) = (p.name(id), p.name(below));
+    let ground = p.properties(below);
+    let natural = !ground.very_insubstantial && ground.opacity == 15 && ground.natural;
+    let dirt = matches!(
+        base,
+        "grass_block" | "dirt" | "coarse_dirt" | "podzol" | "rooted_dirt" | "moss_block" | "mud"
+    );
+    let soil = dirt || base == "farmland";
+    if !base.contains(':') {
+        let supported = match name {
+            "dead_bush" => {
+                dirt || matches!(base, "sand" | "red_sand" | "terracotta")
+                    || base.ends_with("_terracotta")
+            }
+            "grass" | "fern" | "dandelion" | "poppy" | "blue_orchid" | "allium" | "azure_bluet"
+            | "red_tulip" | "orange_tulip" | "white_tulip" | "pink_tulip" | "oxeye_daisy"
+            | "cornflower" | "lily_of_the_valley" | "wither_rose" | "sweet_berry_bush" => soil,
+            "red_mushroom" | "brown_mushroom" => matches!(
+                base,
+                "grass_block"
+                    | "dirt"
+                    | "podzol"
+                    | "coarse_dirt"
+                    | "mycelium"
+                    | "stone"
+                    | "granite"
+                    | "diorite"
+                    | "andesite"
+            ),
+            "wheat" => base == "farmland",
+            n if large(n) => !p.state(id).contains("half=lower") || soil,
+            "cactus" => matches!(base, "sand" | "red_sand" | "cactus"),
+            "sugar_cane" => dirt || matches!(base, "sand" | "red_sand" | "sugar_cane"),
+            "nether_wart" => base == "soul_sand",
+            "chorus_flower" | "chorus_plant" => matches!(base, "end_stone" | "chorus_plant"),
+            "kelp" | "kelp_plant" | "tall_seagrass" => {
+                natural || matches!(base, "kelp" | "kelp_plant" | "tall_seagrass")
+            }
+            "seagrass" | "sea_pickle" => natural,
+            n if n
+                .trim_start_matches("dead_")
+                .split_once('_')
+                .is_some_and(|(kind, suffix)| {
+                    matches!(kind, "tube" | "brain" | "bubble" | "fire" | "horn")
+                        && matches!(suffix, "coral" | "coral_fan")
+                }) =>
+            {
+                natural
+            }
+            "lily_pad" => ground.contains_water,
+            _ => true,
+        };
+        if !supported {
+            return false;
+        }
+    }
+    let state = p.state(id);
+    if p.properties(id).vegetation && state.contains("half=") {
+        if state.contains("half=upper") {
+            return base == name && p.state(below).contains("half=lower");
+        }
+        let young = name == "pitcher_crop"
+            && state
+                .split(['[', ',', ']'])
+                .any(|v| matches!(v, "age=0" | "age=1" | "age=2"));
+        return young || (p.name(above) == name && p.state(above).contains("half=upper"));
+    }
+    true
+}
+fn drop_block(col: &mut [MaterialId], i: usize, p: &NamedPalette) {
+    let air = p.materials().air;
+    if i == 0 {
+        col[i] = air;
+        return;
+    }
+    let mut floor = i - 1;
+    while floor > 0 {
+        let id = col[floor];
+        if p.properties(id).insubstantial {
+            col[floor] = air;
+        } else if !matches!(p.name(id), "air" | "water" | "lava") {
+            break;
+        }
+        floor -= 1;
+    }
+    if floor + 1 < i {
+        col[floor + 1] = col[i];
+        col[i] = air;
+    }
+}
+fn drop_fluid(
+    col: &mut [MaterialId],
+    i: usize,
+    p: &mut NamedPalette,
+    mode: FloatMode,
+) -> Result<()> {
+    if mode == FloatMode::Support {
+        return Err("WorldPainter does not support the SUPPORT mode for fluids".into());
+    }
+    if mode != FloatMode::Drop || i < 2 {
+        return Ok(());
+    }
+    let lava = p.properties(col[i]).lava;
+    let fluid = if lava { "lava" } else { "water" };
+    let falling = p.intern(&if lava {
+        legacy_state(11, 10)
+    } else {
+        legacy_state(9, 9)
+    })?;
+    let mut floor = i - 1;
+    while floor > 0 {
+        let old = col[floor];
+        let info = p.properties(old);
+        if !(info.empty || info.insubstantial && p.name(old) != fluid) {
+            break;
+        }
+        col[floor] = falling;
+        floor -= 1;
+    }
+    if floor + 1 < i && matches!(p.name(col[floor]), "grass_block" | "mycelium" | "farmland") {
+        col[floor] = p.intern("dirt")?;
+    }
+    Ok(())
+}
+fn sides(x: i32, y: i32) -> [(i32, i32); 4] {
+    [
+        (x.wrapping_sub(1), y),
+        (x.wrapping_add(1), y),
+        (x, y.wrapping_sub(1)),
+        (x, y.wrapping_add(1)),
+    ]
+}
+impl PostProcessor {
+    pub fn load(s: &Stream, dimension: Handle) -> Self {
+        let h = s.reference(dimension, "exportSettings");
+        let mode = |key, default| match s.string_field(h, key) {
+            Some("DROP") => FloatMode::Drop,
+            Some("SUPPORT") => FloatMode::Support,
+            Some("LEAVE_FLOATING") => FloatMode::Leave,
+            _ => default,
+        };
+        Self {
+            sand: mode("sandMode", FloatMode::Leave),
+            gravel: mode("gravelMode", FloatMode::Leave),
+            cement: mode("cementMode", FloatMode::Leave),
+            water: mode("waterMode", FloatMode::Drop),
+            lava: mode("lavaMode", FloatMode::Drop),
+            persistent: s.int(h, "makeAllLeavesPersistent", 0) != 0,
+            leave_plants: s.int(h, "leavePlants", 0) != 0,
+        }
+    }
+    pub fn apply(&self, r: &mut Region, p: &mut NamedPalette) -> Result<()> {
+        let keys: Vec<_> = r
+            .chunks
+            .keys()
+            .copied()
+            .filter(|&(cx, cy)| r.owns(cx, cy))
+            .collect();
+        for key in keys {
+            let min = r.chunks[&key].min;
+            for i in 0..256 {
+                let (x, y) = (key.0 * 16 + i % 16, key.1 * 16 + i / 16);
+                let mut col =
+                    std::mem::take(&mut r.chunks.get_mut(&key).unwrap().columns[i as usize]);
+                let result = self.column(r, p, &mut col, x, y, min);
+                r.chunks.get_mut(&key).unwrap().columns[i as usize] = col;
+                result?;
+            }
+        }
+        Ok(())
+    }
+    fn column(
+        &self,
+        r: &Region,
+        p: &mut NamedPalette,
+        col: &mut [MaterialId],
+        x: i32,
+        y: i32,
+        min: i32,
+    ) -> Result<()> {
+        let ids = p.materials();
+        let Some(top) = col.iter().rposition(|&v| v != ids.air) else {
+            return Ok(());
+        };
+        let mut below = ids.air;
+        for i in 0..=top {
+            let mut id = col[i];
+            let above = col.get(i + 1).copied().unwrap_or(ids.air);
+            let info = p.properties(id);
+            let base = p.name(below);
+            if matches!(
+                base,
+                "grass_block" | "mycelium" | "farmland" | "dirt_path" | "grass_path"
+            ) && (info.contains_water || p.name(id) == "ice" || info.opacity == 15)
+            {
+                below = p.intern("dirt")?;
+                col[i - 1] = below;
+            } else if matches!(base, "warped_nylium" | "crimson_nylium") && info.opacity == 15 {
+                below = p.intern("netherrack")?;
+                col[i - 1] = below;
+            } else if self.persistent && info.leaf && !p.state(id).contains("persistent=true") {
+                id = p.with_property(id, "persistent", "true")?;
+            }
+            if let Some(snowy) = p.properties(below).snowy {
+                let covered = matches!(p.name(id), "snow" | "snow_block" | "powder_snow");
+                if covered != snowy {
+                    below =
+                        p.with_property(below, "snowy", if covered { "true" } else { "false" })?;
+                    col[i - 1] = below;
+                }
+            }
+            if large(p.name(id)) && p.state(id).contains("half=upper") && large(p.name(below)) {
+                id = p.with_property(below, "half", "upper")?;
+            }
+            let ground = p.properties(below);
+            let name = p.name(id);
+            let float = match name {
+                "sand" | "red_sand" => self.sand,
+                "gravel" => self.gravel,
+                n if !n.contains(':') && n.ends_with("_concrete_powder") => self.cement,
+                _ => FloatMode::Leave,
+            };
+            if ground.very_insubstantial && float != FloatMode::Leave {
+                if float == FloatMode::Drop {
+                    drop_block(col, i, p);
+                    below = ids.air;
+                    continue;
+                }
+                id = p.intern(match name {
+                    "sand" => "sandstone",
+                    "red_sand" => "red_sandstone",
+                    _ => "stone",
+                })?;
+            } else if name == "lava" && ground.very_insubstantial && !ground.lava {
+                drop_fluid(col, i, p, self.lava)?;
+            } else if (name == "snow"
+                && (ground.empty || matches!(p.name(below), "ice" | "snow" | "packed_ice")))
+                || (name == "fire"
+                    && ground.empty
+                    && p.properties(above).empty
+                    && sides(x, y).into_iter().all(|(a, b)| {
+                        r.block(a, b, min + i as i32)
+                            .is_none_or(|v| p.properties(v).empty)
+                    }))
+            {
+                id = ids.air;
+            }
+            if !self.leave_plants
+                && (p.properties(id).vegetation
+                    || matches!(
+                        p.name(id),
+                        "grass"
+                            | "lily_pad"
+                            | "chorus_plant"
+                            | "chorus_flower"
+                            | "sea_pickle"
+                            | "red_mushroom"
+                            | "brown_mushroom"
+                    ))
+                && !valid_plant(p, below, id, above)
+            {
+                id = if p.properties(id).contains_water {
+                    ids.water
+                } else {
+                    ids.air
+                };
+            }
+            col[i] = id;
+            if p.properties(id).contains_water
+                && ground.very_insubstantial
+                && !ground.contains_water
+            {
+                drop_fluid(col, i, p, self.water)?;
+            }
+            below = id;
+        }
+        Ok(())
+    }
+}

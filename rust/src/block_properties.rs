@@ -19,6 +19,10 @@ pub struct Properties {
     pub block_light: u8,
     pub natural: bool,
     pub watery: bool,
+    pub contains_water: bool,
+    pub any_water: bool,
+    pub lava: bool,
+    pub snowy: Option<bool>,
 }
 type Specs = HashMap<&'static str, Vec<(&'static str, Properties)>>;
 fn specs() -> &'static Specs {
@@ -105,6 +109,13 @@ impl Properties {
                     ..Default::default()
                 }
             });
+        let has = |value: &str| props.split(',').any(|v| v == value);
+        p.contains_water = p.watery
+            || has("waterlogged=true")
+            || (name == "water" && (!props.contains("level=") || has("level=0")));
+        p.any_water = p.contains_water || name == "water";
+        p.lava = name == "lava";
+        p.snowy = props.contains("snowy=").then(|| has("snowy=true"));
         p.air = matches!(name, "air" | "cave_air" | "void_air");
         p.empty = p.air || name == "light";
         p.leaf = simple.ends_with("_leaves");
