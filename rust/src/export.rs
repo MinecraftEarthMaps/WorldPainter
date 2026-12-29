@@ -67,6 +67,10 @@ pub trait SecondPassLayerExporter {
     fn finish(&mut self, _: &Dimension, _: &mut Region, _: &mut NamedPalette) -> Result<()> {
         Ok(())
     }
+    fn defers_objects(&self) -> bool {
+        false
+    }
+    fn take_objects(&mut self, _: &mut Vec<crate::objects::layer::ObjectFixup>) {}
     fn discard_fixups(&mut self) {}
     fn after_fixups(&mut self, _: &Dimension, _: &mut Region, _: &mut NamedPalette) -> Result<()> {
         Ok(())

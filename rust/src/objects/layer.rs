@@ -15,7 +15,7 @@ use crate::{
     tile::{Layer, FLOOD_WITH_LAVA},
     world_io::World2,
 };
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 pub struct Bo2LayerExporter {
     layer: Layer,
@@ -24,7 +24,7 @@ pub struct Bo2LayerExporter {
     density: i32,
     grid: [i32; 2],
     displacement: i32,
-    objects: Vec<Object>,
+    objects: Vec<Arc<Object>>,
     weights: Vec<i32>,
     total: i32,
     margin: i32,
@@ -113,7 +113,7 @@ impl Bo2LayerExporter {
                 let end = start + i64::from(object.size[axis]) - 1;
                 radius = radius.max(start.abs()).max(end.abs());
             }
-            objects.push(object);
+            objects.push(Arc::new(object));
             weights.push(total);
         }
         if total <= 0 {
@@ -328,35 +328,75 @@ impl SecondPassLayerExporter for Bo2LayerExporter {
         }
         Ok(())
     }
+    fn defers_objects(&self) -> bool {
+        true
+    }
+    fn take_objects(&mut self, out: &mut Vec<ObjectFixup>) {
+        out.extend(self.fixups.drain(..).map(|(i, place, seed)| ObjectFixup {
+            object: self.objects[i].clone(),
+            place,
+            seed,
+            wet_leaves: self.wet_leaves,
+        }));
+    }
     fn discard_fixups(&mut self) {
         self.fixups.clear();
     }
     fn finish(&mut self, d: &Dimension, region: &mut Region, p: &mut NamedPalette) -> Result<()> {
-        let mut w = Renderer {
-            region,
-            d,
-            p,
-            wet_leaves: self.wet_leaves,
-            cache: &mut self.cache,
-        };
-        for (i, place, seed) in self.fixups.drain(..) {
-            let o = &self.objects[i];
-            if w.room(o, place) {
-                w.render(o, place, &mut Random::new(seed))?;
-                let corner = |v| {
-                    place
-                        .transform
-                        .block(v, o.offset, place.anchor)
-                        .ok_or("invalid object bounds")
-                };
-                let [x0, y0, _] = corner([0; 3])?;
-                let [x1, y1, _] = corner(o.size.map(|v| v - 1))?;
-                w.region.object_fixups.push((
-                    [place.anchor[0], place.anchor[1]],
-                    [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)],
-                ));
-            }
+        let mut jobs = vec![];
+        self.take_objects(&mut jobs);
+        for job in jobs {
+            job.apply(d, region, p, &mut self.cache)?;
         }
         Ok(())
+    }
+}
+
+/// WPObjectFixup keeps the chosen object and transform across region passes.
+pub struct ObjectFixup {
+    object: Arc<Object>,
+    place: Placement,
+    seed: i64,
+    wet_leaves: bool,
+}
+impl ObjectFixup {
+    pub(crate) fn bounds(&self) -> Result<([i32; 3], [i32; 3])> {
+        let corner = |v| {
+            self.place
+                .transform
+                .block(v, self.object.offset, self.place.anchor)
+                .ok_or("invalid object bounds")
+        };
+        let a = corner([0; 3])?;
+        let b = corner(self.object.size.map(|n| n - 1))?;
+        Ok((
+            std::array::from_fn(|i| a[i].min(b[i])),
+            std::array::from_fn(|i| a[i].max(b[i])),
+        ))
+    }
+    pub(crate) fn apply(
+        &self,
+        d: &Dimension,
+        region: &mut Region,
+        p: &mut NamedPalette,
+        cache: &mut HashMap<(MaterialId, Transform), MaterialId>,
+    ) -> Result<bool> {
+        let mut w = Renderer {
+            d,
+            region,
+            p,
+            cache,
+            wet_leaves: self.wet_leaves,
+        };
+        if !w.room(&self.object, self.place) {
+            return Ok(false);
+        }
+        let (lo, hi) = self.bounds()?;
+        w.render(&self.object, self.place, &mut Random::new(self.seed))?;
+        w.region.object_fixups.push((
+            [self.place.anchor[0], self.place.anchor[1]],
+            [lo[0], lo[1], hi[0], hi[1]],
+        ));
+        Ok(true)
     }
 }

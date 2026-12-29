@@ -258,6 +258,19 @@ impl Decorations {
         }
         Ok(())
     }
+    pub fn defers_objects(&self) -> bool {
+        self.floor
+            .iter()
+            .any(|i| matches!(i.kind, Kind::Objects(_)))
+    }
+    pub fn take_objects(&mut self, out: &mut Vec<crate::objects::layer::ObjectFixup>) {
+        self.fixup_view = None;
+        for i in &mut self.floor {
+            if let Kind::Objects(o) = &mut i.kind {
+                o.take_objects(out);
+            }
+        }
+    }
     pub fn finish(&mut self, r: &mut Region, p: &mut NamedPalette) -> Result<()> {
         if let Some(view) = self.fixup_view.take() {
             for item in &mut self.floor {

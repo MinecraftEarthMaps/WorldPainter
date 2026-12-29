@@ -194,6 +194,15 @@ impl SecondPassLayerExporter for Tunnel {
         }
         Ok(())
     }
+    fn defers_objects(&self) -> bool {
+        self.decorations.defers_objects() || self.features.iter().any(|l| l.defers_objects())
+    }
+    fn take_objects(&mut self, out: &mut Vec<crate::objects::layer::ObjectFixup>) {
+        for l in &mut self.features {
+            l.take_objects(out);
+        }
+        self.decorations.take_objects(out);
+    }
     fn discard_fixups(&mut self) {
         self.decorations.discard();
         for l in &mut self.features {
