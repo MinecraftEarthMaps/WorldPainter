@@ -95,11 +95,8 @@ impl FirstPassLayerExporter for Floating {
                 }
             }
         }
-        for exporter in &mut self.first {
-            if exporter.apply_everywhere() || t.layers().any(|l| l == exporter.layer()) {
-                exporter.render_above(f, t, c, p, &bottoms)?;
-            }
-        }
-        Ok(())
+        crate::chunk_factory::render_tile_layers(&mut self.first, t, |exporter| {
+            exporter.render_above(f, t, c, p, &bottoms)
+        })
     }
 }

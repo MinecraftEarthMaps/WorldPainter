@@ -185,6 +185,24 @@ pub trait FirstPassLayerExporter {
     ) -> Result<()>;
 }
 
+/// Tile.doGetLayers and FloatingLayerExporter both build a TreeSet.
+/// Pick a representative only among exporters active on this tile.
+pub(crate) fn render_tile_layers(
+    exporters: &mut [Box<dyn FirstPassLayerExporter + '_>],
+    tile: &Tile,
+    mut render: impl FnMut(&mut dyn FirstPassLayerExporter) -> Result<()>,
+) -> Result<()> {
+    for group in exporters.chunk_by_mut(|a, b| a.order().compare(b.order()).is_eq()) {
+        if let Some(exporter) = group
+            .iter_mut()
+            .find(|e| e.apply_everywhere() || tile.layers().any(|layer| layer == e.layer()))
+        {
+            render(exporter.as_mut())?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) enum ColumnMode {
     Surface,
     CaveFloor,
@@ -485,11 +503,9 @@ impl<'a> WorldPainterChunkFactory<'a> {
                 }
             }
         }
-        for exporter in &mut self.exporters {
-            if exporter.apply_everywhere() || tile.layers().any(|layer| layer == exporter.layer()) {
-                exporter.render(d, tile, &mut chunk, palette)?;
-            }
-        }
+        render_tile_layers(&mut self.exporters, tile, |exporter| {
+            exporter.render(d, tile, &mut chunk, palette)
+        })?;
         Ok(Some(chunk))
     }
 }
