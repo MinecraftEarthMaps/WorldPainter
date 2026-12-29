@@ -8,6 +8,56 @@ use crate::{
 };
 use fastnbt::Value;
 
+/// WPCore keeps the original build limits when lowering a ceiling.
+/// Reflect in block coordinates, including the bottom block of each biome cell.
+#[derive(Clone, Copy)]
+pub struct Reflection {
+    pub axis: i32,
+    min: i32,
+    max: i32,
+}
+
+impl Reflection {
+    pub fn new(min: i32, max: i32, delta: i32) -> Self {
+        let axis = max.wrapping_add(min).wrapping_sub(delta).wrapping_sub(1);
+        Self { axis, min, max }
+    }
+
+    pub fn reflect(self, height: i32) -> i32 {
+        self.axis.wrapping_sub(height)
+    }
+
+    pub fn biome(self, cell: i32, named: bool, write: bool) -> Option<i32> {
+        let height = self.reflect(cell << 2);
+        if height < self.min {
+            // InvertedChunk.getNamedBiome uses zero here even below sea level.
+            (!write).then_some(if named { 0 } else { self.min >> 2 })
+        } else if height >= self.max {
+            (!write).then_some((self.max - 1) >> 2)
+        } else {
+            Some(height >> 2)
+        }
+    }
+
+    /// The world overload first asks the underlying world for its highest
+    /// block. The chunk overload scans its whole range, including negative Y.
+    pub fn highest<E>(
+        self,
+        world_top: Option<i32>,
+        mut occupied: impl FnMut(i32) -> std::result::Result<bool, E>,
+    ) -> std::result::Result<i32, E> {
+        if world_top.is_some_and(|h| h < 0) {
+            return Ok(i32::MIN);
+        }
+        for height in self.min..world_top.unwrap_or(self.max) {
+            if occupied(height)? {
+                return Ok(self.reflect(height));
+            }
+        }
+        Ok(world_top.map_or(i32::MIN, |h| self.reflect(h)))
+    }
+}
+
 #[derive(Clone)]
 pub struct Ceiling<'a> {
     pub factory: WorldPainterChunkFactory<'a>,
@@ -20,7 +70,7 @@ pub struct Ceiling<'a> {
 
 /// Transient state while the merged chunk is in ceiling coordinates.
 pub(crate) struct View {
-    pub axis: i32,
+    pub reflection: Reflection,
     tail: Vec<MaterialId>,
     upper_non_air: [bool; 256],
     entity_counts: (usize, usize),
@@ -33,7 +83,7 @@ impl Chunk {
         self.nbt
             .ceiling
             .as_ref()
-            .map_or(self.max, |v| v.axis - self.min + 1)
+            .map_or(self.max, |v| v.reflection.reflect(self.min) + 1)
     }
 
     /// InvertedWorld.getHighestNonAirBlock first checks the unflipped
@@ -47,7 +97,7 @@ impl Chunk {
         let span = (self.write_limit() - self.min) as usize;
         let col = &col[..span];
         if (self.min < 0 || p.numbered()) && !view.upper_non_air[index] {
-            let nonnegative = (view.axis + 1).clamp(0, span as i32) as usize;
+            let nonnegative = (view.reflection.axis + 1).clamp(0, span as i32) as usize;
             p.highest_non_air(&col[..nonnegative])?;
         }
         let air = p.materials().air;
@@ -218,7 +268,8 @@ impl Ceiling<'_> {
                 }
             }
         }
-        flip_entities(&mut source, self.height + min - 1, (0, 0));
+        let reflection = Reflection::new(min, source.max, source.max - self.height);
+        flip_entities(&mut source, reflection.axis, (0, 0));
         dest.nbt.entities.append(&mut source.nbt.entities);
         if !moved.is_empty() {
             // moveEntityTileData replaces the destination tag only where
@@ -275,7 +326,7 @@ impl Ceiling<'_> {
         let upper_start = (self.height.max(0).min(max) - min) as usize;
         for c in r.chunks.values_mut() {
             let mut view = Box::new(View {
-                axis: self.height + min - 1,
+                reflection: Reflection::new(min, max, max - self.height),
                 tail: Vec::with_capacity(256 * (max - self.height) as usize),
                 upper_non_air: [false; 256],
                 entity_counts: (c.nbt.entities.len(), c.nbt.block_entities.len()),
@@ -314,7 +365,7 @@ impl Ceiling<'_> {
                     *id = self.to_floor[*id as usize];
                 }
             }
-            flip_entities(c, view.axis, view.entity_counts);
+            flip_entities(c, view.reflection.axis, view.entity_counts);
         }
         Ok(())
     }

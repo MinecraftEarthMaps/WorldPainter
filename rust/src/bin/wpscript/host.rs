@@ -972,7 +972,7 @@ impl Host {
                 } else if op == "horizontalScheme" {
                     Ok(json!(material.horizontal_scheme(palette)?))
                 } else {
-                    Ok(json!(material.invert(
+                    Ok(json!(material.inversion_target(
                         palette,
                         a[2].as_str().ok_or("missing platform")?
                     )?))

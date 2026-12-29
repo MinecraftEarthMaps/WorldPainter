@@ -77,14 +77,27 @@ impl Material {
         palette: &mut crate::materials::NamedPalette,
         platform: &str,
     ) -> crate::anvil::Result<String> {
+        Ok(self
+            .inversion_target(palette, platform)?
+            .unwrap_or_else(|| self.state()))
+    }
+
+    /// None means Material.invert returns the original object. Resolving the
+    /// state by name would collapse distinct numeric IDs with the same state.
+    pub fn inversion_target(
+        &self,
+        palette: &mut crate::materials::NamedPalette,
+        platform: &str,
+    ) -> crate::anvil::Result<Option<String>> {
         super::platform::Platform::get(platform)?;
         let state = self.state();
         let id = palette.by_identity(&state)?;
         let numbered = matches!(platform, "org.pepsoft.mcregion" | "org.pepsoft.anvil");
-        Ok(
-            crate::ceiling::inversion(&state, numbered, palette.properties(id).vertical)
-                .unwrap_or(state),
-        )
+        Ok(crate::ceiling::inversion(
+            &state,
+            numbered,
+            palette.properties(id).vertical,
+        ))
     }
 
     pub fn minecraft(name: &str) -> Self {

@@ -189,8 +189,30 @@ globalThis.__chunkBindings=function({types,Material,Chunk,MinecraftCoords,create
         constructor(x,z,min,max) {super(x,z,min,max,118);this.biomes=new Map();}
         isNamedBiomesSupported() {return true;}
         isNamedBiomesAvailable() {return true;}
-        getNamedBiome(x,y,z) {return this.biomes.get(x+4*z+16*y) ?? null;}
-        setNamedBiome(x,y,z,name) {this.biomes.set(x+4*z+16*y,String(name));}
+        biomeSection(y) {
+            const section=y>>2;
+            if (section<(this.min>>4) || section>=(this.max>>4)) throw new RangeError("Biome section out of bounds");
+            return section;
+        }
+        getNamedBiome(x,y,z) {
+            const cells=this.biomes.get(this.biomeSection(y));
+            if (cells==null) return null;
+            return typeof cells==="string" ? cells : cells[x+4*z+16*(y&3)];
+        }
+        setNamedBiome(x,y,z,name) {
+            const section=this.biomeSection(y);
+            let cells=this.biomes.get(section);
+            name=String(name);
+            // MC118AnvilChunk stores a single biome until a different one is written.
+            if (cells==null) this.biomes.set(section,name);
+            else if (cells!==name) {
+                if (typeof cells==="string") {
+                    cells=new Array(64).fill(cells);
+                    this.biomes.set(section,cells);
+                }
+                cells[x+4*z+16*(y&3)]=name;
+            }
+        }
     }
     for (const type of [MCRegionChunk,MC12AnvilChunk,MC115AnvilChunk,MC118AnvilChunk]) {
         const name="org.pepsoft.minecraft."+type.name;

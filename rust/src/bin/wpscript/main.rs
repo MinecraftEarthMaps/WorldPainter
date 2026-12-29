@@ -39,6 +39,7 @@ mod terrain_column;
 mod border;
 mod fixup;
 mod volume;
+mod inverted;
 
 // Nashorn's Source distinguishes Reader input (ScriptingTool), File
 // input (load) and script text with a virtual source name.
@@ -201,6 +202,7 @@ fn run(args: Vec<String>, dir: String) -> Result<()> {
         inputs::install(&ctx, host.clone())?;
         host::project_io::install(&ctx, host.clone())?;
         volume::register(&globals, host.clone())?;
+        inverted::install(&globals)?;
         let exports = host.clone();
         globals.set(
             "__observedExport",
@@ -381,6 +383,7 @@ fn run(args: Vec<String>, dir: String) -> Result<()> {
             ctx.eval::<(), _>(include_str!("border.js"))?;
             ctx.eval::<(), _>(include_str!("layer_exporters.js"))?;
             ctx.eval::<(), _>(include_str!("chunks.js"))?;
+            ctx.eval::<(), _>(include_str!("inverted.js"))?;
             ctx.eval::<(), _>(include_str!("volume.js"))?;
             ctx.eval::<(), _>(include_str!("progress.js"))?;
             ctx.eval::<(), _>(include_str!("exporter.js"))?;

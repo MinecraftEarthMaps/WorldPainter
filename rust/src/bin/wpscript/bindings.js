@@ -3110,7 +3110,10 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         }
         invert(platform) {
             // Java caches the first inversion on the material itself.
-            if (!invertedMaterials.has(this)) invertedMaterials.set(this,stateMaterial(call("invertMaterial",this,platform.id)));
+            if (!invertedMaterials.has(this)) {
+                const target=call("invertMaterial",this,platform.id);
+                invertedMaterials.set(this,target==null ? this : stateMaterial(target));
+            }
             return invertedMaterials.get(this);
         }
         rotate(steps,platform) {

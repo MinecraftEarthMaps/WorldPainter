@@ -138,7 +138,7 @@ impl Region {
         }
         self.chunks
             .get(&target)
-            .is_some_and(|c| c.nbt.ceiling.as_ref().is_none_or(|v| height <= v.axis))
+            .is_some_and(|c| c.nbt.ceiling.as_ref().is_none_or(|v| height <= v.reflection.axis))
     }
     pub fn owns(&self, x: i32, z: i32) -> bool {
         (x >> 5, z >> 5) == self.coords

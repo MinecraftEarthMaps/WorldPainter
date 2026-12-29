@@ -551,37 +551,6 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
         };
         return view;
     }
-    function invertedTunnelWorld(world,platform) {
-        const min=world.getMinHeight(),max=world.getMaxHeight(),mirror=min+max-1;
-        return {
-            getMinHeight:()=>min,getMaxHeight:()=>max,
-            isChunkPresent:(x,y)=>world.isChunkPresent(x,y),
-            getMaterialAt(x,y,z) {
-                return z<min || z>=max ? Material.AIR : world.getMaterialAt(x,y,mirror-z).invert(platform);
-            },
-            setMaterialAt(x,y,z,m) {
-                if (z>=min && z<max) world.setMaterialAt(x,y,mirror-z,m.invert(platform));
-            },
-            getHighestNonAirBlock(x,y) {
-                const top=world.getHighestNonAirBlock(x,y);
-                if (top<0) return -2147483648;
-                for (let z=min;z<top;z++) if (world.getMaterialAt(x,y,z)!==Material.AIR) return mirror-z;
-                return mirror-top;
-            },
-            addEntity(x,y,z,entity) {
-                const copy=entity.clone(),pos=copy.getPos();
-                pos[1]=mirror-pos[1];
-                copy.setPos(pos);
-                world.addEntity(x,y,mirror-z,copy);
-            },
-            addTileEntity(x,y,z,tile) {
-                if (z>mirror) return;
-                const copy=tile.clone();
-                copy.setY(mirror-copy.getY());
-                world.addTileEntity(x,y,mirror-z,copy);
-            }
-        };
-    }
     tunnelBase.prototype.addFeatures=function(area,exportedArea,world) {
         const {dimension:d,platform,layer}=this,fixups=new ArrayList(),{min,max}=coverLimits(this);
         const Point=types.get("javax.vecmath.Point3i"), Noise=types.get(root+"heightMaps.NoiseHeightMap");
@@ -605,7 +574,7 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
                 noise?.setSeed(d.getSeed());
                 return {s,e,noise};
             });
-            const target=ceiling ? invertedTunnelWorld(world,platform) : world;
+            const target=ceiling ? new (types.get(exporting+"InvertedWorld"))(world,0,platform) : world;
             visitTunnel(this,area,world,(_chunk,_tile,x,y,_h,floor,roof)=>{
                 const z=ceiling ? roof : floor+1, location=new Point(x,y,ceiling ? max+min-1-z : z);
                 for (const {s,e,noise} of exporters) {

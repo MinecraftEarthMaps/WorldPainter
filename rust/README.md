@@ -313,6 +313,12 @@ stage timings. The terrain factory returns `null` for missing tiles and
 chunks marked read-only or not present. The platform determines the
 chunk format and whether biome writes use 2D IDs, 3D IDs or names.
 
+Scripts can wrap a chunk or world in `InvertedChunk` or `InvertedWorld`.
+Both constructors take the source, the ceiling offset in blocks and the
+platform. The wrappers keep the source build limits and reflect writes
+into the source. Closing an inverted world leaves the source open.
+Tunnel roof features use the same world wrapper with a zero offset.
+
 `BiomeUtils` exposes the platform biome list, custom names and column or
 volume writes. Static biome names, colour sources and pattern masks are
 embedded in the executable from `src/bin/wpscript/biome_info.tsv`.

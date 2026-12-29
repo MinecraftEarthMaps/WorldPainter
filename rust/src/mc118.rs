@@ -233,7 +233,7 @@ impl ChunkData {
             let physical = self
                 .ceiling
                 .as_ref()
-                .map_or(height, |view| view.axis - height);
+                .map_or(height, |view| view.reflection.reflect(height));
             let section = ((physical - min) / 16) as usize;
             if section >= self.expanded_blocks.len() {
                 self.expanded_blocks.resize(section + 1, false);

@@ -86,6 +86,8 @@ globalThis.__volumeBindings=function({types,Point3i,Rectangle,Material,WPObject,
     }
     __chunkBindings({types,Material,Chunk,MinecraftCoords,createBlocks,ArrayList:types.get("java.util.ArrayList"),HashMap:types.get("java.util.HashMap")});
     delete globalThis.__chunkBindings;
+    __invertedBindings({types,Chunk,MinecraftWorld,Material});
+    delete globalThis.__invertedBindings;
     class VirtualChunk extends Chunk {
         constructor(world,x,z) {
             super();
