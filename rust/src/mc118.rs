@@ -8,7 +8,7 @@ use crate::{
 };
 use fastnbt::{nbt, ByteArray, IntArray, LongArray, Value};
 use flate2::{write::ZlibEncoder, Compression};
-use std::{collections::HashMap, path::Path};
+use std::{collections::HashMap, io::Write, path::Path};
 
 const DATA_VERSION: i32 = 2860;
 
@@ -193,8 +193,58 @@ pub(crate) fn block_state(state: &str) -> Result<Value> {
 }
 
 pub(crate) fn compressed(tag: Value) -> Result<Vec<u8>> {
+    use fastnbt::{SerOpts, Tag};
+    let Value::Compound(mut root) = tag else {
+        return Err("expected chunk compound".into());
+    };
+    // Older chunks keep their payload inside Level. Write that compound
+    // last so we can append the typed lists before its closing TAG_End.
+    let mut bytes = Vec::new();
+    let legacy = root.contains_key("Level");
+    let mut fields = if legacy {
+        let Some(Value::Compound(level)) = root.remove("Level") else {
+            return Err("invalid chunk Level".into());
+        };
+        fastnbt::to_writer(&mut bytes, &root)?;
+        bytes.pop();
+        level
+    } else {
+        root
+    };
+    // JNBT retains CompoundTag.class even for empty lists. fastnbt infers
+    // TAG_End instead. Only handle the known chunk fields here, leaving
+    // arbitrary nested object data to the normal serializer.
+    let mut lists = Vec::new();
+    for name in [
+        "sections",
+        "block_entities",
+        "fluid_ticks",
+        "Sections",
+        "Entities",
+        "TileEntities",
+        "LiquidTicks",
+    ] {
+        if matches!(fields.get(name), Some(Value::List(v)) if v.is_empty()) {
+            fields.remove(name);
+            lists.push(name);
+        }
+    }
+    let opts = SerOpts::new().root_name(if legacy { "Level" } else { "" });
+    fastnbt::to_writer_with_opts(&mut bytes, &fields, opts)?;
+    bytes.pop();
+    for name in lists {
+        bytes.push(Tag::List as u8);
+        bytes.extend_from_slice(&(name.len() as u16).to_be_bytes());
+        bytes.extend_from_slice(name.as_bytes());
+        bytes.push(Tag::Compound as u8);
+        bytes.extend_from_slice(&0i32.to_be_bytes());
+    }
+    bytes.push(Tag::End as u8);
+    if legacy {
+        bytes.push(Tag::End as u8);
+    }
     let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
-    fastnbt::to_writer(&mut encoder, &tag)?;
+    encoder.write_all(&bytes)?;
     Ok(encoder.finish()?)
 }
 

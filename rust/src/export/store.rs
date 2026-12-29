@@ -38,6 +38,7 @@ struct Record {
     max: i32,
     blocks: ByteArray,
     heights: IntArray,
+    height_maps: std::collections::HashMap<String, fastnbt::LongArray>,
     sky: Vec<LightSection>,
     light: Vec<LightSection>,
     light_on: i8,
@@ -87,6 +88,7 @@ impl Record {
             ),
             named: c.nbt.named_biomes as i8,
             heights: IntArray::new(c.heights.to_vec()),
+            height_maps: c.nbt.height_maps,
             names: c
                 .nbt
                 .biome_names
@@ -156,6 +158,7 @@ impl Record {
                 entities: self.entities,
                 block_entities: self.tiles,
                 fluid_ticks: self.ticks,
+                height_maps: self.height_maps,
                 last_update: self.updated,
                 inhabited_time: self.inhabited,
                 ..Default::default()

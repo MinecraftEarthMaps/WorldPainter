@@ -83,6 +83,11 @@ pub(crate) fn region_file(
     for z in oz..=oz + 31 {
         for x in ox..=ox + 31 {
             let Some(bytes) = encode(x, z)? else { continue };
+            // RegionFile.write reserves another sector on exact boundaries.
+            // The low byte of a location entry holds the entire sector count.
+            let sectors = u8::try_from((bytes.len() + 5) / 4096 + 1).map_err(|_| {
+                format!("chunk ({x}, {z}) exceeds WorldPainter's 255-sector limit ({} compressed bytes)", bytes.len())
+            })?;
             if file.is_none() {
                 let ext = if mcregion { "mcr" } else { "mca" };
                 let mut out = BufWriter::new(File::create(dir.join(format!("r.{rx}.{rz}.{ext}")))?);
@@ -90,7 +95,6 @@ pub(crate) fn region_file(
                 file = Some(out);
             }
             let out = file.as_mut().unwrap();
-            let sectors = u8::try_from((bytes.len() + 5).div_ceil(4096))?;
             let i = (x.rem_euclid(32) + 32 * z.rem_euclid(32)) as usize * 4;
             header[i..i + 4].copy_from_slice(&((offset << 8) | sectors as u32).to_be_bytes());
             header[4096 + i..4100 + i].copy_from_slice(&seconds.to_be_bytes());
