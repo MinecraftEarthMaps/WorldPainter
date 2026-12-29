@@ -53,6 +53,7 @@ fn soft(v: &Value) -> bool {
         || matches!(
             n,
             "minecraft:vine"
+                | "minecraft:brown_mushroom"
                 | "minecraft:air"
                 | "minecraft:grass"
                 | "minecraft:fern"
@@ -182,11 +183,12 @@ impl Map {
     }
     // WP post-processes before the region fixups, then again inside each changed box.
     fn clean_ground(&mut self) {
-        let opaque: Vec<_> = self
+        let opaque: Vec<_> = self.palette.iter().map(|v| !soft(v)).collect();
+        let mushroom = self
             .palette
             .iter()
-            .map(|v| !soft(v) && name(v) != "minecraft:brown_mushroom")
-            .collect();
+            .position(|v| name(v) == "minecraft:brown_mushroom")
+            .map(|i| i as u16);
         let grass = self
             .palette
             .iter()
@@ -196,6 +198,9 @@ impl Map {
             for h in 1..H {
                 if col[h - 1] == GRASS && (col[h] == WATER || opaque[col[h] as usize]) {
                     col[h - 1] = DIRT
+                }
+                if Some(col[h]) == mushroom && !matches!(col[h - 1], GRASS | DIRT | STONE | 13) {
+                    col[h] = AIR;
                 }
                 if Some(col[h]) == grass && !matches!(col[h - 1], GRASS | DIRT) {
                     col[h] = AIR

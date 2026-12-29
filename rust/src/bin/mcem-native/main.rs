@@ -49,6 +49,15 @@ impl Grid {
             z,
         })
     }
+    fn slope(self, heights: &[usize], i: usize) -> f32 {
+        let x = i % self.w;
+        if x == 0 || x == self.w - 1 || i < self.w || i >= self.len() - self.w {
+            return f32::INFINITY;
+        }
+        let delta = |step: usize| heights[i + step].abs_diff(heights[i - step]) as f32;
+        (delta(1).max(delta(self.w)) / 2.)
+            .max(delta(self.w - 1).max(delta(self.w + 1)) / 8f32.sqrt())
+    }
     fn len(self) -> usize {
         self.w * self.d
     }
@@ -71,6 +80,7 @@ const SAND: u16 = 6;
 const GRAVEL: u16 = 7;
 const CLAY: u16 = 8;
 const SANDSTONE: u16 = 9;
+const COBBLE: u16 = 12;
 type Column = [u16; H];
 
 fn raster(grid: Grid, path: &Path) -> Result<Vec<u16>> {
@@ -141,6 +151,7 @@ fn biome(id: u16) -> Result<Value> {
         11 => "frozen_river",
         12 => "snowy_plains",
         16 => "beach",
+        25 => "stony_shore",
         26 => "snowy_beach",
         27 => "birch_forest",
         29 => "dark_forest",
@@ -218,6 +229,8 @@ impl Map {
         let beaches = noise::Beaches::new();
         let basin = read("waterbasins_osm_mask")?;
         let scrub = read("scrub_soil")?;
+        let rock_noise = noise::Noise::new(188434540);
+        let bare_rock = read("biomes/bare_biome")?;
         let rock = read("barerock_osm_mask")?;
         let beach = read("beaches_osm_mask")?;
         let meadow = read("meadow_osm_mask")?;
@@ -239,7 +252,14 @@ impl Map {
             for (mask, id) in [
                 (meadow[i], 252),
                 (wood[i], 132),
-                (beach[i], 16),
+                (
+                    beach[i],
+                    if beach[i] != 0 && grid.slope(&heights, i) >= 18_f32.to_radians().tan() {
+                        25
+                    } else {
+                        16
+                    },
+                ),
                 (river[i], if h <= SEA { 0 } else { 7 }),
                 (ocean[i], 0),
                 (expanded[i], expanded[i]),
@@ -262,7 +282,7 @@ impl Map {
             c[1..=h].fill(DIRT);
             let mut top = match finish[i] {
                 0 if beach[i] != 0 => SAND,
-                0 if rock[i] != 0 => 12,
+                0 if rock[i] != 0 || (bare_rock[i] != 0 && grid.slope(&heights, i) >= 1.) => COBBLE,
                 0 if bare[i] != 0 || h < SEA => DIRT,
                 0 => GRASS,
                 1..=3 | 10 => STONE,
@@ -288,7 +308,15 @@ impl Map {
                     3 + ((depth_noise.sample(x, z, h as i32 - 64) + 0.5) * 4.).round() as usize;
                 let mut bottom = h.saturating_sub(depth);
                 grid.neighbors(i, h, |p, _| bottom = bottom.min(heights[p]));
-                if !city && river[i] != 0 && h <= SEA && finish[i] == 0 && scrub[i] == 0 {
+                if top == COBBLE {
+                    for (k, id) in c.iter_mut().enumerate().take(h + 1).skip(bottom + 1) {
+                        *id = if rock_noise.tiny(x, z, k as i32 - 64) > 0. {
+                            STONE
+                        } else {
+                            COBBLE
+                        };
+                    }
+                } else if !city && river[i] != 0 && h <= SEA && finish[i] == 0 && scrub[i] == 0 {
                     for (k, id) in c.iter_mut().enumerate().take(h + 1).skip(bottom + 1) {
                         *id = beaches.material(x, z, k as i32 - 64)
                     }
@@ -475,7 +503,7 @@ fn main() -> Result<()> {
     };
     let mut map = Map::load(Path::new(&args[0]), x, z, city)?;
     map.trees(Path::new(&args[0]), Path::new(&args[2]), &args[3])?;
-    map.decorate()?;
+    map.decorate(Path::new(&args[0]))?;
     map.save(Path::new(&args[1]))
 }
 #[test]

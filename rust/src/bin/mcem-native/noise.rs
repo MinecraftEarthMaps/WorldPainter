@@ -96,6 +96,9 @@ impl Beaches {
     }
 }
 impl Noise {
+    pub fn tiny(&self, x: i32, z: i32, y: i32) -> f32 {
+        self.scaled(x, z, y, 4.099, 4.099)
+    }
     pub fn cane(&self, x: i32, z: i32) -> bool {
         // WorldPainter samples the chunk-local Z index as its third noise coordinate.
         self.scaled(x, z, z & 15, 4.099, 4.099) * self.sample(x, z, z & 15) > 0.06643391

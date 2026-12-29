@@ -26,8 +26,9 @@ pub fn flower(n: &str) -> bool {
     FLOWERS.contains(&n.trim_start_matches("minecraft:"))
 }
 impl Map {
-    pub fn decorate(&mut self) -> Result<()> {
+    pub fn decorate(&mut self, dir: &Path) -> Result<()> {
         self.cane()?;
+        let scrub = raster(self.grid, &dir.join("scrub_plants.tif"))?;
         let grass = Noise::new(169191195);
         let tall = Noise::new(31695680);
         let dandelion = Noise::new(145351781);
@@ -56,6 +57,10 @@ impl Map {
             }
             let x = self.grid.x + (i % self.grid.w) as i32;
             let z = self.grid.z + (i / self.grid.w) as i32;
+            if scrub[i] == 1 {
+                col[h + 1] = plants[14][0];
+                continue;
+            }
             let mut rng = Random::new(SEED + i64::from(x) * 65537 + i64::from(z) * 4099);
             let kind = if rng.bounded(10) == 0 {
                 if dandelion.sample(x, z, 1) <= 0.2927792 && rose.sample(x, z, 1) <= 0.2927792 {
