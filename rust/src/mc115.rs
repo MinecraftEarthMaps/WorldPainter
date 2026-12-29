@@ -234,10 +234,7 @@ pub(crate) fn level_settings(
     let settings = s.reference(generator, "settings");
     data.remove("WorldGenSettings");
     data.insert("RandomSeed".into(), Value::Long(seed));
-    data.insert(
-        "MapFeatures".into(),
-        Value::Byte(s.int(w.source, "mapFeatures", 1) as i8),
-    );
+    data.insert("MapFeatures".into(), Value::Byte(w.map_features() as i8));
     let (name, version) = match kind {
         "DEFAULT" | "NETHER" | "END" if platform_version == 0 => ("DEFAULT", None),
         "LARGE_BIOMES" | "AMPLIFIED" if platform_version == 0 => {

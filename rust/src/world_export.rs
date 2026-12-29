@@ -101,6 +101,11 @@ impl World2 {
             _ => return Err(format!("unsupported export platform {platform}").into()),
         })
     }
+    // WorldIO.migrate keeps the new World2 mapFeatures default. Saved
+    // World2 instances without this flag deserialize it as false.
+    pub(crate) fn map_features(&self) -> bool {
+        self.stream.legacy_world(self.source) || self.stream.int(self.source, "mapFeatures", 0) != 0
+    }
     fn detail(&self, dim: i32) -> Option<&ProjectDimension> {
         self.dimensions
             .iter()
@@ -150,7 +155,9 @@ impl World2 {
                     // World2.readObject migration only checks water level.
                     && (!s.legacy_world(self.source)
                         || crate::master::base_height(s, factory).is_some_and(|z| z < 32.));
-                if low || s.string_field(self.source, "generatorName") == Some("FLAT") {
+                if low
+                    || (version < 1 && s.string_field(self.source, "generatorName") == Some("FLAT"))
+                {
                     "FLAT"
                 } else {
                     "DEFAULT"
@@ -362,7 +369,7 @@ impl World2 {
                 }
             });
         }
-        let features = s.int(w, "mapFeatures", 1) as i8;
+        let features = self.map_features() as i8;
         if version == MC_26_1 {
             // Java261Level.save stores the generator in its own compressed NBT file.
             data.remove("WorldGenSettings");

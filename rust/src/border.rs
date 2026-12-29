@@ -42,7 +42,7 @@ impl Border {
             _ => return Err("unknown border type".into()),
         };
         let size = if kind.is_some() && !endless {
-            match s.int(h, "borderSize", 2) {
+            match s.int(h, "borderSize", 0) {
                 0 if s.int(h, "wpVersion", 0) < 1 => 2,
                 n => n.max(0),
             }
@@ -63,7 +63,7 @@ impl Border {
             level: if s.legacy_world(h) {
                 62
             } else {
-                s.int(h, "borderLevel", 62)
+                s.int(h, "borderLevel", 0)
             },
             wall,
             endless,

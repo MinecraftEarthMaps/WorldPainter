@@ -308,13 +308,12 @@ fn read_dimension(
     if old_world && (min != 0 || !(32..=2048).contains(&max)) {
         return Err("invalid MCRegion tile factory build limits".into());
     }
-    let seed = s
-        .number(factory, "seed")
-        .or_else(|| s.number(h, "seed"))
-        .unwrap_or(0);
-    let minecraft_seed = match s.number(h, "minecraftSeed") {
-        None | Some(i64::MIN) if old_world => s.number(h, "seed").unwrap_or(seed),
-        value => value.unwrap_or(seed),
+    // ObjectInputStream zero-initialises missing primitive fields. Only
+    // World.readObject recognises Long.MIN_VALUE as the old seed sentinel.
+    let seed = s.number(factory, "seed").unwrap_or(0);
+    let minecraft_seed = match s.number(h, "minecraftSeed").unwrap_or(0) {
+        i64::MIN if old_world => s.number(h, "seed").unwrap_or(0),
+        value => value,
     };
     let mut d = Dimension::new(realm, seed, min, max);
     d.inverted = anchor.invert;
@@ -348,13 +347,15 @@ fn read_dimension(
         d.minimum_layers.push(RESOURCES);
     }
     d.border = crate::border::Border::load(s, h)?;
-    d.top_layer.minimum = s.int(h, "topLayerMinDepth", 3);
-    d.top_layer.variation = s.int(h, "topLayerVariation", 4);
-    if version < 1 && d.top_layer.minimum == 0 {
+    // WorldIO constructs a fresh Dimension for a World. A saved Dimension
+    // bypasses constructor defaults and gets only the readObject repairs.
+    d.top_layer.minimum = s.int(h, "topLayerMinDepth", 0);
+    d.top_layer.variation = s.int(h, "topLayerVariation", 0);
+    if old_world || (version < 1 && d.top_layer.minimum == 0) {
         d.top_layer.minimum = 3;
         d.top_layer.variation = 4;
     }
-    d.top_layer.cover_steep_terrain = s.int(h, "coverSteepTerrain", 1) != 0;
+    d.top_layer.cover_steep_terrain = old_world || s.int(h, "coverSteepTerrain", 0) != 0;
     d.bottomless = s.int(h, "bottomless", 0) != 0;
     d.populate = s.int(h, "populate", 0) != 0;
     d.underground_biome = s
