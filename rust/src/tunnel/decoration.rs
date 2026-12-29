@@ -50,14 +50,16 @@ impl crate::dimension::FeatureDimension for TunnelDimension<'_> {
         self.base
     }
     fn int_height_at(&self, x: i32, y: i32) -> Option<i32> {
-        let (tile, u, v) = self.base.at(x, y)?;
+        let (height, rounded) = self.base.sample_cell(x, y, |tile, u, v| {
+            (tile.height(u, v), tile.int_height(u, v))
+        })?;
         let column = self.column(x, y);
         Some(if self.roof {
             let (min, max) = self.base.build_limits();
-            let height = column.map_or_else(|| tile.height(u, v), |c| (c.roof + 1) as f32);
+            let height = column.map_or(height, |c| (c.roof + 1) as f32);
             ((min + max - 1) as f32 - height + 0.5).floor() as i32
         } else {
-            column.map_or_else(|| tile.int_height(u, v), |c| c.floor)
+            column.map_or(rounded, |c| c.floor)
         })
     }
     fn water_at(&self, x: i32, y: i32) -> Option<i32> {

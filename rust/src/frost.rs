@@ -84,8 +84,8 @@ impl FrostExporter {
             // generated border chunks without a backing dimension tile.
             if !self.everywhere
                 && !d
-                    .tile(cx >> 3, cy >> 3)
-                    .is_some_and(|tile| tile.layers().any(|l| l == FROST))
+                    .sample_tile(cx >> 3, cy >> 3, |tile| tile.layers().any(|l| l == FROST))
+                    .unwrap_or(false)
             {
                 continue;
             }

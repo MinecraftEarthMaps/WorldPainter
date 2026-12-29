@@ -499,25 +499,9 @@ pub(crate) fn export_pipeline(
                                 store.load(&mut window, [cx, cy, cx, cy])?;
                             }
                         }
-                        let [ax, ay] = job.anchor_chunk();
-                        let start = [x0.min(ax), y0.min(ay)];
-                        let end = [x1.max(ax), y1.max(ay)];
-                        let mut extended;
-                        let d = if start[0] >= x - 2
-                            && start[1] >= y - 2
-                            && end[0] <= x + 33
-                            && end[1] <= y + 33
-                        {
-                            &view
-                        } else {
-                            extended = factory.dimension.region_view([x0, y0], [x1, y1]);
-                            // A displaced anchor may be far from the footprint. Frost only
-                            // needs its tile, so avoid expanding every intervening tile.
-                            if let std::borrow::Cow::Owned(ref mut v) = extended {
-                                factory.dimension.copy_export_tile(v, ax >> 3, ay >> 3);
-                            }
-                            &extended
-                        };
+                        // Outlying object columns and the frost anchor are
+                        // resolved on demand by the dimension view.
+                        let d = view.as_ref();
                         if job.apply(d, &mut window, palette, &mut cache)? {
                             touched.extend(entity_chunks);
                             for layer in layers.iter_mut() {

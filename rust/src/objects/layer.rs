@@ -366,9 +366,6 @@ impl ObjectFixup {
         });
         entities.chain(tiles).collect()
     }
-    pub(crate) fn anchor_chunk(&self) -> [i32; 2] {
-        [self.place.anchor[0] >> 4, self.place.anchor[1] >> 4]
-    }
     pub(crate) fn bounds(&self) -> Result<([i32; 3], [i32; 3])> {
         let corner = |v| {
             self.place

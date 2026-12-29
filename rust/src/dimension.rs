@@ -81,7 +81,10 @@ pub struct Dimension {
     seed: i64,
     min: i32,
     max: i32,
-    tiles: BTreeMap<(i32, i32), Arc<Tile>>,
+    tiles: Arc<BTreeMap<(i32, i32), Arc<Tile>>>,
+    // Region views enumerate only nearby tiles, but FlatteningDimension
+    // permits coordinate queries anywhere in the original dimension.
+    source: Option<Arc<Dimension>>,
     terrain_biomes: [Option<u8>; 256],
 }
 impl Dimension {
@@ -94,7 +97,8 @@ impl Dimension {
             seed,
             min,
             max,
-            tiles: BTreeMap::new(),
+            tiles: Arc::default(),
+            source: None,
             top_layer: TopLayer::new(seed),
             bottomless: false,
             populate: false,
@@ -135,40 +139,53 @@ impl Dimension {
         if self.master.is_none() {
             return std::borrow::Cow::Borrowed(self);
         };
-        let mut view = Self {
-            realm: self.realm,
-            master: None,
-            top_layer: self.top_layer.clone(),
-            bottomless: self.bottomless,
-            populate: self.populate,
-            border: self.border.clone(),
-            subsurface: self.subsurface,
-            underground_biome: self.underground_biome,
-            seed: self.seed,
-            min: self.min,
-            max: self.max,
-            tiles: BTreeMap::new(),
-            terrain_biomes: self.terrain_biomes,
-        };
+        let mut tiles = BTreeMap::new();
         // CavesExporter scans whole tiles up to 132 blocks outside the region.
         for x in (x0 >> 3) - 2..=(x1 >> 3) + 2 {
             for y in (y0 >> 3) - 2..=(y1 >> 3) + 2 {
-                self.copy_export_tile(&mut view, x, y);
+                if let Some(tile) = self.export_tile(x, y) {
+                    tiles.insert((x, y), tile);
+                }
             }
         }
-        std::borrow::Cow::Owned(view)
+        std::borrow::Cow::Owned(Self {
+            master: None,
+            tiles: Arc::new(tiles),
+            source: Some(Arc::new(self.clone())),
+            ..self.clone()
+        })
     }
-    pub(crate) fn copy_export_tile(&self, view: &mut Self, x: i32, y: i32) {
-        let Some(master) = &self.master else { return };
-        if view.tiles.contains_key(&(x, y)) {
-            return;
-        }
+    fn export_tile(&self, x: i32, y: i32) -> Option<Arc<Tile>> {
         let detail = self.tiles.get(&(x, y));
-        if master.present(x, y) {
-            view.tiles.insert((x, y), master.flatten(x, y, detail));
-        } else if let Some(t) = detail {
-            view.tiles.insert((x, y), t.clone());
+        if let Some(master) = self.master.as_ref().filter(|m| m.present(x, y)) {
+            Some(master.flatten(x, y, detail))
+        } else {
+            detail.cloned()
         }
+    }
+    // Keep any remotely sampled tile alive only for the read. Fetching a
+    // displaced anchor must not add that tile to a region's export passes.
+    pub(crate) fn sample_tile<T>(
+        &self,
+        x: i32,
+        y: i32,
+        read: impl FnOnce(&Tile) -> T,
+    ) -> Option<T> {
+        if let Some(tile) = self.tile(x, y) {
+            return Some(read(tile));
+        }
+        let tile = self.source.as_ref()?.export_tile(x, y)?;
+        Some(read(&tile))
+    }
+    pub(crate) fn sample_cell<T>(
+        &self,
+        x: i32,
+        y: i32,
+        read: impl FnOnce(&Tile, usize, usize) -> T,
+    ) -> Option<T> {
+        self.sample_tile(x >> 7, y >> 7, |tile| {
+            read(tile, (x & 127) as usize, (y & 127) as usize)
+        })
     }
     pub fn tiles(&self) -> impl Iterator<Item = &Tile> {
         self.tiles.values().map(Arc::as_ref)
@@ -185,13 +202,15 @@ impl Dimension {
     }
     pub fn ensure_tile(&mut self, tx: i32, ty: i32) -> &mut Tile {
         Arc::make_mut(
-            self.tiles
+            Arc::make_mut(&mut self.tiles)
                 .entry((tx, ty))
                 .or_insert_with(|| Arc::new(Tile::new(tx, ty, self.min, self.max))),
         )
     }
     pub fn remove_tile(&mut self, tx: i32, ty: i32) -> Option<Tile> {
-        self.tiles.remove(&(tx, ty)).map(Arc::unwrap_or_clone)
+        Arc::make_mut(&mut self.tiles)
+            .remove(&(tx, ty))
+            .map(Arc::unwrap_or_clone)
     }
     pub fn tile(&self, tx: i32, ty: i32) -> Option<&Tile> {
         self.tiles.get(&(tx, ty)).map(Arc::as_ref)
@@ -205,26 +224,26 @@ impl Dimension {
     }
     pub fn at_mut(&mut self, x: i32, y: i32) -> Option<(&mut Tile, usize, usize)> {
         Some((
-            Arc::make_mut(self.tiles.get_mut(&(x >> 7, y >> 7))?),
+            Arc::make_mut(Arc::make_mut(&mut self.tiles).get_mut(&(x >> 7, y >> 7))?),
             (x & 127) as usize,
             (y & 127) as usize,
         ))
     }
     pub fn height_at(&self, x: i32, y: i32) -> f32 {
-        self.at(x, y).map_or(f32::MIN, |(t, u, v)| t.height(u, v))
+        self.sample_cell(x, y, Tile::height).unwrap_or(f32::MIN)
     }
     pub fn int_height_at(&self, x: i32, y: i32) -> Option<i32> {
-        self.at(x, y).map(|(t, u, v)| t.int_height(u, v))
+        self.sample_cell(x, y, Tile::int_height)
     }
     pub fn water_at(&self, x: i32, y: i32) -> Option<i32> {
-        self.at(x, y).map(|(t, u, v)| t.water_level(u, v))
+        self.sample_cell(x, y, Tile::water_level)
     }
     pub fn terrain_at(&self, x: i32, y: i32) -> Option<Terrain> {
-        self.at(x, y).map(|(t, u, v)| Terrain(t.terrain(u, v)))
+        self.sample_cell(x, y, Tile::terrain).map(Terrain)
     }
     pub fn value(&self, layer: Layer, x: i32, y: i32) -> u8 {
-        self.at(x, y)
-            .map_or(layer.default, |(t, u, v)| t.value(layer, u, v))
+        self.sample_cell(x, y, |t, u, v| t.value(layer, u, v))
+            .unwrap_or(layer.default)
     }
     pub fn set_value(&mut self, layer: Layer, x: i32, y: i32, value: u8) {
         if let Some((t, u, v)) = self.at_mut(x, y) {
@@ -232,7 +251,9 @@ impl Dimension {
         }
     }
     pub fn slope(&self, x: i32, y: i32) -> f32 {
-        if (1..127).contains(&(x & 127)) && (1..127).contains(&(y & 127)) && self.at(x, y).is_none()
+        if (1..127).contains(&(x & 127))
+            && (1..127).contains(&(y & 127))
+            && self.sample_tile(x >> 7, y >> 7, |_| ()).is_none()
         {
             return 0.;
         }
@@ -246,9 +267,10 @@ impl Dimension {
     pub fn flooded_count(&self, x: i32, y: i32, r: i32, lava: bool) -> usize {
         square(r)
             .filter(|&(a, b)| {
-                self.at(x + a, y + b).is_some_and(|(t, u, v)| {
+                self.sample_cell(x + a, y + b, |t, u, v| {
                     t.water_level(u, v) > t.int_height(u, v) && t.bit(FLOOD_WITH_LAVA, u, v) == lava
                 })
+                .unwrap_or(false)
             })
             .count()
     }
@@ -266,14 +288,19 @@ impl Dimension {
         best.sqrt()
     }
     pub fn auto_biome(&self, x: i32, y: i32, default: u8) -> u8 {
+        self.sample_cell(x, y, |t, u, v| self.tile_biome(t, u, v, default))
+            .unwrap_or(match self.realm {
+                Realm::Nether => 8,
+                Realm::End => 9,
+                Realm::Normal => default,
+            })
+    }
+    fn tile_biome(&self, t: &Tile, u: usize, v: usize, default: u8) -> u8 {
         match self.realm {
             Realm::Nether => return 8,
             Realm::End => return 9,
             Realm::Normal => (),
         }
-        let Some((t, u, v)) = self.at(x, y) else {
-            return default;
-        };
         let has = |layer| t.value(layer, u, v) != 0;
         let terrain = Terrain(t.terrain(u, v));
         let forest = has(DECIDUOUS) || has(PINE);
@@ -317,23 +344,24 @@ impl Dimension {
     }
     /// Coordinates are in 4 x 4 biome cells.
     pub fn most_prevalent_biome(&self, x: i32, y: i32, default: u8) -> u8 {
-        let Some(tile) = self.tile(x >> 5, y >> 5) else {
-            return default;
-        };
-        prevalent((0..16).map(|i| {
-            let a = x * 4 + i / 4;
-            let b = y * 4 + i % 4;
-            match tile.value(BIOME, (a & 127) as usize, (b & 127) as usize) {
-                // Dimension.getMostPrevalentBiome accepts only IDs 0..254
-                // from automatic terrain selection. A custom material may
-                // itself return the automatic sentinel.
-                255 => match self.auto_biome(a, b, default) {
-                    255 => default as u16,
-                    biome => biome as u16,
-                },
-                id => id as u16,
-            }
-        })) as u8
+        self.sample_tile(x >> 5, y >> 5, |tile| {
+            prevalent((0..16).map(|i| {
+                let a = x * 4 + i / 4;
+                let b = y * 4 + i % 4;
+                let (u, v) = ((a & 127) as usize, (b & 127) as usize);
+                match tile.value(BIOME, u, v) {
+                    // Dimension.getMostPrevalentBiome accepts only IDs 0..254
+                    // from automatic terrain selection. A custom material may
+                    // itself return the automatic sentinel.
+                    255 => match self.tile_biome(tile, u, v, default) {
+                        255 => default as u16,
+                        biome => biome as u16,
+                    },
+                    id => id as u16,
+                }
+            })) as u8
+        })
+        .unwrap_or(default)
     }
 }
 
