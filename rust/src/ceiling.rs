@@ -69,6 +69,7 @@ pub struct Ceiling<'a> {
 }
 
 /// Transient state while the merged chunk is in ceiling coordinates.
+#[derive(Clone)]
 pub(crate) struct View {
     pub reflection: Reflection,
     tail: Vec<MaterialId>,

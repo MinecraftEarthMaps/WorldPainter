@@ -463,11 +463,6 @@ pub(crate) fn export_pipeline(
     if let Some(observer) = observer {
         observer.send(progress::Update::Regions(order.len()))?;
     }
-    let mut staged = if layers.iter().any(|l| l.defers_objects()) {
-        Some(store::Store::new()?)
-    } else {
-        None
-    };
     let mut fixups = fixups::Queue::new(&order, global_fixups);
     let mut cache = std::collections::HashMap::new();
     let mut generated = Vec::new();
@@ -488,6 +483,18 @@ pub(crate) fn export_pipeline(
                 .thread_name(|i| format!("exporting-{i}"))
                 .build()?,
         )
+    } else {
+        None
+    };
+    let mut staged = if layers.iter().any(|l| l.defers_objects()) {
+        // The parallel renderer already holds one batch of regions at once.
+        // Keep their owner chunks through global fixups if that's the whole
+        // export. Larger worlds continue to spill batches to a temporary file.
+        let resident = global_fixups
+            && count == order.len()
+            && pool.is_some()
+            && matches!(output, Output::Files(_));
+        Some(store::Store::new(resident)?)
     } else {
         None
     };
@@ -713,8 +720,8 @@ pub(crate) fn export_pipeline(
     drop(workers);
     if let Some(mut store) = staged {
         if let (Some(pool), Output::Files(write)) = (&pool, &output) {
-            // Only the final owner chunks are encoded. Stage reads share a
-            // cursor, while inflation, normalisation and writing are independent.
+            // Take each owner once. Only taking ownership or reading the
+            // shared file requires a lock. Decode and write in parallel.
             let source = std::sync::Mutex::new(store);
             let writing = pool.install(|| {
                 generated

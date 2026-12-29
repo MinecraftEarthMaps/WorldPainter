@@ -177,6 +177,20 @@ impl BlockPropertiesCalculator {
         height: usize,
         report: Reporter<'_>,
     ) -> Result<LightVolume> {
+        // No sweep can reach above the tallest non-air block plus the
+        // 15-block propagation halo. Named formats omit these uniform,
+        // fully sunlit sections. Numbered formats explicitly write them.
+        let occupied: Vec<_> = r
+            .chunks
+            .values()
+            .map(|c| (self.highest(c, p) - c.min + 1) as usize)
+            .collect();
+        let height = if self.numbered {
+            height
+        } else {
+            let peak = occupied.iter().copied().max().unwrap_or_default();
+            height.min((peak + 15).next_multiple_of(16))
+        };
         // Store only existing chunks and pad each column at both ends. Index
         // zero is a sentinel for an absent neighbour, never a source of light.
         let stride = height + 2;
@@ -205,20 +219,19 @@ impl BlockPropertiesCalculator {
             }
             Ok(())
         };
-        for (&(cx, cy), c) in &mut r.chunks {
+        for ((&(cx, cy), c), span) in r.chunks.iter_mut().zip(occupied) {
             if report.observer.is_some() {
                 emit(cx - r.coords.0 * 32 + 1)?;
             }
             let start = positions[&(cx, cy)];
             // firstPass starts at the top of the highest occupied section.
-            let highest = self.highest(c, p);
             if self.numbered && self.sky {
-                c.heights.fill(highest.max(c.min));
+                c.heights.fill(c.min + span.saturating_sub(1) as i32);
             }
-            if highest >= c.min {
-                tops.insert((cx, cy), (highest - c.min) as usize);
+            if span > 0 {
+                tops.insert((cx, cy), span - 1);
             }
-            let top = ((highest - c.min + 1) as usize).next_multiple_of(16);
+            let top = span.next_multiple_of(16);
             for (i, col) in c.columns.iter_mut().enumerate() {
                 let index = start + i;
                 let base = index * stride;
@@ -511,15 +524,16 @@ impl BlockPropertiesCalculator {
             for section in (0..height / 16).rev() {
                 let mut sky = vec![0i8; 2048];
                 let mut block = vec![0i8; 2048];
-                for i in 0..256 {
-                    let base = (start + i) * stride;
-                    for j in (0..16).rev() {
-                        let h = section * 16 + j;
-                        let at = base + h + 1;
-                        let index = j * 128 + i / 2;
-                        let shift = (i & 1) * 4;
-                        sky[index] |= ((light[at] & 15) << shift) as i8;
-                        block[index] |= ((light[at] >> 4) << shift) as i8;
+                // Two consecutive X columns share a byte in each NBT
+                // array. Pack both nibbles together in a single store.
+                for pair in 0..128 {
+                    let base = (start + 2 * pair) * stride + section * 16 + 1;
+                    for j in 0..16 {
+                        let a = light[base + j];
+                        let b = light[base + stride + j];
+                        let index = j * 128 + pair;
+                        sky[index] = ((a & 15) | (b << 4)) as i8;
+                        block[index] = ((a >> 4) | (b & 240)) as i8;
                     }
                 }
                 let level = c.min / 16 + section as i32;

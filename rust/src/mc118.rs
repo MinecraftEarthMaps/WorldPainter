@@ -137,7 +137,7 @@ fn pack_cube(
     Ok(tag)
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct ChunkData {
     // Ordinary chunks have full biome coverage. Ceiling-only chunks start
     // without a biome array and allocate it on the first feature write.

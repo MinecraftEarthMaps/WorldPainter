@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Disk-backed intermediate chunks for WPObjectFixup. Only the owner writes
+//! Intermediate chunks for WPObjectFixup. Only the owner writes
 //! each chunk. Synthetic margin chunks never become part of the stored world.
 use super::{Chunk, Coordinates, MaterialId, Region, Result};
 use fastnbt::{ByteArray, IntArray, Value};
@@ -193,14 +193,20 @@ impl Record {
         })
     }
 }
-pub(super) struct CompressedRegion {
-    coords: Coordinates,
-    chunks: Vec<(Coordinates, Vec<u8>)>,
+
+pub(super) enum StagedRegion {
+    Ready(Region),
+    Compressed(Coordinates, Vec<(Coordinates, Vec<u8>)>),
 }
-impl CompressedRegion {
+
+impl StagedRegion {
     pub fn decode(self) -> Result<Region> {
-        let mut region = Region::new(self.coords);
-        for (key, bytes) in self.chunks {
+        let (coords, chunks) = match self {
+            Self::Ready(region) => return Ok(region),
+            Self::Compressed(coords, chunks) => (coords, chunks),
+        };
+        let mut region = Region::new(coords);
+        for (key, bytes) in chunks {
             let record: Record = fastnbt::from_reader(DeflateDecoder::new(bytes.as_slice()))?;
             region.chunks.insert(key, record.unpack(key)?);
         }
@@ -208,29 +214,53 @@ impl CompressedRegion {
     }
 }
 
-pub(super) struct Store {
-    file: File,
-    index: BTreeMap<Coordinates, (u64, u64)>,
+pub(super) enum Store {
+    Resident(BTreeMap<Coordinates, Region>),
+    Disk {
+        file: File,
+        index: BTreeMap<Coordinates, (u64, u64)>,
+    },
 }
+
+fn translate(c: &mut Chunk, ids: &[MaterialId]) {
+    for id in c.columns.iter_mut().flatten() {
+        *id = ids[*id as usize];
+    }
+}
+
 impl Store {
-    pub fn new() -> Result<Self> {
-        Ok(Self {
+    pub fn new(resident: bool) -> Result<Self> {
+        if resident {
+            return Ok(Self::Resident(BTreeMap::new()));
+        }
+        Ok(Self::Disk {
             file: tempfile::tempfile()?,
             index: BTreeMap::new(),
         })
     }
     pub fn put_region(
         &mut self,
-        region: Region,
+        mut region: Region,
         pool: &rayon::ThreadPool,
         translation: Option<&[MaterialId]>,
     ) -> Result<()> {
         let coords = region.coords;
-        let chunks = region
+        region
             .chunks
-            .into_values()
-            .filter(|c| (c.x >> 5, c.z >> 5) == coords)
-            .collect::<Vec<_>>();
+            .retain(|&(x, z), _| (x >> 5, z >> 5) == coords);
+        if let Self::Resident(owners) = self {
+            if let Some(ids) = translation {
+                pool.install(|| {
+                    region
+                        .chunks
+                        .par_iter_mut()
+                        .for_each(|(_, c)| translate(c, ids))
+                });
+            }
+            owners.insert(coords, region);
+            return Ok(());
+        }
+        let chunks = region.chunks.into_values().collect::<Vec<_>>();
         // Compress independently, then append in coordinate order so the
         // coordinator can safely read and update the index during fixups.
         let encoded = pool.install(|| {
@@ -238,9 +268,7 @@ impl Store {
                 .into_par_iter()
                 .map(|mut c| {
                     if let Some(ids) = translation {
-                        for id in c.columns.iter_mut().flatten() {
-                            *id = ids[*id as usize];
-                        }
+                        translate(&mut c, ids);
                     }
                     let key = (c.x, c.z);
                     Self::encode(c)
@@ -260,27 +288,45 @@ impl Store {
         Ok(out.finish()?)
     }
     pub fn put(&mut self, c: Chunk) -> Result<()> {
+        if let Self::Resident(owners) = self {
+            let region = owners
+                .get_mut(&(c.x >> 5, c.z >> 5))
+                .ok_or("missing staged region")?;
+            region.chunks.insert((c.x, c.z), c);
+            return Ok(());
+        }
         self.append((c.x, c.z), &Self::encode(c)?)
     }
     fn append(&mut self, key: Coordinates, bytes: &[u8]) -> Result<()> {
-        let offset = self.file.seek(SeekFrom::End(0))?;
-        self.file.write_all(bytes)?;
-        self.index.insert(key, (offset, bytes.len() as u64));
+        let Self::Disk { file, index } = self else {
+            unreachable!()
+        };
+        let offset = file.seek(SeekFrom::End(0))?;
+        file.write_all(bytes)?;
+        index.insert(key, (offset, bytes.len() as u64));
         Ok(())
     }
-    pub fn read_owner(&mut self, coords: Coordinates) -> Result<CompressedRegion> {
+    pub fn read_owner(&mut self, coords: Coordinates) -> Result<StagedRegion> {
+        let (file, index) = match self {
+            Self::Resident(owners) => {
+                return Ok(StagedRegion::Ready(
+                    owners.remove(&coords).ok_or("missing staged region")?,
+                ))
+            }
+            Self::Disk { file, index } => (file, index),
+        };
         let mut chunks = Vec::new();
         let x = coords.0 * 32;
-        for (&key, &(offset, len)) in self.index.range((x, i32::MIN)..=(x + 31, i32::MAX)) {
+        for (&key, &(offset, len)) in index.range((x, i32::MIN)..=(x + 31, i32::MAX)) {
             if key.1 >> 5 != coords.1 {
                 continue;
             }
             let mut bytes = vec![0; len.try_into()?];
-            self.file.seek(SeekFrom::Start(offset))?;
-            self.file.read_exact(&mut bytes)?;
+            file.seek(SeekFrom::Start(offset))?;
+            file.read_exact(&mut bytes)?;
             chunks.push((key, bytes));
         }
-        Ok(CompressedRegion { coords, chunks })
+        Ok(StagedRegion::Compressed(coords, chunks))
     }
     pub fn load(
         &mut self,
@@ -288,14 +334,7 @@ impl Store {
         [x0, z0, x1, z1]: [i32; 4],
         fixup_palette: Option<&crate::materials::NamedPalette>,
     ) -> Result<()> {
-        for (&key, &(offset, len)) in self.index.range((x0, i32::MIN)..=(x1, i32::MAX)) {
-            if key.1 < z0 || key.1 > z1 || r.chunks.contains_key(&key) {
-                continue;
-            }
-            self.file.seek(SeekFrom::Start(offset))?;
-            let input = DeflateDecoder::new((&mut self.file).take(len));
-            let record: Record = fastnbt::from_reader(input)?;
-            let mut chunk = record.unpack(key)?;
+        let insert = |r: &mut Region, key, mut chunk: Chunk| {
             if let Some(p) = fixup_palette {
                 crate::block_entities::normalise(&mut chunk, p);
                 if !p.numbered() {
@@ -303,6 +342,34 @@ impl Store {
                 }
             }
             r.chunks.insert(key, chunk);
+        };
+        match self {
+            Self::Resident(owners) => {
+                // Keep the same copy-on-load behaviour as the file store.
+                // A clean eviction must discard temporary normalisation and
+                // changes to margin chunks. Only dirty chunks are put back.
+                for (&(_, rz), region) in owners.range((x0 >> 5, i32::MIN)..=(x1 >> 5, i32::MAX)) {
+                    if !((z0 >> 5)..=(z1 >> 5)).contains(&rz) {
+                        continue;
+                    }
+                    for (&key, chunk) in region.chunks.range((x0, i32::MIN)..=(x1, i32::MAX)) {
+                        if (z0..=z1).contains(&key.1) && !r.chunks.contains_key(&key) {
+                            insert(r, key, chunk.clone());
+                        }
+                    }
+                }
+            }
+            Self::Disk { file, index } => {
+                for (&key, &(offset, len)) in index.range((x0, i32::MIN)..=(x1, i32::MAX)) {
+                    if key.1 < z0 || key.1 > z1 || r.chunks.contains_key(&key) {
+                        continue;
+                    }
+                    file.seek(SeekFrom::Start(offset))?;
+                    let input = DeflateDecoder::new((&mut *file).take(len));
+                    let record: Record = fastnbt::from_reader(input)?;
+                    insert(r, key, record.unpack(key)?);
+                }
+            }
         }
         Ok(())
     }
