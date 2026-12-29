@@ -19,7 +19,7 @@ class WorldSchemas {
     public static void main(String[] args) throws Exception {
         try (var stream = new ObjectOutputStream(new GZIPOutputStream(new FileOutputStream(args[0])))) {
             out = stream;
-            for (Class<?> c : new Class<?>[] {HashMap.class, LinkedHashMap.class, LinkedHashSet.class, TreeMap.class, ArrayList.class, BitSet.class, Date.class,
+            for (Class<?> c : new Class<?>[] {HashMap.class, LinkedHashMap.class, HashSet.class, LinkedHashSet.class, TreeMap.class, ArrayList.class, BitSet.class, Date.class,
                     WorldExportSettings.class, World2.BorderSettings.class, GameType.class, Generator.class, Dimension.Anchor.class, Dimension.Role.class,
                     Dimension.Border.class, Dimension.WallType.class, Dimension.LayerAnchor.class, Overlay.class,
                     UUID.class, File.class, Serializable[].class, Integer.class, Float.class, Double.class, Long.class, Short.class, Byte.class, Terrain.class, Boolean.class, java.awt.Point.class, javax.vecmath.Point3i.class,
@@ -29,7 +29,7 @@ class WorldSchemas {
                     org.pepsoft.worldpainter.layers.plants.PlantLayer.PlantSettings[].class}) {
                 emit(c.getName(), c);
             }
-            for (String name : ("themes.SimpleTheme themes.impl.fancy.FancyTheme themes.impl.fancy.FancyPostGenerationTheme themes.HeightFilter biomeschemes.CustomBiome World2 Dimension Tile NoiseSettings history.HistoryEntry MixedMaterial MixedMaterial$Row MixedMaterial$Mode "
+            for (String name : ("themes.impl.fancy.RiverNode themes.SimpleTheme themes.impl.fancy.FancyTheme themes.impl.fancy.FancyPostGenerationTheme themes.HeightFilter biomeschemes.CustomBiome World2 Dimension Tile NoiseSettings history.HistoryEntry MixedMaterial MixedMaterial$Row MixedMaterial$Mode "
                     + "layers.tunnel.TunnelLayer layers.tunnel.TunnelLayer$LayerSettings layers.tunnel.TunnelLayer$Mode layers.tunnel.TunnelLayer$LayerMode layers.tunnel.TunnelLayer$FillMode layers.tunnel.TunnelLayer$EdgeShape "
                     + "layers.Layer$DataSize layers.CliffCarver layers.CustomAnnotationLayer layers.pockets.UndergroundPocketsLayer layers.CombinedLayer layers.plants.PlantLayer layers.plants.PlantLayer$PlantSettings "
                     + "layers.groundcover.GroundCoverLayer layers.groundcover.GroundCoverLayer$LayerAnchor "

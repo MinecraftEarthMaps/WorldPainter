@@ -100,6 +100,7 @@ globalThis.__scalingBindings=function({types,call,Dimension,Tile,Point,HashSet,H
         }
     }
     class RODelegatingDimension extends Dimension {
+        getGarden() { return this.source.getGarden(); }
         constructor(source) {
             if (new.target===RODelegatingDimension) throw new TypeError("Abstract dimension");
             const view=Object.create(new.target.prototype);

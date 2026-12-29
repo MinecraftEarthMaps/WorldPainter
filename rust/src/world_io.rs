@@ -195,7 +195,11 @@ fn read_tile(
         return Err("tile outside coordinate range".into());
     }
     let tile = d.ensure_tile(x, y);
-    tile.seeds = s.reference(h, "seeds");
+    let seeds = s.reference(h, "seeds");
+    // Tile.init drops empty seed sets on deserialisation.
+    if seeds != Handle::default() && s.elements(seeds).next().is_some() {
+        tile.seeds = seeds;
+    }
     let terrain = s.array(h, "terrain", b'B')?;
     // Tile.init resets tall on legacy tiles without a saved height limit.
     let tall = s.int(h, "maxHeight", 0) != 0 && s.int(h, "tall", 0) != 0;
@@ -628,7 +632,7 @@ impl World2 {
                         Some(&saved),
                     )?;
                     let seeds = stream.reference(tile, "seeds");
-                    if seeds != Handle::default() {
+                    if seeds != Handle::default() && stream.elements(seeds).next().is_some() {
                         region_seeds.push((x, y, seeds));
                     }
                 }

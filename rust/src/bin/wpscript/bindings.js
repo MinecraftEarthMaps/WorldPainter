@@ -4,6 +4,7 @@ globalThis.argc = argv.length;
 globalThis.arguments = argv.slice(1);
 globalThis.print = (...args) => __print(args.map(String).join(" "));
 (() => {
+    const seedId=Symbol("seedId");
     const runFilterMapping=__runFilterMapping;
     delete globalThis.__runFilterMapping;
     const terminate=__exit;
@@ -255,7 +256,10 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         }
         transform(t) {
             if (t.isScaling()) throw new Error("Scaling tiles not supported");
+            const [wi]=dimensionIds.get(this.d);
+            garden.flush(wi);
             const [slot,x,y] = this.invoke("tileTransform",[this.x,this.y,t.turns,t.dx,t.dy]);
+            garden.refresh(wi);
             const copy = Object.assign(Object.create(Tile.prototype),{x,y});
             return detach(copy,dimensionIds.get(this.d)[0],slot);
         }
@@ -556,6 +560,8 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     function readOnlySnapshot() { throw new Error("UnsupportedOperationException"); }
     const snapshotStates=new WeakMap(), attachedAt=new WeakMap();
     class TileSnapshot extends Tile {
+        plantSeed() { return readOnlySnapshot(); }
+        removeSeed() { return readOnlySnapshot(); }
         toString() { return "TileSnapshot[x="+this.x+",y="+this.y+"]"; }
         getMinHeight() { return snapshotStates.get(this).min; }
         getMaxHeight() { return snapshotStates.get(this).max; }
@@ -1085,7 +1091,9 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             const observed=callbacks.listening();
             const removed=observed ? new HashSet(api.getTiles()) : null;
             const retained=Array.from(tiles.values(),tile=>[tile.x,tile.y]);
+            garden.flush(world);
             const [originals,staged,count]=invoke("transformTiles",[t.turns,t.dx,t.dy],retained,scaling,observed);
+            garden.refresh(world);
             api.clearUndo();
             for (const [slot,x,y] of originals) detach(tiles.get(x+","+y),world,slot);
             tiles.clear();
@@ -1117,6 +1125,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
                 if (api.isTilePresent(t.x,t.y)) throw new Error("Tile already set");
                 throw new Error("Tile belongs to another dimension");
             }
+            if (owner!==world) garden.flush(owner);
             invoke("addTile",t.x,t.y,t.lease(),owner);
             attachedAt.set(t,++revision);
             undo.detach(t);
@@ -1268,6 +1277,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         toString() { return this.x+","+this.z; }
     }
     function equalityKey(value) {
+        if (value?.[seedId]!=null) return "seed:"+value[seedId];
         if (value instanceof MinecraftCoords) return "chunk:"+value;
         if (value instanceof Path) return "path:"+value.path;
         if (value instanceof Tile) return "tile:"+value.x+","+value.y;
@@ -1397,6 +1407,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         }
     }
     function syncWorld(world) {
+        garden.flush(worlds.get(world));
         volumes.flush();
         for (const model of trackedModels) flushModel(model);
         entities.sync();
@@ -4809,6 +4820,8 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     delete globalThis.__scalingBindings;
     __flatteningBindings({types,call,Tile,Point,HashSet,HashMap,ArrayList,dimensionIds,coordinates,readOnlySnapshot,terrainSet,builtins});
     delete globalThis.__flatteningBindings;
+    const garden=__gardenBindings({types,call,Dimension,Tile,Point3i,builtins,HashSet,ArrayList,events,undo,dimensionIds});
+    delete globalThis.__gardenBindings;
     __materialBindings({call,types,enumType,Material,Direction,Integer,fixedMap});
     delete globalThis.__materialBindings;
     __objectExporterBindings({types,enumType,Material,WPObject,Capability});

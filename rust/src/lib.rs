@@ -55,6 +55,7 @@ pub mod export;
 pub mod export_settings;
 pub mod frost;
 mod geometry;
+pub mod river_nodes;
 mod goodies;
 pub mod ground_cover;
 pub mod jnbt;

@@ -41,6 +41,7 @@ globalThis.__flatteningBindings=function({types,call,Tile,Point,HashSet,HashMap,
         return new ArrayList(ordered.filter((l,i)=>!i || l.compareTo(ordered[i-1])!==0));
     }
     class ReadOnlyTile extends Tile {
+        getSeeds() { return null; }
         constructor() {
             if (new.target===ReadOnlyTile) throw new TypeError("Abstract tile");
             return Object.create(new.target.prototype);

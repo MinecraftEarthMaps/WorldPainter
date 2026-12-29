@@ -1541,6 +1541,23 @@ impl Host {
             "tileRegistry" => self.tile_registry(),
             "importHeightTile" => self.import_tile(a[1].clone()),
             "flatteningTile" => self.flattening_tile(&a),
+            "gardenSeed" => self
+                .worlds
+                .get_mut(index(&a[1])?)
+                .ok_or("unknown world")?
+                .stream
+                .script_seed(serde::Deserialize::deserialize(&a[2])?, &a[3]),
+            "riverSources" => Ok(json!(wp_slope::river_nodes::sources(
+                string(&a[1])?.parse()?,
+                serde::Deserialize::deserialize(&a[2])?
+            ))),
+            "riverRings" => Ok(json!(wp_slope::river_nodes::rings())),
+            "riverSegment" => Ok(json!(wp_slope::river_nodes::segment(
+                serde::Deserialize::deserialize(&a[1])?,
+                serde::Deserialize::deserialize(&a[2])?,
+                serde::Deserialize::deserialize(&a[3])?,
+                a[4] == true
+            )?)),
             "scaleOrder" => {
                 let mut points: Vec<(i32, i32)> = serde::Deserialize::deserialize(&a[1])?;
                 if a[2] == true {
@@ -1934,6 +1951,23 @@ impl Host {
                     return world
                         .transform_overlays(&anchor, turns, dx, dy, scale)
                         .map(|_| Value::Null);
+                }
+                if method == "tileSeeds" {
+                    let d = if let Some(id) = detached {
+                        self.detached.get(id, wi)?
+                    } else {
+                        &mut world
+                            .dimensions
+                            .get_mut(&anchor)
+                            .ok_or("unknown dimension")?
+                            .dimension
+                    };
+                    return world.stream.script_tile_seeds(
+                        d,
+                        serde::Deserialize::deserialize(&a[4])?,
+                        serde::Deserialize::deserialize(&a[5])?,
+                        &a[6],
+                    );
                 }
                 if method == "tileTransform" {
                     let d = if let Some(id) = detached {

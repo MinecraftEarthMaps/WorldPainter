@@ -163,11 +163,14 @@ impl Graph {
     /// LinkedHashSet inherits HashSet.writeObject. Preserve the actual
     /// traversal order of script selections in the serialized project.
     pub fn ordered_set(&mut self, items: Vec<Handle>) -> Result<Handle> {
+        self.hash_set("java.util.LinkedHashSet", items)
+    }
+    fn hash_set(&mut self, class: &str, items: Vec<Handle>) -> Result<Handle> {
         let n = i32::try_from(items.len())?;
         let capacity = (items.len() * 4 / 3 + 1)
             .next_power_of_two()
             .clamp(16, 1 << 30) as i32;
-        let set = self.object("java.util.LinkedHashSet", &[])?;
+        let set = self.object(class, &[])?;
         self.custom(
             set,
             [
@@ -236,6 +239,11 @@ impl Graph {
                 .ok_or("missing wrapper platform")?;
             let platform = self.get(id)?;
             self.s.nodes[h.0] = self.s.node(platform).clone();
+            return Ok(());
+        }
+        if name == "java.util.HashSet" {
+            let set = self.hash_set(&name, self.s.set_elements(h)?)?;
+            self.s.nodes.swap(h.0, set.0);
             return Ok(());
         }
         if name == "java.io.File" {

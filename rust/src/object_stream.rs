@@ -2,6 +2,7 @@
 //! Data-only Java Object Serialization for WorldIO. Handles are arena
 //! indices, so cyclic World2/Dimension references never require recursive copies.
 mod collections;
+mod garden;
 pub(crate) mod attributes;
 pub(crate) mod schema;
 mod writer;
