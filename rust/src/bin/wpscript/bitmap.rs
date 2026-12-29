@@ -190,6 +190,36 @@ impl Bitmap {
         }
         range
     }
+    // Integer samples already equal Math.round(getHeight(...)). Resolve
+    // the sample format and bounds once for each vertical run of the mask.
+    pub fn map_column(
+        &self,
+        x: i32,
+        y: i32,
+        channel: usize,
+        table: &[i32],
+        out: &mut [i32],
+    ) -> bool {
+        let (x, y) = (x as usize, y as usize);
+        if x >= self.width || y >= self.height || out.len() > self.height - y {
+            return false;
+        }
+        let start = (x + self.width * y) * self.stride + channel;
+        let step = self.width * self.stride;
+        fn map<T: Copy + Into<i64>>(samples: &[T], step: usize, table: &[i32], out: &mut [i32]) {
+            for (level, sample) in out.iter_mut().zip(samples.iter().step_by(step)) {
+                *level = table.get((*sample).into() as usize).copied().unwrap_or(-1);
+            }
+        }
+        match &self.samples {
+            DecodingResult::U8(v) => map(&v[start..], step, table, out),
+            DecodingResult::U16(v) => map(&v[start..], step, table, out),
+            DecodingResult::I16(v) => map(&v[start..], step, table, out),
+            DecodingResult::U32(v) => map(&v[start..], step, table, out),
+            _ => return false,
+        }
+        true
+    }
     pub fn sample(&self, x: i32, y: i32) -> f64 {
         self.band(x, y, self.channel)
     }

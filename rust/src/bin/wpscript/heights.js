@@ -224,7 +224,10 @@ globalThis.__heightMaps = function(call,NoiseSettings,File,BufferedImage) {
         constructor() { this.withScale(1).withOffset(0,0).withRotation(0); }
         withName(name) { this.name = name; return this; }
         withHeightMap(base) { this.base = base; return this; }
-        withScale(x,y=x) { this.scale = [x,y]; return this; }
+        withScale(x,y) {
+            this.scale = arguments.length===1 ? [Math.fround(x),Math.fround(x)] : [x|0,y|0];
+            return this;
+        }
         withOffset(x,y) { this.offset = [x,y]; return this; }
         withRotation(r) { this.rotation = r; return this; }
         now() { return new TransformingHeightMap(this.name,this.base,...this.scale,...this.offset,this.rotation); }

@@ -210,9 +210,6 @@ impl Mapping {
         } else if terrain && !valid(constant) {
             return Err("invalid constant value".into());
         }
-        if image.is_some() && self.scale <= 0 {
-            return Err("invalid scale".into());
-        }
         let image = image.map(|base| {
             if self.scale == 100 && self.shift == [0; 2] {
                 base
@@ -247,6 +244,22 @@ impl Mapping {
 }
 
 impl Plan {
+    // Integer translations preserve BitmapHeightMap's integer overload.
+    // Other transforms dispatch to the float overload and must stay scalar.
+    fn raster(&self) -> Option<(&dyn wp_slope::HeightRaster, i32, i32)> {
+        let mut map = self.image.as_deref()?;
+        let (mut x, mut y) = (0i32, 0i32);
+        while let Heights::Translate(child, [dx, dy]) = map {
+            x = x.wrapping_add(*dx);
+            y = y.wrapping_add(*dy);
+            map = child;
+        }
+        match map {
+            Heights::Raster(source) if self.grey => Some((source.as_ref(), x, y)),
+            _ => None,
+        }
+    }
+
     fn sample(&self, x: i32, y: i32) -> Result<Option<i32>> {
         let Some(image) = &self.image else {
             return Ok(Some(self.constant));
@@ -340,6 +353,7 @@ impl Plan {
             // Every mutable filter input is tile-local. Keep the original
             // x-major traversal within a tile, including chunk-sized masks.
             let context = MappingContext::new(d, bounds, filter.needs_target_slopes());
+            let raster = self.raster();
             d.edit_tiles_in_parallel(bounds, |tile| -> std::result::Result<(), String> {
                 let local = context.tile(tile.x, tile.y);
                 let mut changes = None;
@@ -347,10 +361,32 @@ impl Plan {
                 let top = i64::from(tile.y) * 128;
                 let [x1, y1, x2, y2] = bounds.unwrap_or([left, top, left + 128, top + 128]);
                 // Preserve x-major order for BIT_PER_CHUNK, whose cells alias.
+                let rows = top.max(y1)..(top + 128).min(y2);
+                if rows.is_empty() {
+                    return Ok(());
+                }
+                let mut levels = [-1; 128];
+                let column = &mut levels[..(rows.end - rows.start) as usize];
                 for x in left.max(x1)..(left + 128).min(x2) {
-                    for y in top.max(y1)..(top + 128).min(y2) {
-                        let (x, y) = (x as i32, y as i32);
-                        let Some(value) = self.sample(x, y).map_err(|e| e.to_string())? else {
+                    let x = x as i32;
+                    let mapped = raster.is_some_and(|(source, dx, dy)| {
+                        source.map_column(
+                            x.wrapping_sub(dx),
+                            (rows.start as i32).wrapping_sub(dy),
+                            &self.table,
+                            column,
+                        )
+                    });
+                    for (i, y) in rows.clone().enumerate() {
+                        let y = y as i32;
+                        let value = if mapped {
+                            if column[i] == -1 {
+                                continue;
+                            }
+                            column[i]
+                        } else if let Some(value) = self.sample(x, y).map_err(|e| e.to_string())? {
+                            value
+                        } else {
                             continue;
                         };
                         let Some(out) = ScriptFilter::scale_value(

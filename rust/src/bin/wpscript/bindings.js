@@ -2257,7 +2257,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             return new CombinedFilter(other instanceof CombinedFilter ? [...other.children,this] : [other,this]);
         }
         modifyStrength(x,y,strength) {
-            return call("modifyStrength",this.specs(),[Number(x),Number(y),Number(strength)]);
+            return call("modifyStrength",this.specs(),[x|0,y|0,Math.fround(strength)]);
         }
     }
     class CombinedFilter extends Filter {
@@ -2383,16 +2383,15 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     }
     class DefaultFilter extends Filter {
         static buildForDimension(d) { return new FilterBuilder(d); }
-        static fromOperation(steps,layers) {
-            return Object.assign(Object.create(DefaultFilter.prototype),{steps,layers,targets:[],dimension:null});
-        }
         constructor(d,inside,outside,above,below,feather,only,on,except,off,degrees,higher) {
             super();
             this.targets=[];
             if (inside && outside) throw new Error("inSelection and outsideSelection are mutually exclusive");
             this.dimension=d;
             this.layers={};
-            this.steps=[["aboveLevel",above|0,null],["belowLevel",below|0,null]];
+            this.steps=[];
+            if ((above|0)!==-2147483648) this.steps.push(["aboveLevel",above|0,null]);
+            if ((below|0)!==-2147483648) this.steps.push(["belowLevel",below|0,null]);
             if (inside || outside) this.steps.push([inside ? "inSelection" : "outsideSelection",null,null]);
             if (feather) this.steps.push(["feather",null,null]);
             if ((degrees|0)>=0) this.steps.push([higher ? "slopeIsAbove" : "slopeIsBelow",degrees|0,null]);
@@ -2415,55 +2414,80 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         }
         getDimension() { return this.dimension; }
         specs() {
-            return [...this.targets.flatMap(t=>t.specs()),{steps:this.steps,dimension:dimensionIds.get(this.dimension)}];
+            const dimension=dimensionIds.get(this.dimension);
+            // Compile single selectors into one native DefaultFilter so selection,
+            // exclusions, inclusions, level and slope run in WPCore order.
+            if (this.targets.every(t=>t instanceof TerrainOrLayerFilter))
+                return [{steps:[...this.targets.flatMap(t=>t.steps),...this.steps],dimension}];
+            return [...this.targets.flatMap(t=>t.specs()),{steps:this.steps,dimension}];
         }
     }
     Object.assign(DefaultFilter,{Condition,LayerValue,Builder:FilterBuilder});
     function createFilter() {
-        const steps = [];
-        const layers = {};
-        let last, valued = false;
-        const builder = operation("createFilter", [], () => DefaultFilter.fromOperation(steps.slice(), {...layers}));
-        const names = ["aboveLevel", "belowLevel", "feather", "withValue", "orHigher", "orLower",
-            "aboveDegrees", "belowDegrees", "inSelection", "outsideSelection"];
-        for (const prefix of ["onlyOn", "exceptOn"]) {
-            for (const kind of ["Terrain","Layer","Biome","AutoBiome","AutoBiomes","Water","Land"]) {
-                names.push(prefix + kind);
-            }
+        // CreateFilterOp stores actual selectors. In particular withValue
+        // replaces the selected Layer with a LayerValue at call time.
+        const items={onlyOn:null,exceptOn:null};
+        let last="onlyOn", above=-2147483648, below=-2147483648, degrees=-1;
+        let inside=false, outside=false, feather=false, higher=false;
+        const builder=operation("createFilter",[],()=>new DefaultFilter(null,inside,outside,above,below,
+            feather,items.onlyOn!=null,items.onlyOn,items.exceptOn!=null,items.exceptOn,degrees,higher));
+        function method(name,fn) {
+            builder[name]=value=>{ fn(value); return builder; };
         }
-        for (const key of names) {
-            builder[key] = value => {
-                const isLayer = key.endsWith("Layer");
-                const prefix = ["onlyOn","exceptOn"].find(p => key.startsWith(p));
-                if (prefix) {
-                    if (Object.hasOwn(layers,prefix)) throw new ScriptException("Only one " + prefix + " condition may be specified");
-                    if (key.endsWith("Terrain")) terrainIndex(value);
-                    const biome = key.endsWith("Biome");
-                    if (biome && Math.abs(Number(value)) > 255) throw new ScriptException("Invalid biome " + value);
-                    last = prefix;
-                    valued = biome || key.endsWith("AutoBiomes");
-                    layers[prefix] = isLayer ? value : null;
-                } else if (key === "withValue") {
-                    const layer = layers[last];
-                    if (!layer || valued) throw new ScriptException("No layer selected for withValue, or more than one withValue specified");
-                    const size = String(layer.getDataSize());
-                    if (!["NIBBLE","BYTE"].includes(size)) throw new ScriptException("A value may only be specified for continuous or discrete layer types");
-                    if (Math.abs(Number(value)) > (size === "NIBBLE" ? 15 : 255)) throw new ScriptException("Invalid layer value " + value);
-                    if (["Biome","Annotations"].includes(layer.getName())) layers[last] = null;
-                    valued = true;
-                } else if (key === "orHigher" || key === "orLower") {
-                    // LayerValue(layer,value) already has Condition.EQUAL.
-                    throw new ScriptException(valued ? "Only one layer value condition may be specified" : "No layer value specified");
-                } else if (key.endsWith("Degrees")) {
-                    if (value < 0 || value > 90) throw new ScriptException("Degrees must be between 0 and 90 (inclusive)");
-                    if (steps.some(s => s[0].endsWith("Degrees"))) throw new ScriptException("aboveDegrees and belowDegrees may not both be specified");
-                } else if (key.endsWith("Selection") && steps.some(s => s[0].endsWith("Selection") && s[0] !== key)) {
-                    throw new ScriptException("inSelection and outsideSelection may not both be specified");
-                }
-                steps.push([key, value == null || isLayer ? null : Number(value), isLayer ? value.index : null]);
-                return builder;
-            };
+        method("aboveLevel",n=>above=n|0);
+        method("belowLevel",n=>below=n|0);
+        method("feather",()=>feather=true);
+        for (const aboveSlope of [true,false]) {
+            method(aboveSlope ? "aboveDegrees" : "belowDegrees",n=>{
+                n|=0;
+                if (n<0 || n>90) throw new ScriptException("Degrees must be between 0 and 90 (inclusive)");
+                if (degrees!==-1) throw new ScriptException("aboveDegrees and belowDegrees may not both be specified");
+                degrees=n;
+                higher=aboveSlope;
+            });
         }
+        function selection(within) {
+            if (within ? outside : inside)
+                throw new ScriptException("inSelection and outsideSelection may not both be specified");
+            inside=within;
+            outside=!within;
+        }
+        method("inSelection",()=>selection(true));
+        method("outsideSelection",()=>selection(false));
+        const selectors={
+            Terrain:n=>Terrain.VALUES[terrainIndex(n|0)],
+            Layer:layer=>layer,
+            Biome:n=>new LayerValue(builtins.get("Biome"),n|0),
+            AutoBiome:n=>new LayerValue(builtins.get("Biome"),-(n|0)),
+            AutoBiomes:()=>TerrainOrLayerFilter.AUTO_BIOMES,
+            Water:()=>TerrainOrLayerFilter.WATER,
+            Land:()=>TerrainOrLayerFilter.LAND
+        };
+        for (const prefix of Object.keys(items)) for (const [kind,select] of Object.entries(selectors)) {
+            method(prefix+kind,value=>{
+                if (items[prefix]!=null) throw new ScriptException(prefix==="onlyOn"
+                    ? 'Only one "only on" or condition may be specified'
+                    : 'Only one or "except on" condition may be specified');
+                items[prefix]=select(value);
+                last=prefix;
+            });
+        }
+        const label=()=>last==="onlyOn" ? '"only on"' : '"except on"';
+        method("withValue",value=>{
+            const layer=items[last];
+            if (!(layer instanceof Layer)) throw new ScriptException('No '+label()+' layer selected for "with value", or more than one "with value" specified');
+            if (![LayerDataSize.NIBBLE,LayerDataSize.BYTE].includes(layer.getDataSize()))
+                throw new ScriptException("A value may only be specified for continuous or discrete layer types");
+            items[last]=new LayerValue(layer,value|0);
+        });
+        for (const [name,qualifier] of [["orHigher","or higher"],["orLower","or lower"]]) method(name,()=>{
+            const item=items[last];
+            if (item==null || item instanceof Layer)
+                throw new ScriptException("No "+label()+" layer "+(item==null?"":"value ")+'specified for "'+qualifier+'"');
+            if (!(item instanceof LayerValue)) throw new TypeError("Expected a layer value");
+            // CreateFilterOp always uses LayerValue(layer, value), which sets Condition.EQUAL.
+            throw new ScriptException('Only one of "or lower" and "or higher" may be specified for '+label()+' value');
+        });
         return builder;
     }
     function mapping(operationName, source) {

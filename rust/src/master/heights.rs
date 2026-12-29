@@ -18,6 +18,11 @@ pub trait HeightRaster: Send + Sync {
         self.sample(x as i32, y as i32)
     }
     fn sample(&self, x: i32, y: i32) -> f64;
+    /// Optional bulk read for MappingOp. Return false to use scalar sampling.
+    /// Outputs are destination levels, with -1 for unmapped input samples.
+    fn map_column(&self, _x: i32, _y: i32, _table: &[i32], _out: &mut [i32]) -> bool {
+        false
+    }
     fn colour(&self, x: i32, y: i32) -> crate::anvil::Result<u32>;
     fn range(&self) -> [f64; 2];
 }
@@ -143,11 +148,10 @@ impl Heights {
             "TransformingHeightMap" => {
                 let offsets = [num("offsetX"), num("offsetY")];
                 let transform = s.reference(h, "transform");
-                let [sx, sy] =
-                    ["scaleX", "scaleY"].map(|k| f64::from(1f32 / s.real(h, k, 1.) as f32));
-                let angle = -s.real(h, "rotation", 0.);
+                let scale = ["scaleX", "scaleY"].map(|k| s.real(h, k, 1.) as f32);
+                let angle = s.real(h, "rotation", 0.) as f32;
                 if num("translateOnly") != 0
-                    || (transform == Handle::default() && sx == 1. && sy == 1. && angle == 0.)
+                    || (transform == Handle::default() && scale == [1.; 2] && angle == 0.)
                 {
                     return Some(Self::Translate(child(0)?, offsets));
                 }
@@ -157,12 +161,7 @@ impl Heights {
                     [["m00", "m01", "m02"], ["m10", "m11", "m12"]]
                         .map(|row| row.map(|field| s.real(transform, field, 0.)))
                 } else {
-                    let (sin, cos) = angle.sin_cos();
-                    let [dx, dy] = offsets.map(|n| f64::from(n.wrapping_neg()));
-                    [
-                        [sx * cos, -sx * sin, sx * dx],
-                        [sy * sin, sy * cos, sy * dy],
-                    ]
+                    Self::transform_matrix(scale, offsets, angle)
                 };
                 Some(Self::Transform(child(0)?, matrix))
             }
@@ -481,11 +480,18 @@ impl Heights {
     ) -> [[f64; 3]; 2] {
         let [sx, sy] = scale.map(|n| f64::from(1f32 / n));
         let [dx, dy] = offsets.map(|n| f64::from(n.wrapping_neg()));
+        // AffineTransform skips rotate and translate entirely when absent.
+        // In particular, a zero scale must not introduce NaN cross terms.
+        let [tx, ty] = if offsets == [0, 0] {
+            [0., 0.]
+        } else {
+            [sx * dx, sy * dy]
+        };
+        if rotation == 0. {
+            return [[sx, 0., tx], [0., sy, ty]];
+        }
         let (sin, cos) = (-f64::from(rotation)).sin_cos();
-        [
-            [sx * cos, -sx * sin, sx * dx],
-            [sy * sin, sy * cos, sy * dy],
-        ]
+        [[sx * cos, -sx * sin, tx], [sy * sin, sy * cos, ty]]
     }
     pub fn colour(&self, x: i32, y: i32) -> crate::anvil::Result<u32> {
         match self {
