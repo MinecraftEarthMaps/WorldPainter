@@ -63,6 +63,7 @@ pub mod objects;
 pub mod perlin;
 pub mod post_process;
 pub mod resources;
+mod river;
 mod surface_layers;
 pub mod terrain;
 pub mod tile;

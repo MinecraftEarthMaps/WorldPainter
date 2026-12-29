@@ -145,25 +145,7 @@ impl MixedMaterial {
             return Err("invalid mixed material rows".into());
         }
         if mode == "BLOBS" {
-            rows.sort_by_key(|row| row.count);
-            let background = rows.pop().unwrap().material;
-            let mut blobs = Vec::new();
-            let mut cumulative = 0.;
-            for (i, row) in rows.into_iter().enumerate() {
-                let permillage = row.count as f32 * 1000. / total as f32;
-                cumulative += permillage * (1000. - cumulative) / 1000.;
-                let scale = row.scale * s.real(h, "scale", 1.) as f32;
-                if !scale.is_finite() || scale <= 0. {
-                    return Err("invalid blob scale".into());
-                }
-                blobs.push(Blob {
-                    material: row.material,
-                    noise: PerlinNoise::new(seed.wrapping_add(i as i64 + 1)),
-                    chance: level_for_promillage(cumulative),
-                    scale,
-                });
-            }
-            return Ok(Self(Mode::Blobs(blobs, background)));
+            return Self::blobs(rows, total, seed, s.real(h, "scale", 1.) as f32);
         }
         if mode == "LAYERED" {
             rows.reverse();
@@ -213,6 +195,43 @@ impl MixedMaterial {
             }
             _ => Err(format!("unknown mixed material mode {mode}").into()),
         }
+    }
+    pub(crate) fn riverbed(seed: i64, p: &mut NamedPalette) -> Result<Self> {
+        let mut rows = Vec::new();
+        for (state, count) in [
+            ("grass_block[snowy=false]", 650),
+            ("gravel", 200),
+            ("clay", 50),
+            ("stone", 100),
+        ] {
+            rows.push(Row {
+                material: p.intern(state)?,
+                count,
+                scale: 1.,
+            });
+        }
+        Self::blobs(rows, 1000, seed, 3.)
+    }
+    fn blobs(mut rows: Vec<Row>, total: i32, seed: i64, scale_factor: f32) -> Result<Self> {
+        rows.sort_by_key(|row| row.count);
+        let background = rows.pop().unwrap().material;
+        let mut blobs = Vec::new();
+        let mut cumulative = 0.;
+        for (i, row) in rows.into_iter().enumerate() {
+            let permillage = row.count as f32 * 1000. / total as f32;
+            cumulative += permillage * (1000. - cumulative) / 1000.;
+            let scale = row.scale * scale_factor;
+            if !scale.is_finite() || scale <= 0. {
+                return Err("invalid blob scale".into());
+            }
+            blobs.push(Blob {
+                material: row.material,
+                noise: PerlinNoise::new(seed.wrapping_add(i as i64 + 1)),
+                chance: level_for_promillage(cumulative),
+                scale,
+            });
+        }
+        Ok(Self(Mode::Blobs(blobs, background)))
     }
     pub fn pattern_height(&self) -> Option<i32> {
         match &self.0 {

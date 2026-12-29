@@ -68,7 +68,7 @@ pub(crate) fn load(
     Ok(out)
 }
 
-fn columns(r: &Region) -> impl Iterator<Item = (i32, i32)> + use<> {
+pub(crate) fn columns(r: &Region) -> impl Iterator<Item = (i32, i32)> + use<> {
     let (x0, y0) = (r.coords.0 * 512 - 16, r.coords.1 * 512 - 16);
     (x0..x0 + 544).flat_map(move |x| (y0..y0 + 544).map(move |y| (x, y)))
 }
