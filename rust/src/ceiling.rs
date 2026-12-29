@@ -137,7 +137,7 @@ impl Ceiling<'_> {
                 nbt: crate::mc118::ChunkData {
                     biome_sections: Some(vec![false; source.biomes.len().div_ceil(4)]),
                     named_biomes: self.factory.named_biomes,
-                    ..Default::default()
+                    ..self.factory.chunk_data()
                 },
                 land_area: 0,
                 water_area: 0,

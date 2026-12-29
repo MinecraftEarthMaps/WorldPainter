@@ -227,7 +227,6 @@ impl BlockPropertiesCalculator {
                 continue;
             }
             let start = positions[&coords];
-            c.nbt.light_on = self.sky && self.block;
             if self.numbered && self.sky {
                 for (i, col) in c.columns.iter().enumerate() {
                     c.heights[i] = col

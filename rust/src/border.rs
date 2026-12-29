@@ -190,7 +190,7 @@ impl Edges {
             heights: [height; 256],
             biomes: vec![[biome; 16]; ((max - 1).div_euclid(4) - min.div_euclid(4) + 1) as usize],
             terrain_populated: wall || !(f.supports_population && d.populate),
-            nbt: Default::default(),
+            nbt: f.chunk_data(),
             land_area: 0,
             water_area: if wet { 256 } else { 0 },
         };

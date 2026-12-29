@@ -382,6 +382,7 @@ impl World2 {
         let h = project.source;
         let mut factory = WorldPainterChunkFactory::new(d);
         let version = self.export_version()?;
+        factory.mc_region = version == 0;
         factory.supports_population = version >= 2860 || version <= 1343;
         factory.numbered_biomes = version == 1343;
         factory.named_biomes = version >= 2860;

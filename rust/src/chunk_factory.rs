@@ -189,6 +189,7 @@ pub struct WorldPainterChunkFactory<'a> {
     pub top_relative: bool,
     pub subsurface_relative: bool,
     pub supports_population: bool,
+    pub(crate) mc_region: bool,
     pub(crate) column_biomes: bool,
     pub(crate) numbered_biomes: bool,
     pub(crate) named_biomes: bool,
@@ -210,12 +211,21 @@ impl<'a> WorldPainterChunkFactory<'a> {
             top_relative: false,
             subsurface_relative: false,
             supports_population: false,
+            mc_region: false,
             column_biomes: false,
             numbered_biomes: false,
             named_biomes: true,
             max_height: dimension.build_limits().1,
             cane: PerlinNoise::new(dimension.seed().wrapping_add(127411424)),
             exporters: vec![],
+        }
+    }
+    pub(crate) fn chunk_data(&self) -> crate::mc118::ChunkData {
+        // Anvil chunk constructors set LightPopulated/isLightOn even when
+        // the exporter is asked to skip one or both lighting calculations.
+        crate::mc118::ChunkData {
+            light_on: !self.mc_region,
+            ..Default::default()
         }
     }
     pub fn add_exporter(&mut self, exporter: Box<dyn FirstPassLayerExporter + 'a>) {
@@ -446,7 +456,7 @@ impl<'a> WorldPainterChunkFactory<'a> {
             biomes: vec![[0; 16]; ((max - 1).div_euclid(4) - min.div_euclid(4) + 1) as usize],
             terrain_populated: !(self.supports_population
                 && (d.populate || tile.bit(tile::POPULATE, ox, oy))),
-            nbt: Default::default(),
+            nbt: self.chunk_data(),
             land_area: 0,
             water_area: 0,
         };
