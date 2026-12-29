@@ -378,6 +378,7 @@ pub fn export_with_ceiling(
         None,
         Some(1),
         false,
+        &mut |_| Ok(()),
         Output::Callback(&mut save),
     )
 }
@@ -405,6 +406,7 @@ pub(crate) fn export_pipeline(
     properties: Option<&crate::lighting::BlockPropertiesCalculator>,
     threads: Option<usize>,
     global_fixups: bool,
+    progress: &mut dyn FnMut(f32) -> Result<()>,
     mut output: Output<'_>,
 ) -> Result<ExportStats> {
     let started = Instant::now();
@@ -561,6 +563,11 @@ pub(crate) fn export_pipeline(
                     output.write(&mut region, palette)?;
                     stats.record(ExportStage::DiskWriting, start.elapsed());
                 }
+            }
+            // Call only on the coordinating thread. Report 100% after
+            // the remaining fixups and staged writes have finished.
+            if index + 1 < order.len() {
+                progress((index + 1) as f32 / order.len() as f32)?;
             }
             // No worker can be reused after the final owner was staged.
             // Release its palette and exporter clones before the global pass.

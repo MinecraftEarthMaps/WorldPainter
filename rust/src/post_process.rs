@@ -271,8 +271,14 @@ impl PostProcessor {
             leave_plants: s.int(h, "leavePlants", 0) != 0,
         }
     }
-    pub(crate) fn with_skipped_leaves(mut self, skip: bool) -> Self {
-        self.persistent |= skip;
+    pub(crate) fn with_settings(
+        mut self,
+        options: &crate::export_settings::WorldExportSettings,
+    ) -> Self {
+        self.persistent |= options.skips(crate::export_settings::Step::Leaves);
+        if options.leave_sand_floating {
+            self.sand = FloatMode::Leave;
+        }
         self
     }
     pub fn apply(&self, r: &mut Region, p: &mut NamedPalette) -> Result<()> {

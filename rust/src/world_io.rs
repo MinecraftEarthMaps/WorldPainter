@@ -43,6 +43,7 @@ pub struct Anchor {
     pub id: i32,
 }
 
+#[derive(Clone)]
 pub struct ProjectDimension {
     pub dimension: Dimension,
     pub minecraft_seed: i64,
@@ -60,6 +61,22 @@ pub struct World2 {
     /// One-based CUSTOM_n slots repaired by World2.readObject.
     pub repaired_terrains: Vec<(usize, Terrain)>,
 }
+impl World2 {
+    /// A script progress receiver may re-enter the engine. Keep its actions
+    /// independent of the export in flight. Dimension tile buffers use COW.
+    pub fn export_snapshot(&self) -> Self {
+        Self {
+            name: self.name.clone(),
+            spawn: self.spawn,
+            dimensions: self.dimensions.clone(),
+            layers: self.layers.clone(),
+            source: self.source,
+            stream: self.stream.export_snapshot(),
+            repaired_terrains: self.repaired_terrains.clone(),
+        }
+    }
+}
+
 impl Stream {
     pub(crate) fn legacy_world(&self, h: Handle) -> bool {
         self.class_name(h) == Some("org.pepsoft.worldpainter.World")

@@ -81,6 +81,17 @@ impl crate::world_io::World2 {
         options: &crate::export_settings::WorldExportSettings,
         backup: &Backup,
     ) -> Result<(super::ExportReport, Option<PathBuf>)> {
+        self.export_with_backup_progress(path, name, options, backup, &mut |_, _| Ok(()))
+    }
+
+    pub fn export_with_backup_progress(
+        &self,
+        path: &Path,
+        name: &str,
+        options: &crate::export_settings::WorldExportSettings,
+        backup: &Backup,
+        progress: &mut dyn FnMut(i32, f32) -> Result<()>,
+    ) -> Result<(super::ExportReport, Option<PathBuf>)> {
         let Some(filename) = path.file_name() else {
             return Err("missing output directory name".into());
         };
@@ -91,7 +102,10 @@ impl crate::world_io::World2 {
         let world = parent.join(filename);
         match world.symlink_metadata() {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Ok((self.export_named(&world, name, options)?, None))
+                return Ok((
+                    self.export_named_progress(&world, name, options, progress)?,
+                    None,
+                ))
             }
             Err(e) => return Err(e.into()),
             Ok(_) => {}
@@ -115,7 +129,7 @@ impl crate::world_io::World2 {
             .prefix(".worldpainter-")
             .tempdir_in(parent)?;
         let replacement = staging.path().join("world");
-        let report = self.export_named(&replacement, name, options)?;
+        let report = self.export_named_progress(&replacement, name, options, progress)?;
         let current = level_metadata(&world)?;
         if current.modified()? != original.modified()? || current.len() != original.len() {
             return Err(

@@ -2613,20 +2613,9 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             if (!worlds.has(world)) throw new ScriptException("world may not be null");
             const dir = call("defaultExportDirectory");
             return operation("exportWorld", ["toDirectory"], o => {
-                const index = worlds.get(world);
                 // ExportWorldOp also refreshes Terrain's static registry for subsequent script operations.
                 for (let i=0; i<customMaterials.length; i++) Terrain.setCustomMaterial(i,world.getMixedMaterial(i));
-                syncWorld(world);
-                const threads=System.getProperty("org.pepsoft.worldpainter.threads") ??
-                    Configuration.getInstance()?.getMaxThreadCount()?.toString() ?? null;
-                const result = call("exportWorld",index,String(o.toDirectory ?? dir),mcemExports.has(world),threads);
-                const file = new File(result.path);
-                if (result.dimension == null)
-                    world.addHistoryEntry(HistoryEntry.WORLD_EXPORTED_FULL,world.getName(),file);
-                else
-                    world.addHistoryEntry(HistoryEntry.WORLD_EXPORTED_PARTIAL,world.getName(),file,
-                        world.getDimension(result.dimension).getName());
-                return null;
+                return exportWorldOperation(world,String(o.toDirectory ?? dir));
             });
         },
         createWorld() {
@@ -4742,6 +4731,9 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     generators.register(types);
     heightMaps.register(types);
     themes.register(types);
+    const exportWorldOperation=__exporterBindings({call,types,enumType,HashMap,fixedSet,wrapLayer,File,worlds,syncWorld,
+        WorldExportSettings,JavaExportSettings,HistoryEntry,System,Configuration,mcemExports,ScriptException});
+    delete globalThis.__exporterBindings;
     __heightImporter({call,types,heightMaps,themes,Configuration,World2,Dimension,Anchor,Role,HistoryEntry,
         Terrain,Point,FrostSettings,builtins,dimensionIds,events,undo});
     delete globalThis.__heightImporter;

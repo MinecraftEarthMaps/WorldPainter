@@ -185,6 +185,13 @@ fn run(args: Vec<String>, dir: String) -> Result<()> {
         globals.set("__loadScript", Func::from(load))?;
         let host = Rc::new(RefCell::new(host::Host::default()));
         inputs::install(&ctx, host.clone())?;
+        let exports = host.clone();
+        globals.set(
+            "__observedExport",
+            Func::from(move |request: String, receiver: rquickjs::Function| {
+                host::Host::observed_export(&exports, request, receiver)
+            }),
+        )?;
         let mappings = host.clone();
         globals.set(
             "__runFilterMapping",
@@ -302,6 +309,7 @@ fn run(args: Vec<String>, dir: String) -> Result<()> {
             ctx.eval::<(), _>(include_str!("generators.js"))?;
             ctx.eval::<(), _>(include_str!("themes.js"))?;
             ctx.eval::<(), _>(include_str!("importer.js"))?;
+            ctx.eval::<(), _>(include_str!("exporter.js"))?;
             ctx.eval::<(), _>(include_str!("tunnels.js"))?;
             ctx.eval::<(), _>(include_str!("entities.js"))?;
             ctx.eval::<(), _>(include_str!("brushes.js"))?;

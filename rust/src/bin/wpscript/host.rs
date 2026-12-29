@@ -1672,49 +1672,18 @@ impl Host {
                 Ok(json!(super::export::installation().map(|p| p.join("saves"))))
             }
             "defaultExportDirectory" => Ok(json!(super::export::default_directory())),
-            "exportWorld" => {
-                let world = self.worlds.get(index(&a[1])?).ok_or("unknown world")?;
-                let dir = Path::new(string(&a[2])?);
-                if !dir.is_dir() {
-                    return Err(format!("{} is not a directory", dir.display()).into());
-                }
-                let name = super::export::directory_name(&world.name);
-                if matches!(name.as_str(), "" | "." | "..") {
-                    return Err("invalid world name".into());
-                }
-                let settings = WorldExportSettings {
-                    global_fixups: mcem_engine() || a[3] == true,
-                    threads: a[4]
-                        .as_str()
-                        .map(str::parse::<i32>)
-                        .transpose()?
-                        .map(|n| n.max(1) as usize),
-                    data_packs: self
-                        .script_packs
-                        .get(&index(&a[1])?)
-                        .cloned()
-                        .unwrap_or_default(),
-                    ..world.saved_export_settings()?
-                };
-                let (report, backup) = world.export_with_backup(
-                    &dir.join(&name),
-                    &world.name,
-                    &settings,
-                    &Backup::Automatic,
-                )?;
-                if let Some(path) = backup {
-                    eprintln!("Backup {}", path.display())
-                }
-                for pending in report.pending {
-                    eprintln!("Incomplete export: {pending}")
-                }
-                let dimension = if settings.explicit_tiles || !settings.tiles.is_empty() {
-                    settings.dimensions.iter().next().copied()
+            "selectBackupDir" => {
+                let base = Path::new(string(&a[1])?);
+                let path = if let Some(name) = a[2].as_str() {
+                    base.join(super::export::directory_name(name))
                 } else {
-                    None
+                    base.to_owned()
                 };
-                Ok(json!({"path":dir.join(name),"dimension":dimension}))
+                Ok(json!(wp_slope::world_export::backup::select_backup_dir(
+                    &path
+                )?))
             }
+            "exportWorld" => self.export_world(&a),
             "dimension" => {
                 let wi = index(&a[1])?;
                 let method = string(&a[3])?;
@@ -2354,3 +2323,6 @@ mod themes;
 
 #[path = "tiles.rs"]
 mod tiles;
+
+#[path = "world_export.rs"]
+mod world_export;

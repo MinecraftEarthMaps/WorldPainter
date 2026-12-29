@@ -21,6 +21,34 @@ struct Selection {
     #[serde(default)]
     immutable: bool,
 }
+impl WorldExportSettings {
+    /// An exporter can be constructed with its own live selection. Never
+    /// install that override on the world or persist it to the project.
+    pub fn from_script(value: &Value) -> Result<Self> {
+        let selection: Selection = serde_json::from_value(value.clone())?;
+        let mut settings = Self::default();
+        if let Some(dimensions) = selection.dimensions {
+            settings.explicit_dimensions = true;
+            settings.dimensions.extend(dimensions);
+        }
+        if let Some(tiles) = selection.tiles {
+            settings.explicit_tiles = true;
+            for point in tiles {
+                if settings.tiles.insert(point) {
+                    settings.tile_order.push(point);
+                }
+            }
+            if selection.hash_tiles {
+                crate::export::point_order::sort(&mut settings.tile_order);
+            }
+        }
+        for step in selection.steps.into_iter().flatten() {
+            settings.skip.insert(step.parse()?);
+        }
+        Ok(settings)
+    }
+}
+
 impl Selection {
     fn encode(self, s: &mut Stream) -> Result<Handle> {
         let mut graph = Graph::new(&Stream::empty(), Vec::new(), &HashSet::new())?;

@@ -581,6 +581,16 @@ impl World2 {
         name: &str,
         options: &WorldExportSettings,
     ) -> Result<ExportReport> {
+        self.export_named_progress(path, name, options, &mut |_, _| Ok(()))
+    }
+
+    pub fn export_named_progress(
+        &self,
+        path: &Path,
+        name: &str,
+        options: &WorldExportSettings,
+        progress: &mut dyn FnMut(i32, f32) -> Result<()>,
+    ) -> Result<ExportReport> {
         let started = Instant::now();
         options.validate(self)?;
         let version = self.export_version()?;
@@ -681,6 +691,7 @@ impl World2 {
             for folder in &folders {
                 fs::create_dir_all(folder)?;
             }
+            progress(a.dim, 0.)?;
             let dimension_started = Instant::now();
             let h = project.source;
             let selected = options.selected_tiles();
@@ -741,8 +752,7 @@ impl World2 {
             let writer = AnvilWriter {
                 custom_biomes: project.custom_biomes.clone(),
             };
-            let post = crate::post_process::PostProcessor::load(s, h)
-                .with_skipped_leaves(options.skips(Step::Leaves));
+            let post = crate::post_process::PostProcessor::load(s, h).with_settings(options);
             let properties = crate::lighting::BlockPropertiesCalculator::load(s, h)
                 .for_version(version)
                 .with_settings(options);
@@ -756,6 +766,7 @@ impl World2 {
                 Some(&properties),
                 options.threads,
                 options.global_fixups,
+                &mut |fraction| progress(a.dim, fraction),
                 crate::export::Output::Files(&|region, p| {
                     for c in region.chunks.values_mut() {
                         crate::block_entities::normalise(c, p);
@@ -785,6 +796,7 @@ impl World2 {
                 }
             }
             dimensions.insert(a.dim, stats);
+            progress(a.dim, 1.)?;
         }
         for a in self.dimensions.keys().filter(|a| {
             options.includes(a.dim)

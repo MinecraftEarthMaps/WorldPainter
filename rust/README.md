@@ -57,6 +57,25 @@ share elevation and edge calculations with `wp.createWorld()`. Existing tile
 edits use the script setters for undo and events. The graphical preview
 provider is still unavailable.
 
+Both `wp.exportWorld(world)` and the script bindings for `JavaWorldExporter`
+and `PlatformManager.getExporter` use the native region writer. A direct
+exporter accepts a separate dimension, tile and step selection without
+changing the project's saved selection. It returns per-dimension area totals,
+elapsed milliseconds and stage or layer timings in nanoseconds. The Java
+`Stats.size` field stays at its default zero. The Rust export report tracks
+region file bytes separately.
+
+A direct export with a progress receiver takes a snapshot so callbacks can
+access the live project. Tile buffers remain shared until edited. Progress
+updates occur at dimension boundaries and between regions. Intra-region
+callbacks and Java's nested progress receivers are still missing. Throwing
+from the receiver cancels the export. When replacing a world with a backup,
+the native writer stages the replacement before moving the original.
+
+The runtime properties `org.pepsoft.worldpainter.enforceBlockRules=false`
+and `org.pepsoft.worldpainter.supportSand=false` disable block-rule processing
+and leave unsupported sand floating, respectively.
+
 The native bindings for `WorldPainterSupport.finish()` and `ForestFloor.apply()`
 read the original TIFF masks in row order. Without listeners or undo tracking,
 Rust writes the tiles directly and reports the number of edits, including any

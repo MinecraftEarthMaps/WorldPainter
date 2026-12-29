@@ -41,6 +41,8 @@ pub struct WorldExportSettings {
     pub skip: HashSet<Step>,
     /// Equivalent to org.pepsoft.worldpainter.enforceBlockRules=false.
     pub disable_block_rules: bool,
+    /// Runtime override from org.pepsoft.worldpainter.supportSand=false.
+    pub leave_sand_floating: bool,
     /// Maximum simultaneous regions. None uses available memory and CPU count.
     pub threads: Option<usize>,
     /// MC Earth Maps runtime policy. Never stored in World2.exportSettings.

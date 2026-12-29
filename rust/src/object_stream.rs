@@ -107,6 +107,29 @@ pub struct Stream {
     pub(crate) material_noise: Mutex<HashMap<Handle, Arc<Mutex<crate::random::Random>>>>,
 }
 impl Stream {
+    pub(crate) fn export_snapshot(&self) -> Self {
+        Self {
+            nodes: self.nodes.clone(),
+            roots: self.roots.clone(),
+            materials: self.materials.clone(),
+            material_ids: self.material_ids.clone(),
+            migrated_ids: Mutex::new(
+                self.migrated_ids
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone(),
+            ),
+            raster_factories: self.raster_factories.clone(),
+            tube_frequencies: self.tube_frequencies.clone(),
+            material_noise: Mutex::new(
+                self.material_noise
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone(),
+            ),
+        }
+    }
+
     pub(crate) fn empty() -> Self {
         Self {
             nodes: vec![Node::Null],
