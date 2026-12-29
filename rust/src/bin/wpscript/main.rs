@@ -311,6 +311,7 @@ fn run(args: Vec<String>, dir: String) -> Result<()> {
             ctx.eval::<(), _>(include_str!("platforms.js"))?;
             ctx.eval::<(), _>(include_str!("generators.js"))?;
             ctx.eval::<(), _>(include_str!("themes.js"))?;
+            ctx.eval::<(), _>(include_str!("scaling.js"))?;
             ctx.eval::<(), _>(include_str!("importer.js"))?;
             ctx.eval::<(), _>(include_str!("materials.js"))?;
             ctx.eval::<(), _>(include_str!("object_exporter.js"))?;

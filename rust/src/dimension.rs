@@ -207,9 +207,12 @@ impl Dimension {
     pub fn snapshot_order(points: &mut [(i32, i32)]) {
         crate::export::point_order::sort(points);
     }
+    pub fn snapshot_copy_order(points: &mut [(i32, i32)]) {
+        crate::export::point_order::sort_copy(points);
+    }
     pub fn visit_order(&self) -> Vec<(i32, i32)> {
         let mut coords = self.ordered_tiles();
-        crate::export::point_order::sort_copy(&mut coords);
+        Self::snapshot_copy_order(&mut coords);
         coords
     }
     pub fn ordered_tiles(&self) -> Vec<(i32, i32)> {
@@ -361,11 +364,28 @@ impl Dimension {
         )
     }
     pub fn insert_tile(&mut self, tile: Tile) {
-        let pos = (tile.x, tile.y);
-        if Arc::make_mut(&mut self.tiles)
-            .insert(pos, Arc::new(tile))
-            .is_none()
-        {
+        self.insert_shared((tile.x, tile.y), Arc::new(tile));
+    }
+    /// ScalingHelper borrows live Tile objects from potentially different
+    /// dimensions. Only copy their buffers when custom layer IDs differ.
+    pub fn add_scaling_source(
+        &mut self,
+        pos: (i32, i32),
+        source: &Self,
+        keys: &BTreeMap<Layer, Layer>,
+    ) -> bool {
+        let Some(original) = source.tiles.get(&pos) else {
+            return false;
+        };
+        let mut tile = Arc::clone(original);
+        if keys.iter().any(|(a, b)| a != b) {
+            Arc::make_mut(&mut tile).remap_layers(keys);
+        }
+        self.insert_shared(pos, tile);
+        true
+    }
+    fn insert_shared(&mut self, pos: (i32, i32), tile: Arc<Tile>) {
+        if Arc::make_mut(&mut self.tiles).insert(pos, tile).is_none() {
             if let Some(table) = &mut self.edited_order {
                 table.insert(pos);
             }

@@ -1540,6 +1540,16 @@ impl Host {
             }
             "tileRegistry" => self.tile_registry(),
             "importHeightTile" => self.import_tile(a[1].clone()),
+            "scaleOrder" => {
+                let mut points: Vec<(i32, i32)> = serde::Deserialize::deserialize(&a[1])?;
+                if a[2] == true {
+                    wp_slope::dimension::Dimension::snapshot_copy_order(&mut points);
+                } else {
+                    wp_slope::dimension::Dimension::snapshot_order(&mut points);
+                }
+                Ok(json!(points))
+            }
+            "scaleTile" => self.scale_tile(&a[1]),
             "newTile" => self.new_tile(&a),
             "compileFancy" => {
                 let wi = index(&a[1])?;

@@ -263,3 +263,126 @@ impl Host {
         }
     }
 }
+
+#[derive(serde::Deserialize)]
+struct ScaleRequest {
+    owner: usize,
+    dimension: Option<Value>,
+    tiles: Vec<(i32, i32, usize, Value)>,
+    layers: Vec<(usize, bool)>,
+    scale: f32,
+    limits: [i32; 2],
+    original: usize,
+    mapped: usize,
+    theme: usize,
+    water: i32,
+    lava: bool,
+    position: [i32; 2],
+    create: bool,
+    layer: Option<usize>,
+}
+impl Host {
+    pub(super) fn scale_tile(&mut self, request: &Value) -> Result<Value> {
+        use std::collections::BTreeMap;
+        use wp_slope::world_io::scaling::{Factory, ScalingHelper};
+        let a: ScaleRequest = serde::Deserialize::deserialize(request)?;
+        let [min, max] = a.limits;
+        if !(1..=65536).contains(&(i64::from(max) - i64::from(min)))
+            || !a.scale.is_finite()
+            || a.scale <= 0.
+        {
+            return Err("invalid scale or height range".into());
+        }
+        let wi = a.owner;
+        self.worlds.get(wi).ok_or("unknown scaling registry")?;
+        let mut discrete = Vec::new();
+        let mut smooth = Vec::new();
+        let mut keys = Vec::new();
+        for (id, is_discrete) in a.layers {
+            let key = self.bind_layer(wi, id)?;
+            keys.push((id, key));
+            if is_discrete {
+                discrete.push(key);
+            } else {
+                smooth.push(key);
+            }
+        }
+        let layer = a.layer.map(|id| self.bind_layer(wi, id)).transpose()?;
+        let source = if let Some(route) = a.dimension {
+            let anchor = serde::Deserialize::deserialize(&route)?;
+            let d = if let Some(slot) = route.get("loose") {
+                super::dimensions::lookup(&self.loose, index(slot)?, wi, &anchor)?
+            } else {
+                &self.worlds[wi]
+                    .dimensions
+                    .get(&anchor)
+                    .ok_or("missing scaled dimension")?
+                    .dimension
+            };
+            std::borrow::Cow::Borrowed(d)
+        } else {
+            let mut d = Dimension::new(Realm::Normal, 0, min, max);
+            let mut remaps = BTreeMap::new();
+            for (x, y, owner, route) in a.tiles {
+                self.worlds.get(owner).ok_or("unknown tile registry")?;
+                if let std::collections::btree_map::Entry::Vacant(entry) = remaps.entry(owner) {
+                    let mut mapping = BTreeMap::new();
+                    if wi != owner {
+                        for &(id, dest) in &keys {
+                            let source = self.bind_layer(owner, id)?;
+                            if source.size != dest.size {
+                                return Err("incompatible layer data size".into());
+                            }
+                            mapping.insert(source, dest);
+                        }
+                    }
+                    entry.insert(mapping);
+                }
+                let source = if let Some(slot) = route.get("detached") {
+                    &*self.detached.get(index(slot)?, owner)?
+                } else {
+                    let anchor = serde_json::from_value(route.clone())?;
+                    if let Some(slot) = route.get("loose") {
+                        super::dimensions::lookup(&self.loose, index(slot)?, owner, &anchor)?
+                    } else {
+                        &self.worlds[owner]
+                            .dimensions
+                            .get(&anchor)
+                            .ok_or("missing source dimension")?
+                            .dimension
+                    }
+                };
+                if !d.add_scaling_source((x, y), source, &remaps[&owner]) {
+                    return Err("missing scaling source tile".into());
+                }
+            }
+            std::borrow::Cow::Owned(d)
+        };
+        let (_, theme) = self
+            .compiled_themes
+            .get(a.theme)
+            .and_then(Option::as_ref)
+            .filter(|(owner, _)| *owner == wi)
+            .ok_or("unknown compiled theme")?;
+        let sampler = ScalingHelper {
+            source: &source,
+            scale: a.scale,
+            original: self.height_maps.get(a.original)?,
+            factory: Factory {
+                min,
+                max,
+                water: a.water,
+                lava: a.lava,
+                map: self.height_maps.get(a.mapped)?,
+                theme,
+            },
+        };
+        let [x, y] = a.position;
+        if a.create {
+            let (tile, _) = sampler.create(x, y, &discrete, &smooth);
+            Ok(self.detached.store_tile(wi, tile))
+        } else {
+            Ok(json!(sampler.sample(x, y, layer)))
+        }
+    }
+}

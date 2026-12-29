@@ -166,6 +166,14 @@ translations. Dimension scaling currently requires a height map tile factory
 with a supported theme. Progress callbacks report completion per dimension.
 They cannot interrupt a native transformation partway through a dimension.
 
+`ScalingHelper` accepts a map of tiles and a `HeightMapTileFactory`.
+It samples individual coordinates and creates detached tiles, including
+fully absent tiles that a full dimension transform discards. Its bulk
+method reports progress per tile. `ScaledDimension` uses the source
+dimension directly for samples and caches generated tiles on demand.
+Both APIs use the same native bicubic interpolation as dimension scaling.
+The script helper runs bulk callbacks sequentially.
+
 Scripts can construct `World2` and `Dimension` objects and add or remove
 dimensions. Both `visitTiles()` and `visitTilesForEditing()` accept filters,
 brush bounds and progress callbacks. They snapshot tile coordinates before

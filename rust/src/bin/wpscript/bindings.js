@@ -493,7 +493,6 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             // for inSelection filters when forSelection() has not been called.
             const selected=!this.selection && f?.isInSelection();
             const only=f?.getOnlyOnLayer(), except=f?.getExceptOnLayer();
-            const total=d.getTileCount();
             let left=-2147483648,top=left,right=2147483647,bottom=right;
             if (this.brush!=null) {
                 const r=this.brush.getBoundingBox();
@@ -501,7 +500,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
                 left=x>>7; top=y>>7;
                 right=(x+r.width-1)>>7; bottom=(y+r.height-1)>>7;
             }
-            const {coords,get}=this.snapshot(this.readOnly);
+            const {coords,get,total=d.getTileCount()}=this.snapshot(this.readOnly);
             const visit=typeof visitor==="function" ? visitor : t=>visitor.visit(t);
             let count=0;
             // Snapshot coordinates only. A callback may change the contents of
@@ -667,6 +666,24 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         const visit=readOnly=>({coords:live("visitOrder"),get:readOnly ? lookup : api.getTileForEditing});
         api.visitTiles=()=>new TileVisitationBuilder(api,true,visit);
         api.visitTilesForEditing=()=>new TileVisitationBuilder(api,false,visit);
+        bindViewRanges(api);
+        // The six overridden accessors are captured at construction. getExtent
+        // reads the empty superclass bounds, including Java integer overflow.
+        const bounds=invoke("extent");
+        for (const key of ["lowestX","highestX","lowestY","highestY","width","height"])
+            api["get"+key[0].toUpperCase()+key.slice(1)]=()=>bounds[key];
+        api.getExtent=()=>new heightMaps.Rectangle(2147483647,2147483647,2,2);
+        api.getTileCount=api.getSlope=api.getFloodedCount=api.getBitLayerCount=api.getDistanceToEdge=()=>0;
+        api.isTilePresent=api.getBitLayerValueAt=api.containsOneOf=()=>false;
+        api.isBorderTile=()=>api.getBorder()?.isEndless() ?? false;
+        api.getHeightAt=()=>-3.4028234663852886e38;
+        api.getIntHeightAt=(x,y,missing=-2147483648)=>Number(missing)|0;
+        api.getRawHeightAt=api.getWaterLevelAt=()=>-2147483648;
+        api.getLayerValueAt=layer=>layer.getDefaultValue();
+        api.getTerrainAt=api.getLayersAt=()=>null;
+        api.getAllTerrains=api.getAllLayers=()=>new HashSet();
+    }
+    function bindViewRanges(api) {
         // Range queries use the virtual getTiles(), including previously cached
         // tiles that have since disappeared from the source dimension.
         function heights(which,kind) {
@@ -690,21 +707,6 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             api["getLowest"+prefix+"Height"]=()=>heights(0,prefix);
             api["getHighest"+prefix+"Height"]=()=>heights(1,prefix);
         }
-        // The six overridden accessors are captured at construction. getExtent
-        // reads the empty superclass bounds, including Java integer overflow.
-        const bounds=invoke("extent");
-        for (const key of ["lowestX","highestX","lowestY","highestY","width","height"])
-            api["get"+key[0].toUpperCase()+key.slice(1)]=()=>bounds[key];
-        api.getExtent=()=>new heightMaps.Rectangle(2147483647,2147483647,2,2);
-        api.getTileCount=api.getSlope=api.getFloodedCount=api.getBitLayerCount=api.getDistanceToEdge=()=>0;
-        api.isTilePresent=api.getBitLayerValueAt=api.containsOneOf=()=>false;
-        api.isBorderTile=()=>api.getBorder()?.isEndless() ?? false;
-        api.getHeightAt=()=>-3.4028234663852886e38;
-        api.getIntHeightAt=(x,y,missing=-2147483648)=>Number(missing)|0;
-        api.getRawHeightAt=api.getWaterLevelAt=()=>-2147483648;
-        api.getLayerValueAt=layer=>layer.getDefaultValue();
-        api.getTerrainAt=api.getLayersAt=()=>null;
-        api.getAllTerrains=api.getAllLayers=()=>new HashSet();
     }
     function dimension(world, id, loose=null, resources=null, snapshotView=false) {
         let uuid;
@@ -4803,6 +4805,8 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     generators.register(types);
     heightMaps.register(types);
     themes.register(types);
+    __scalingBindings({types,call,Dimension,Tile,Point,HashSet,HashMap,dimensionIds,detach,coordinates,readOnlySnapshot,bindViewRanges,TileVisitationBuilder,Rectangle:heightMaps.Rectangle});
+    delete globalThis.__scalingBindings;
     __materialBindings({call,types,enumType,Material,Direction,Integer,fixedMap});
     delete globalThis.__materialBindings;
     __objectExporterBindings({types,enumType,Material,WPObject,Capability});
