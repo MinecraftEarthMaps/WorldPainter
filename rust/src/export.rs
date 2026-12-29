@@ -6,6 +6,7 @@ use crate::{
     chunk_factory::{Chunk, MaterialId, WorldPainterChunkFactory},
     dimension::Dimension,
     materials::NamedPalette,
+    tile::Layer,
 };
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
@@ -39,6 +40,29 @@ impl Region {
     pub fn owns(&self, x: i32, z: i32) -> bool {
         (x >> 5, z >> 5) == self.coords
     }
+    /// AbstractWorldExporter.getExportersForRegion considers all tiles in
+    /// the surrounding ring, even for a partial export. The caller supplies
+    /// the flattened dimension so master-only tiles contribute their layers.
+    pub(crate) fn active_exporters<'a, 'b>(
+        &self,
+        d: &Dimension,
+        layers: &'a mut [Box<dyn SecondPassLayerExporter + 'b>],
+    ) -> Vec<&'a mut (dyn SecondPassLayerExporter + 'b)> {
+        let (x, y) = (self.coords.0 * 4, self.coords.1 * 4);
+        let mut present = BTreeSet::new();
+        for tx in x - 1..=x + 4 {
+            for ty in y - 1..=y + 4 {
+                if let Some(tile) = d.tile(tx, ty) {
+                    present.extend(tile.layers());
+                }
+            }
+        }
+        layers
+            .iter_mut()
+            .filter(|l| l.required_layer().is_none_or(|key| present.contains(&key)))
+            .map(Box::as_mut)
+            .collect()
+    }
     pub fn write(
         &self,
         dir: &Path,
@@ -58,6 +82,10 @@ pub enum Stage {
     AddFeatures,
 }
 pub trait SecondPassLayerExporter {
+    /// None for minimum layers and unconditional passes such as the spawn chest.
+    fn required_layer(&self) -> Option<Layer> {
+        None
+    }
     fn priority(&self) -> i32;
     fn export_index(&self) -> Option<i32> {
         None
@@ -267,8 +295,9 @@ pub(crate) fn export_pipeline(
             }
         }
         if stats.chunks != before {
+            let mut active = region.active_exporters(dimension, layers);
             for stage in [Stage::Carve, Stage::AddFeatures] {
-                for layer in layers.iter_mut().filter(|l| l.supports(stage)) {
+                for layer in active.iter_mut().filter(|l| l.supports(stage)) {
                     layer.render(stage, dimension, &mut region, palette)?;
                 }
             }
@@ -276,7 +305,7 @@ pub(crate) fn export_pipeline(
                 c.features(&mut region, palette)?;
             }
             let mut jobs = Vec::new();
-            for layer in layers.iter_mut() {
+            for layer in active {
                 layer.take_objects(&mut jobs);
             }
             if let Some(post) = post {

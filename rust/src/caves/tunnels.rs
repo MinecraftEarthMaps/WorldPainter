@@ -207,6 +207,9 @@ impl Tunnels {
     }
 }
 impl SecondPassLayerExporter for Tunnels {
+    fn required_layer(&self) -> Option<crate::tile::Layer> {
+        (self.everywhere == 0).then_some(CAVES)
+    }
     fn priority(&self) -> i32 {
         23
     }

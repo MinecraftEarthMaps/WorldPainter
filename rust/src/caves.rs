@@ -90,6 +90,9 @@ impl Carver {
     }
 }
 impl SecondPassLayerExporter for Carver {
+    fn required_layer(&self) -> Option<crate::tile::Layer> {
+        (self.everywhere == 0).then_some(self.layer)
+    }
     fn priority(&self) -> i32 {
         if self.layer == CAVERNS {
             20

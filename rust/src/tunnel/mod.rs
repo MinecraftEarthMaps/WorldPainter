@@ -198,6 +198,9 @@ impl Loader<'_> {
     }
 }
 impl SecondPassLayerExporter for Tunnel {
+    fn required_layer(&self) -> Option<crate::tile::Layer> {
+        Some(self.shape.layer)
+    }
     fn priority(&self) -> i32 {
         self.shape.priority
     }
