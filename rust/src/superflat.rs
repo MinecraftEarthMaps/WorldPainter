@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! WorldPainter SuperflatPreset. Keep numeric and named biomes separately
 //! because the target Java level formats use different biome registries.
-use crate::{
-    anvil::Result,
-    object_stream::{Handle, Stream},
-};
+use crate::{anvil::Result, object_stream::Handle};
 use fastnbt::{nbt, Value};
 use std::collections::BTreeMap;
 
@@ -19,7 +16,85 @@ pub(crate) struct Preset<'a> {
 }
 
 impl<'a> Preset<'a> {
-    pub fn load(s: &'a Stream, generator: Handle, version: i32) -> Result<Self> {
+    // SuperflatPreset.fromMinecraft1_12_2. Invalid options cause
+    // MapGenerator.fromLegacySettings to use the platform default.
+    fn from_v3(value: &'a str) -> Option<Self> {
+        let mut fields = value.trim_end_matches(';').split(';');
+        if fields.next()? != "3" {
+            return None;
+        }
+        let layers = fields.next()?;
+        let mut preset = Self {
+            biome: fields.next()?.parse().ok()?,
+            ..Self::default()
+        };
+        for layer in layers.trim_end_matches(',').split(',') {
+            let (name, thickness) = match layer.split_once('*') {
+                Some((n, name)) => (name, n.parse().ok()?),
+                None => (layer, 1),
+            };
+            preset.layers.push((name, thickness));
+        }
+        if let Some(structures) = fields.next() {
+            for part in structures.trim_end_matches(',').split(',') {
+                let mut params = BTreeMap::new();
+                let key = if let Some((key, attrs)) = part.split_once('(') {
+                    for pair in attrs.strip_suffix(')')?.trim_end_matches(' ').split(' ') {
+                        let (name, value) = pair.split_once('=')?;
+                        params.insert(name, value);
+                    }
+                    key
+                } else {
+                    part
+                };
+                let key = key.to_ascii_lowercase();
+                if !matches!(
+                    key.as_str(),
+                    "village"
+                        | "biome_1"
+                        | "decoration"
+                        | "stronghold"
+                        | "mineshaft"
+                        | "lake"
+                        | "lava_lake"
+                        | "dungeon"
+                        | "oceanmonument"
+                        | "desert_pyramid"
+                        | "fortress"
+                        | "mansion"
+                        | "endcity"
+                        | "pillager_outpost"
+                        | "ruined_portal"
+                        | "bastion_remnant"
+                ) {
+                    return None;
+                }
+                preset.structures.insert(key, params);
+            }
+        }
+        preset.features = preset.structures.contains_key("decoration");
+        preset.lakes =
+            preset.structures.contains_key("lake") || preset.structures.contains_key("lava_lake");
+        Some(preset)
+    }
+
+    pub fn load(
+        world: &'a crate::world_io::World2,
+        generator: Handle,
+        version: i32,
+    ) -> Result<Self> {
+        let s = &world.stream;
+        // Before version 7 World2 first consumed valid options into the
+        // deprecated superflatPreset field. Version 9 migrates generatorOptions
+        // directly, so only versions 7 and 8 retain the original string.
+        if (7..9).contains(&s.int(world.source, "wpVersion", 0)) {
+            if let Some(preset) = s
+                .string_field(world.source, "generatorOptions")
+                .and_then(Self::from_v3)
+            {
+                return Ok(preset);
+            }
+        }
         let p = s.reference(generator, "settings");
         if p == Handle::default() {
             let grass = if version <= 1343 {

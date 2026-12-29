@@ -253,7 +253,7 @@ impl World2 {
                 "FLAT" => {
                     dims.insert(
                         key.to_owned(),
-                        crate::superflat::Preset::load(s, generator, version)?.dimension(key),
+                        crate::superflat::Preset::load(self, generator, version)?.dimension(key),
                     );
                     continue;
                 }

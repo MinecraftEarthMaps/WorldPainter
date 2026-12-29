@@ -251,7 +251,7 @@ pub(crate) fn level_settings(
             let border_is_void = border.as_ref().is_some_and(|p| p.biome == 127);
             let mut flat = match border {
                 Some(value) => value,
-                None => crate::superflat::Preset::load(s, generator, platform_version)?,
+                None => crate::superflat::Preset::load(w, generator, platform_version)?,
             };
             if platform_version == 0 && border_is_void {
                 flat.biome = 1;
