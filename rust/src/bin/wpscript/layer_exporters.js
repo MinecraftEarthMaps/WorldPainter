@@ -109,7 +109,7 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
     }
     const trees=bind(types.get(layers+"TreeLayer"),"exporters.TreesExporter",AbstractLayerExporter,incidental,features);
     bind("SwampLand","trees.SwampLandExporter",trees,incidental,features);
-    bind(types.get(layers+"Bo2Layer"),"bo2.Bo2LayerExporter",objects,incidental,features,true);
+    const Bo2=bind(types.get(layers+"Bo2Layer"),"bo2.Bo2LayerExporter",objects,incidental,features,true);
     bind(types.get(layers+"plants.PlantLayer"),"plants.PlantLayerExporter",objects,incidental,features,true);
     const Cover=bind(types.get(layers+"groundcover.GroundCoverLayer"),"groundcover.GroundCoverLayerExporter",
         AbstractLayerExporter,["first","incidental"],null,true,exporter=>{
@@ -353,6 +353,107 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
     for (const suffix of ["",","+root+"ColourScheme,"+root+"Terrain,"+root+"Platform"])
         Pockets["createPreview("+previewArgs+suffix+")"]=Pockets.createPreview;
 
+    const exportBo2=__exportBo2;
+    delete globalThis.__exportBo2;
+    const WPObject=types.get(root+"objects.WPObject"), {Placement}=objects;
+    const Mirrored=types.get(root+"objects.MirroredObject"), Rotated=types.get(root+"objects.RotatedObject");
+    const ArrayList=types.get("java.util.ArrayList");
+    const Fixup=contract(exporting+"Fixup",type=>typeof type?.prototype?.fixup==="function");
+    class WPObjectFixup {
+        constructor(object,x,y,z,placement) { Object.assign(this,{object,x,y,z,placement}); }
+        getClass() { return WPObjectFixup; }
+        fixup(world,d,platform,worldExportSettings,exportSettings) {
+            const {object,x,y,z,placement}=this;
+            if (!objects.isRoom(world,d,object,x,y,z,placement)) return;
+            objects.renderObject(world,d,platform,object,x,y,z);
+            const frost=builtins.get("Frost"), painted=d.getBitLayerValueAt(frost,x,y);
+            const settings=painted ? null : d.getLayerSettings(frost);
+            if (painted || settings?.isApplyEverywhere()) {
+                const o=object.getOffset(), size=object.getDimensions();
+                new Frost(d,platform,settings).addFeatures({x:x+o.x|0,y:y+o.y|0,width:size.x,height:size.y},null,world);
+            }
+            // Direct script worlds still need the local post-processing and
+            // block properties passes performed by the native region exporter.
+        }
+    }
+    objects.WPObjectFixup=register(layers+"exporters.WPObjectExporter$WPObjectFixup",WPObjectFixup);
+    const preparedObjects=new WeakMap();
+    function bo2Pass(exporter,area,bounds,world,point=null,intensity=0) {
+        const {dimension:d,layer,platform}=exporter, {min,max}=coverLimits(exporter);
+        const fixups=new ArrayList();
+        let prepared=preparedObjects.get(exporter);
+        if (!prepared) preparedObjects.set(exporter,prepared=new WeakSet());
+        let provider=point ? null : layer.getObjectProvider(), object, terrain;
+        let seed=BigInt(d.getSeed());
+        if (point) seed+=BigInt(point.x)+BigInt(point.y)*4099n+BigInt(point.z)*65537n+BigInt(layer.hashCode());
+        const attr=key=>object.getAttribute(key);
+        exportBo2({
+            area,point,intensity,min,max,seed:BigInt.asIntN(64,seed),density:layer.getDensity(),
+            gridX:point ? 0 : layer.getGridX(),gridY:point ? 0 : layer.getGridY(),
+            radius:point ? 0 : layer.getRandomDisplacement(),
+            present:(x,y)=>d.isTilePresent(x,y),
+            value:(x,y)=>d.getLayerValueAt(layer,x,y),
+            reset(chunkSeed) {
+                provider ??= layer.getObjectProvider();
+                provider.setSeed(BigInt(chunkSeed));
+            },
+            select(x,y) {
+                object=provider.getObject();
+                const variation=attr(WPObject.ATTRIBUTE_Y_VARIATION);
+                terrain=attr(WPObject.ATTRIBUTE_HEIGHT_MODE)===WPObject.HEIGHT_MODE_TERRAIN;
+                return {
+                    variation,base:terrain ? (point ? point.z : d.getIntHeightAt(x,y)+1|0) : 0,
+                    offset:attr(WPObject.ATTRIBUTE_VERTICAL_OFFSET),
+                    both:attr(WPObject.ATTRIBUTE_RANDOM_ROTATION),
+                    mirror:attr(WPObject.ATTRIBUTE_RANDOM_MIRRORING_ONLY),
+                    rotate:attr(WPObject.ATTRIBUTE_RANDOM_ROTATION_ONLY)
+                };
+            },
+            // Bit 0 allows land (including submerged), bit 1 allows floating.
+            eligibility(x,y,z) {
+                if (point) {
+                    const m=world.getMaterialAt(x,y,z);
+                    const below=z>min ? world.getMaterialAt(x,y,z-1) : Material.AIR;
+                    return Number((attr(WPObject.ATTRIBUTE_SPAWN_IN_LAVA) && m.isNamed("minecraft:lava"))
+                        || (attr(WPObject.ATTRIBUTE_SPAWN_IN_WATER) && m.isNamed("minecraft:water"))
+                        || (below.veryInsubstantial ? !attr(WPObject.ATTRIBUTE_NEEDS_FOUNDATION) : attr(WPObject.ATTRIBUTE_SPAWN_ON_LAND)));
+                }
+                if ((terrain || z>d.getIntHeightAt(x,y)) && d.getWaterLevelAt(x,y)>=z) {
+                    const lava=d.getBitLayerValueAt(builtins.get("FloodWithLava"),x,y);
+                    return Number(attr(lava ? WPObject.ATTRIBUTE_SPAWN_IN_LAVA : WPObject.ATTRIBUTE_SPAWN_IN_WATER))
+                        | (attr(lava ? WPObject.ATTRIBUTE_SPAWN_ON_LAVA : WPObject.ATTRIBUTE_SPAWN_ON_WATER)<<1);
+                }
+                const below=z>world.getMinHeight() ? world.getMaterialAt(x,y,z-1) : Material.AIR;
+                return Number(below.veryInsubstantial ? !attr(WPObject.ATTRIBUTE_NEEDS_FOUNDATION) : attr(WPObject.ATTRIBUTE_SPAWN_ON_LAND));
+            },
+            place(x,y,z,floating,axis,steps) {
+                if (axis) object=new Mirrored(object,axis===2,platform);
+                if (steps) object=new Rotated(object,steps,platform);
+                if (floating) z=d.getWaterLevelAt(x,y)+1|0;
+                const placement=floating ? Placement.FLOATING : Placement.ON_LAND;
+                if (!objects.isSane(object,x,y,z,point ? world.getMinHeight() : min,point ? world.getMaxHeight() : max)) return;
+                if (!prepared.has(object)) {
+                    object.prepareForExport(d);
+                    prepared.add(object);
+                }
+                if (!objects.isRoom(world,d,object,x,y,z,placement)) return;
+                const size=object.getDimensions(), o=object.getOffset(), left=x+o.x|0, top=y+o.y|0;
+                if (left<bounds.x || top<bounds.y || (left+size.x-1|0)>(bounds.x+bounds.width-1|0)
+                        || (top+size.y-1|0)>(bounds.y+bounds.height-1|0)) {
+                    fixups.push(new WPObjectFixup(object,x,y,z,placement));
+                } else objects.renderObject(world,d,platform,object,x,y,z);
+            }
+        });
+        return point ? fixups[0] ?? null : fixups;
+    }
+    Bo2.prototype.addFeatures=function(area,exportedArea,world) {
+        try { return bo2Pass(this,area,exportedArea,world); }
+        catch (e) { throw new Error(e.message+" (layer: "+this.layer.getName()+")",{cause:e}); }
+    };
+    Bo2.prototype.apply=function(location,intensity,exportedArea,world) {
+        return bo2Pass(this,null,exportedArea,world,location,intensity);
+    };
+
     const paintRiver=__paintRiver;
     delete globalThis.__paintRiver;
     const riverMaterials=[Material.AIR,Material.STATIONARY_WATER,Material.GRASS_BLOCK,Material.GRAVEL,Material.CLAY,Material.STONE];
@@ -452,6 +553,6 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
     };
     // SecondPassLayerExporter supplies no-op methods for unused stages.
     for (const type of [Void,Cliff]) type.prototype.addFeatures=()=>null;
-    for (const type of [Frost,River,Annotations]) type.prototype.carve=()=>null;
-    for (const type of [Void,Cliff,Frost,River,Annotations]) type.prototype.render=()=>null;
+    for (const type of [Frost,River,Annotations,Bo2]) type.prototype.carve=()=>null;
+    for (const type of [Void,Cliff,Frost,River,Annotations,Bo2]) type.prototype.render=()=>null;
 };

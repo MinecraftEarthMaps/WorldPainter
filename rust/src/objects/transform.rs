@@ -30,8 +30,15 @@ impl Transform {
         turns: 0,
     };
     pub fn pick(o: &Object, rng: &mut Random) -> Self {
-        let both = o.flag("randomRotation", true);
-        let mirror = if (both || o.flag("randomMirroringOnly", false)) && rng.next(1) != 0 {
+        Self::random(
+            rng,
+            o.flag("randomRotation", true),
+            o.flag("randomMirroringOnly", false),
+            o.flag("randomRotationOnly", false),
+        )
+    }
+    pub fn random(rng: &mut Random, both: bool, mirror_only: bool, rotate_only: bool) -> Self {
+        let mirror = if (both || mirror_only) && rng.next(1) != 0 {
             if !both && rng.next(1) != 0 {
                 Mirror::Y
             } else {
@@ -40,7 +47,7 @@ impl Transform {
         } else {
             Mirror::None
         };
-        let turns = if both || o.flag("randomRotationOnly", false) {
+        let turns = if both || rotate_only {
             rng.bounded(4)
         } else {
             0

@@ -21,6 +21,30 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
+/// Java rounds to a long before narrowing the displaced coordinates to int.
+pub fn displace(rng: &mut Random, xx: i32, yy: i32, radius: i32) -> (i32, i32) {
+    let angle = rng.fraction() * std::f64::consts::TAU;
+    let dist = rng.fraction() * radius as f64;
+    let displace = |base: i32, rate: f64| {
+        let v = f64::from(base) + rate * dist;
+        let floor = v.floor();
+        (floor as i64 + i64::from(v - floor >= 0.5)) as i32
+    };
+    let x = displace(xx, angle.sin());
+    let y = displace(yy, angle.cos());
+    (x, y)
+}
+
+pub fn anchor_height(rng: &mut Random, base: i32, offset: i32, variation: i32) -> Option<i32> {
+    let bias = if variation > 0 {
+        let n = variation.checked_add(1)?;
+        rng.bounded(n) - n / 2
+    } else {
+        0
+    };
+    Some(base.wrapping_add(offset).wrapping_add(bias))
+}
+
 // WPObjectExporter visits transformed X, then Y, then increasing Z. A
 // quarter turn swaps the horizontal axes. Mirroring and half turns only
 // change the direction in which we visit rows and columns. Share both
@@ -269,13 +293,13 @@ impl Bo2LayerExporter {
         }
         let index = Self::pick(self.picker.as_ref(), &mut Random::new(seed.wrapping_add(1)))?;
         let o = &self.objects[index];
-        let mut height = if o.attr("heightMode", 1) == 1 { z } else { 0 };
-        height = height.wrapping_add(o.attr("verticalOffset", 0));
-        let variation = o.attr("yVariation", 0);
-        if variation > 0 {
-            let n = variation.checked_add(1).ok_or("invalid object variation")?;
-            height = height.wrapping_add(rng.bounded(n) - n / 2);
-        }
+        let height = anchor_height(
+            &mut rng,
+            if o.attr("heightMode", 1) == 1 { z } else { 0 },
+            o.attr("verticalOffset", 0),
+            o.attr("yVariation", 0),
+        )
+        .ok_or("invalid object variation")?;
         let (min, max) = d.base().build_limits();
         if !(min..max).contains(&height) {
             return Ok(());
@@ -314,16 +338,12 @@ impl Bo2LayerExporter {
         let ground = w.d.int_height_at(x, y)?;
         let water = w.d.water_at(x, y)?;
         let relative = o.attr("heightMode", 1) == 1;
-        let variation = o.attr("yVariation", 0);
-        let bias = if variation > 0 {
-            let n = variation.checked_add(1)?;
-            rng.bounded(n) - n / 2
-        } else {
-            0
-        };
-        let mut z = (if relative { ground.wrapping_add(1) } else { 0 })
-            .wrapping_add(o.attr("verticalOffset", 0))
-            .wrapping_add(bias);
+        let mut z = anchor_height(
+            rng,
+            if relative { ground.wrapping_add(1) } else { 0 },
+            o.attr("verticalOffset", 0),
+            o.attr("yVariation", 0),
+        )?;
         let (min, max) = w.d.base().build_limits();
         if !(min..max).contains(&z) {
             return None;
@@ -422,16 +442,7 @@ impl SecondPassLayerExporter for Bo2LayerExporter {
                         continue;
                     }
                     let (x, y) = if self.displacement > 0 {
-                        let angle = rng.fraction() * std::f64::consts::TAU;
-                        let dist = rng.fraction() * self.displacement as f64;
-                        // Java narrows Math.round(double)'s long result to int.
-                        let displace = |base: i32, rate: f64| {
-                            let v = f64::from(base) + rate * dist;
-                            let floor = v.floor();
-                            (floor as i64 + i64::from(v - floor >= 0.5)) as i32
-                        };
-                        let x = displace(xx, angle.sin());
-                        let y = displace(yy, angle.cos());
+                        let (x, y) = displace(&mut rng, xx, yy, self.displacement);
                         if d.value(self.layer, x, y) == 0 {
                             continue;
                         }
