@@ -6,6 +6,7 @@ import java.io.*;
 import java.util.*;
 import java.util.zip.GZIPOutputStream;
 import org.pepsoft.worldpainter.*;
+import org.pepsoft.worldpainter.heightMaps.*;
 import org.pepsoft.worldpainter.exporting.WorldExportSettings;
 
 class WorldSchemas {
@@ -75,6 +76,22 @@ class WorldSchemas {
             emit("terrainAnchor",Dimension.LayerAnchor.TERRAIN);
             emit("subsurface",Terrain.STONE_MIX);
             emit("everywhere",org.pepsoft.worldpainter.themes.Filter.EVERYWHERE);
+            // Preserve SDK-specific superclass descriptors, child roles and indices.
+            emit("map.Bicubic",new BicubicHeightMap(new ConstantHeightMap(0),false));
+            emit("map.Constant",new ConstantHeightMap(0));
+            emit("map.Noise",new NoiseHeightMap(1,1,1,0L));
+            emit("map.NinePatch",new NinePatchHeightMap(1,1,1,1));
+            emit("map.Banded",new BandedHeightMap(1,0,1,1,false));
+            emit("map.Mandelbrot",new MandelbrotHeightMap());
+            emit("map.Shelving",new ShelvingHeightMap(new ConstantHeightMap(0)));
+            emit("map.Slope",new SlopeHeightMap(new ConstantHeightMap(0)));
+            emit("map.Transforming",new TransformingHeightMap(null,new ConstantHeightMap(0),2,2,0,0,0));
+            emit("map.Displacement",new DisplacementHeightMap(new ConstantHeightMap(0),new ConstantHeightMap(0),new ConstantHeightMap(0)));
+            emit("map.Sum",new SumHeightMap(new ConstantHeightMap(0),new ConstantHeightMap(0)));
+            emit("map.Product",new ProductHeightMap(new ConstantHeightMap(0),new ConstantHeightMap(0)));
+            emit("map.Difference",new DifferenceHeightMap(new ConstantHeightMap(0),new ConstantHeightMap(0)));
+            emit("map.Minimising",new MinimisingHeightMap(new ConstantHeightMap(0),new ConstantHeightMap(0)));
+            emit("map.Maximising",new MaximisingHeightMap(new ConstantHeightMap(0),new ConstantHeightMap(0)));
             emit("factory",TileFactoryFactory.createNoiseTileFactory(0L,Terrain.GRASS,-64,320,58,62,false,true,20,1.0));
             for (var structure : org.pepsoft.minecraft.SuperflatPreset.Structure.values())
                 emit("structure."+structure.name(), structure);

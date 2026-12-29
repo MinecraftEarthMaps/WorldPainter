@@ -99,6 +99,7 @@ pub struct Stream {
     materials: Vec<Handle>,
     material_ids: HashMap<(i64, i64), usize>,
     pub(crate) migrated_ids: Mutex<HashMap<Handle, uuid::Uuid>>,
+    pub(crate) raster_factories: HashMap<Handle, Arc<crate::Heights>>,
     pub(crate) material_noise: Mutex<HashMap<Handle, Arc<Mutex<crate::random::Random>>>>,
 }
 impl Stream {
@@ -109,6 +110,7 @@ impl Stream {
             materials: Vec::new(),
             material_ids: HashMap::new(),
             migrated_ids: Mutex::default(),
+            raster_factories: HashMap::new(),
             material_noise: Mutex::default(),
         }
     }

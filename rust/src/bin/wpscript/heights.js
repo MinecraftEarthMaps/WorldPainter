@@ -383,6 +383,48 @@ globalThis.__heightMaps = function(call,NoiseSettings,File,BufferedImage) {
             return (input-Math.trunc(Math.imul(z-this.fullEnd,input)/(this.end-this.fullEnd+1)))|0;
         }
     }
+    function mapRows(root) {
+        const rows=[],ids=new Map(),visiting=new Set();
+        function visit(map) {
+            if (ids.has(map)) return ids.get(map);
+            if (visiting.has(map)) throw new Error("Cyclic height map");
+            visiting.add(map);
+            const children=map.children?.map(visit) ?? [];
+            visiting.delete(map);
+            const id=rows.length;
+            ids.set(map,id);
+            rows.push({node:map.node,name:map.name,seed:String(map.seed),
+                offset:map.seedOffset==null?null:String(map.seedOffset),children});
+            return id;
+        }
+        visit(root);
+        return rows;
+    }
+    function restoreMap(rows) {
+        const maps=[];
+        const binary={Sum:SumHeightMap,Difference:DifferenceHeightMap,Product:ProductHeightMap,
+            Minimising:MinimisingHeightMap,Maximising:MaximisingHeightMap};
+        for (const {node:n,name,seed,offset,children} of rows) {
+            const c=children.map(i=>maps[i]);
+            let map;
+            switch(n.kind) {
+                case "Constant": map=new ConstantHeightMap(name,n.height); break;
+                case "Noise": map=new NoiseHeightMap(name,n.height,n.scale,n.octaves,BigInt(offset??0)); break;
+                case "Banded": map=new BandedHeightMap(name,n.lengths[0],n.ends[0],n.lengths[1],n.ends[1],n.smooth); break;
+                case "NinePatch": map=new NinePatchHeightMap(name,n.inner,n.border,n.coast,n.height); break;
+                case "Bicubic": map=new BicubicHeightMap(c[0],n.repeat); break;
+                case "Mandelbrot": map=new MandelbrotHeightMap(); break;
+                case "Shelving": map=new ShelvingHeightMap(c[0]); break;
+                case "Slope": map=new SlopeHeightMap(c[0],n.vertical,name); break;
+                case "Displacement": map=new DisplacementHeightMap(name,...c); break;
+                case "Transforming": map=new TransformingHeightMap(name,c[0],...n.scale,...n.offset,n.rotation); break;
+                default: map=new binary[n.kind](name,...c);
+            }
+            Object.assign(map,{name,node:n,seed:BigInt(seed)});
+            maps.push(map);
+        }
+        return maps.at(-1);
+    }
     function register(types) {
         types.set("org.pepsoft.worldpainter.HeightTransform",HeightTransform);
         types.set("org.pepsoft.worldpainter.themes.Filter",ThemeFilter);
@@ -399,5 +441,5 @@ globalThis.__heightMaps = function(call,NoiseSettings,File,BufferedImage) {
         types.set(prefix+"BitmapHeightMap$BitmapHeightMapBuilder",BitmapHeightMapBuilder);
         types.set(prefix+"TransformingHeightMap$TransformingHeightMapBuilder",TransformingHeightMapBuilder);
     }
-    return {register,Rectangle,ConstantHeightMap,NoiseHeightMap,SumHeightMap,BitmapHeightMap,tileCache,HeightTransform,HeightFilter,ThemeFilter,changed() { generation++; }};
+    return {register,Rectangle,AbstractHeightMap,mapRows,restoreMap,ConstantHeightMap,NoiseHeightMap,SumHeightMap,BitmapHeightMap,tileCache,HeightTransform,HeightFilter,ThemeFilter,changed() { generation++; }};
 };

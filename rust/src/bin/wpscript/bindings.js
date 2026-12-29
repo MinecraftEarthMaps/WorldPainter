@@ -127,8 +127,12 @@ globalThis.print = (...args) => __print(args.join(" "));
         }
         getX() { return this.x; }
         getY() { return this.y; }
-        getMinHeight() { return this.d.getMinHeight(); }
-        getMaxHeight() { return this.d.getMaxHeight(); }
+        getMinHeight() { return this.invoke("tileLimits",this.x,this.y)[0]; }
+        getMaxHeight() { return this.invoke("tileLimits",this.x,this.y)[1]; }
+        setMinMaxHeight(min,max,transform) {
+            this.invoke("tileSetLimits",this.x,this.y,[min|0,max|0,
+                transform.isIdentity()?null:[transform.factor,transform.translation]]);
+        }
         getAllTerrains() { return terrainSet(this.invoke("tileTerrains",this.x,this.y)); }
         getHighestWaterLevel() { return this.invoke("tileHighestWater",this.x,this.y); }
         getLayersAt(x,y) { return this.d.getLayersAt(this.x*128+local(x),this.y*128+local(y)); }
@@ -294,6 +298,8 @@ globalThis.print = (...args) => __print(args.join(" "));
             },
             getMinHeight: () => invoke("getMinHeight"),
             getMaxHeight: () => invoke("getMaxHeight"),
+            setMinHeight: n => invoke("setProperty","minHeight",n|0),
+            setMaxHeight: n => invoke("setProperty","maxHeight",n|0),
             getAnchor: () => id,
             getName: () => invoke("getName") ?? id.getDefaultName(),
             setName: name => invoke("setProperty","name",String(name)),
@@ -832,6 +838,8 @@ globalThis.print = (...args) => __print(args.join(" "));
             },
             getMinHeight: () => props.minHeight,
             getMaxHeight: () => props.maxHeight,
+            setMinHeight(n) { update("minHeight",n|0); props.minHeight=n|0; },
+            setMaxHeight(n) { update("maxHeight",n|0); props.maxHeight=n|0; },
             getPlatform: () => Platform.getById(props.platform),
             getTileCoordinates(x,y) {
                 const [u,v] = coordinates(x,y);

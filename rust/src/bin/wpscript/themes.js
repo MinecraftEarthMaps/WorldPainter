@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Keep Java collections and layer identities live in script space. Rust
 // constructs the actual tile factory theme and evaluates its layer caches.
-globalThis.__themes=function(call,Terrain,HashMap,ArrayList,wrapLayer,dimensionIds,local,newTile,{HeightTransform,HeightFilter,ThemeFilter,Rectangle,tileCache,ConstantHeightMap,NoiseHeightMap,SumHeightMap}) {
+globalThis.__themes=function(call,Terrain,HashMap,ArrayList,wrapLayer,dimensionIds,local,newTile,{HeightTransform,HeightFilter,ThemeFilter,Rectangle,tileCache,AbstractHeightMap,mapRows,restoreMap,ConstantHeightMap,NoiseHeightMap,SumHeightMap}) {
     function compare(a,b) {
         if (a==null || b==null) throw new TypeError("Null TreeMap key");
         return a.compareTo ? a.compareTo(b) : a<b ? -1 : a>b ? 1 : 0;
@@ -183,7 +183,7 @@ globalThis.__themes=function(call,Terrain,HashMap,ArrayList,wrapLayer,dimensionI
             this.seed=BigInt.asIntN(64,BigInt(seed));
             if (this.invoke) {
                 this.invoke("factorySeed",String(this.seed));
-                if (this.map) this.map.reload(this.invoke("factoryHeights").index);
+                if (this.map?.reload) this.map.reload(this.invoke("factoryHeights").index);
             }
             this.map?.setSeed(this.seed);
             theme.setSeed(this.seed);
@@ -205,10 +205,29 @@ globalThis.__themes=function(call,Terrain,HashMap,ArrayList,wrapLayer,dimensionI
         isFloodWithLava() { return this.lava; }
         getHeightMap() {
             if (!this.map) {
-                this.map=tileCache(this.invoke("factoryHeights"));
-                this.map.setSeed(this.seed);
+                const rows=this.invoke("factoryMapRows");
+                if (rows) {
+                    this.map=restoreMap(rows);
+                    this.mapSnapshot=JSON.stringify(mapRows(this.map));
+                } else {
+                    this.map=tileCache(this.invoke("factoryHeights"));
+                    this.map.setSeed(this.seed);
+                }
             }
             return this.map;
+        }
+        setHeightMap(map) {
+            if (!(map instanceof AbstractHeightMap)) throw new TypeError("Expected HeightMap");
+            this.map=map;
+        }
+        setMinMaxHeight(min,max,transform) {
+            min|=0; max|=0;
+            const theme=this.getTheme();
+            theme.setMinMaxHeight(min,max,transform);
+            if (!transform.isIdentity()) this.setHeightMap(transform.transformHeightMap(this.getHeightMap()));
+            this.min=min;
+            this.max=max;
+            this.invoke?.("factoryResize",[min,max]);
         }
         getBaseHeight() { return this.getHeightMap().getBaseHeight(); }
         getExtent() {
@@ -226,6 +245,16 @@ globalThis.__themes=function(call,Terrain,HashMap,ArrayList,wrapLayer,dimensionI
         }
         applyTheme(tile,x,y) { this.getTheme().apply(tile,x,y); }
         flush() {
+            if (this.map && !this.map.reload) {
+                const rows=mapRows(this.map), snapshot=JSON.stringify(rows);
+                if (rows.some(row=>row.node.kind==="Bitmap")) {
+                    this.invoke("factoryRaster",this.map.nativeId());
+                    this.mapSnapshot=undefined;
+                } else if (snapshot!==this.mapSnapshot) {
+                    this.invoke("factorySetMap",rows);
+                    this.mapSnapshot=snapshot;
+                }
+            }
             if (!this.theme) return;
             const data=this.theme.definition(), snapshot=JSON.stringify(data);
             if (snapshot!==this.snapshot) {

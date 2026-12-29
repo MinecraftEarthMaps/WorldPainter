@@ -119,6 +119,17 @@ pub fn cell(d: &mut Dimension, method: &str, a: &Value) -> Result<Value> {
             json!(if b == 255 { int(arg)? } else { i32::from(b) })
         }
         "getFloodedCount" => json!(d.flooded_count(x, y, int(arg)?, flag(&a[7])?)),
+        "tileLimits" => json!(d.tile(x, y).ok_or("missing tile")?.build_limits()),
+        "tileSetLimits" => {
+            let (min, max, transform): (i32, i32, Option<(f32, i32)>) =
+                serde_json::from_value(arg.clone())?;
+            if d.tile(x, y).is_none() {
+                return Err("missing tile".into());
+            }
+            d.ensure_tile(x, y)
+                .set_min_max_height(min, max, transform)?;
+            Value::Null
+        }
         "tileRanges" => {
             let tile = d.tile(x, y).ok_or("missing tile")?;
             height_ranges(std::iter::once(tile), tile.build_limits())

@@ -2,8 +2,8 @@
 //! Compile JavaScript height-map nodes into the same native operations
 //! used by HeightMapTileFactory. Children share rasters and noise tables.
 use super::bitmap::Bitmap;
-use serde::Deserialize;
 use std::sync::Arc;
+use wp_slope::world_io::script_heights::HeightNode as Node;
 use wp_slope::{anvil::Result, perlin::PerlinNoise, HeightRaster, Heights};
 
 struct View {
@@ -41,57 +41,6 @@ impl HeightRaster for View {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(tag = "kind")]
-pub enum Node {
-    Bitmap {
-        index: usize,
-        channel: usize,
-        repeat: bool,
-    },
-    Constant {
-        height: f64,
-    },
-    Banded {
-        lengths: [i32; 2],
-        ends: [f64; 2],
-        smooth: bool,
-    },
-    NinePatch {
-        inner: i32,
-        border: i32,
-        coast: i32,
-        height: f64,
-    },
-    Mandelbrot,
-    Shelving {
-        period: i32,
-        strength: i32,
-    },
-    Slope {
-        vertical: f32,
-    },
-    Displacement,
-    Transforming {
-        scale: [f32; 2],
-        offset: [i32; 2],
-        rotation: f32,
-    },
-    Bicubic {
-        repeat: bool,
-    },
-    Product,
-    Sum,
-    Difference,
-    Maximising,
-    Minimising,
-    Noise {
-        height: f64,
-        scale: f64,
-        octaves: i32,
-        seed: String,
-    },
-}
 #[derive(Default)]
 pub struct Maps(Vec<Option<Arc<Heights>>>);
 impl Maps {

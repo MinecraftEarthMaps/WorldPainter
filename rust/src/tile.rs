@@ -104,20 +104,26 @@ pub struct Tile {
     layers: BTreeMap<Layer, Vec<u8>>,
 }
 
-impl Tile {
-    pub fn new(x: i32, y: i32, min: i32, max: i32) -> Self {
-        assert!((1..=65536).contains(&(i64::from(max) - i64::from(min))));
-        let elevations = if max - min > 256 {
-            Elevations::Tall {
+impl Elevations {
+    fn new(tall: bool) -> Self {
+        if tall {
+            Self::Tall {
                 height: vec![0; AREA],
                 water: vec![0; AREA],
             }
         } else {
-            Elevations::Standard {
+            Self::Standard {
                 height: vec![0; AREA],
                 water: vec![0; AREA],
             }
-        };
+        }
+    }
+}
+
+impl Tile {
+    pub fn new(x: i32, y: i32, min: i32, max: i32) -> Self {
+        assert!((1..=65536).contains(&(i64::from(max) - i64::from(min))));
+        let elevations = Elevations::new(max - min > 256);
         Self {
             x,
             y,
@@ -130,6 +136,55 @@ impl Tile {
     }
     pub fn build_limits(&self) -> (i32, i32) {
         (self.min, self.max)
+    }
+    /// Tile.setMinMaxHeight. A missing transform denotes HeightTransform.IDENTITY.
+    /// Keep the terrain and layer buffers intact when the elevation width changes.
+    pub fn set_min_max_height(
+        &mut self,
+        min: i32,
+        max: i32,
+        transform: Option<(f32, i32)>,
+    ) -> crate::anvil::Result<()> {
+        if !(1..=65536).contains(&(i64::from(max) - i64::from(min))) {
+            return Err("invalid tile height range".into());
+        }
+        if self.build_limits() == (min, max) && transform.is_none() {
+            return Ok(());
+        }
+        let old_min = self.min;
+        let delta = old_min.wrapping_sub(min);
+        let tall = max - min > 256;
+        let changing = tall != matches!(self.elevations, Elevations::Tall { .. });
+        let old = changing.then(|| std::mem::replace(&mut self.elevations, Elevations::new(tall)));
+        self.min = min;
+        self.max = max;
+        for x in 0..SIZE {
+            for y in 0..SIZE {
+                let i = index(x, y);
+                let (mut height, mut water) = match &old {
+                    // The Java width conversion reads the short[] directly.
+                    Some(Elevations::Tall { height, water }) => (
+                        height[i] as f32 / 256.0 + old_min as f32,
+                        old_min.wrapping_add(water[i] as i16 as i32),
+                    ),
+                    Some(Elevations::Standard { height, water }) => (
+                        height[i] as f32 / 256.0 + old_min as f32,
+                        old_min.wrapping_add(water[i] as i32),
+                    ),
+                    None => (
+                        self.height(x, y) + delta as f32,
+                        self.water_level(x, y).wrapping_add(delta),
+                    ),
+                };
+                if let Some((factor, offset)) = transform {
+                    height = height * factor + offset as f32;
+                    water = round_height(water as f32 * factor + offset as f32);
+                }
+                self.set_height(x, y, height.clamp(min as f32, (max - 1) as f32));
+                self.set_water_level(x, y, water.clamp(min, max - 1));
+            }
+        }
+        Ok(())
     }
     pub fn raw_height(&self, x: usize, y: usize) -> i32 {
         let i = index(x, y);
@@ -156,11 +211,10 @@ impl Tile {
     }
     pub fn water_level(&self, x: usize, y: usize) -> i32 {
         let i = index(x, y);
-        self.min
-            + match &self.elevations {
-                Elevations::Standard { water, .. } => water[i] as i32,
-                Elevations::Tall { water, .. } => water[i] as i32,
-            }
+        self.min.wrapping_add(match &self.elevations {
+            Elevations::Standard { water, .. } => water[i] as i32,
+            Elevations::Tall { water, .. } => water[i] as i32,
+        })
     }
     // Tile.getFloodedCount compares raw levels. Its tall-water short is
     // signed here, whereas getWaterLevel masks the same short with 0xffff.

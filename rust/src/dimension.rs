@@ -129,6 +129,11 @@ impl Dimension {
     pub fn build_limits(&self) -> (i32, i32) {
         (self.min, self.max)
     }
+    // Dimension setters change metadata independently of tile conversion.
+    pub(crate) fn set_build_limits(&mut self, min: i32, max: i32) {
+        self.min = min;
+        self.max = max;
+    }
     pub fn set_terrain_biome(&mut self, terrain: Terrain, biome: Option<u8>) {
         self.terrain_biomes[terrain.0 as usize] = biome;
     }

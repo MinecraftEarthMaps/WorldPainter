@@ -64,6 +64,8 @@ impl World2 {
         let s = &mut self.stream;
         let int = || -> Result<i32> { Ok(v.as_i64().ok_or("integer required")?.try_into()?) };
         match key {
+            "minHeight" => s.set_field(w, key, Number(int()?.into()))?,
+            "maxHeight" => s.set_field(w, "maxheight", Number(int()?.into()))?,
             "name" => self.name = v.as_str().ok_or("name required")?.into(),
             "spawnPoint" => self.spawn = serde_json::from_value(v.clone())?,
             "spawnPointDimension" => {
@@ -167,6 +169,10 @@ impl World2 {
         })
     }
     pub fn set_dimension_property(&mut self, a: &Anchor, key: &str, value: &Value) -> Result<()> {
+        if matches!(key, "minHeight" | "maxHeight") {
+            // Materialize an imported factory with its original build limits.
+            self.script_factory(a)?;
+        }
         let p = self.dimensions.get_mut(a).ok_or("missing dimension")?;
         let (s, h, d) = (&mut self.stream, p.source, &mut p.dimension);
         let integer = || serde_json::from_value::<i32>(value.clone());
@@ -175,6 +181,16 @@ impl World2 {
         // Dimension fields have a serialized representation and an editable
         // export representation. Keep both current for save and export.
         let field = match key {
+            "minHeight" | "maxHeight" => {
+                let n = integer()?;
+                let (min, max) = d.build_limits();
+                if key == "minHeight" {
+                    d.set_build_limits(n, max)
+                } else {
+                    d.set_build_limits(min, n)
+                }
+                Number(n.into())
+            }
             "lastViewPosition" => {
                 let [x, y]: [i32; 2] = serde_json::from_value(value.clone())?;
                 Ref(s.object(

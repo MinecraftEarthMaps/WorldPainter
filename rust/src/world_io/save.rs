@@ -335,6 +335,7 @@ impl World2 {
         history: Option<&[serde_json::Value]>,
         mut material: Option<&mut dyn FnMut(usize) -> Result<Option<Vec<u8>>>>,
     ) -> Result<()> {
+        self.check_factory_save()?;
         let source = self.source;
         if self.stream.legacy_world(source) {
             return Err("pre-World2 projects require migration before saving".into());

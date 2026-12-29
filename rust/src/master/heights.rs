@@ -21,6 +21,7 @@ pub trait HeightRaster: Send + Sync {
     fn colour(&self, x: i32, y: i32) -> crate::anvil::Result<u32>;
     fn range(&self) -> [f64; 2];
 }
+#[derive(Clone)]
 pub enum Heights {
     Raster(Arc<dyn HeightRaster>),
     Banded([f32; 2], [f64; 2], bool),
@@ -39,6 +40,9 @@ pub enum Heights {
 }
 impl Heights {
     pub(crate) fn from_factory(s: &Stream, factory: Handle, seed: Option<i64>) -> Option<Self> {
+        if let Some(live) = s.raster_factories.get(&factory) {
+            return Some(live.as_ref().clone());
+        }
         let map = s.reference(factory, "heightMap");
         if map != Handle::default() {
             return Self::load(s, map, |_| seed);

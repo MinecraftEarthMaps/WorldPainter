@@ -261,14 +261,7 @@ impl World2 {
             let noise = s.reference(map, "perlinNoise");
             if noise != Handle::default() {
                 let actual = seed.wrapping_add(s.number(map, "seedOffset").unwrap_or(0));
-                s.set_field(noise, "seed", Number(actual))?;
-                let fast = s.reference(noise, "fastPerlin");
-                let pairs = s.reference(fast, "permPair");
-                if let Node::PrimitiveArray(b'S', _, desc) = *s.node(pairs) {
-                    let bytes = crate::perlin::PerlinNoise::new(actual).permutation_pairs();
-                    let array = s.append_node(Node::PrimitiveArray(b'S', bytes, desc));
-                    s.set_field(fast, "permPair", Ref(array))?;
-                }
+                s.set_noise_seed(noise, actual)?;
             }
         }
         s.set_field(factory, "seed", Number(seed))

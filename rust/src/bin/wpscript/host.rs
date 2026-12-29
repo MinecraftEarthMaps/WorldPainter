@@ -1194,6 +1194,7 @@ impl Host {
                 .script_history()?)),
             "saveWorld" => {
                 let w = self.worlds.get(index(&a[1])?).ok_or("unknown world")?;
+                w.check_factory_save()?;
                 super::save::save(
                     w,
                     string(&a[2])?,

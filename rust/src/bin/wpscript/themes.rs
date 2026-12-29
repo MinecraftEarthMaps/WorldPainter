@@ -70,6 +70,20 @@ impl Host {
                 "max":s.number(f,"maxHeight").unwrap_or(256),
                 "lava":s.number(f,"floodWithLava").unwrap_or(0)!=0
             })),
+            "factoryMapRows" => Ok(serde_json::to_value(world.factory_map_rows(f))?),
+            "factoryRaster" => {
+                world.set_raster_factory(f, self.height_maps.get(index(arg)?)?.clone());
+                Ok(Value::Null)
+            }
+            "factorySetMap" => {
+                world.set_factory_map(f, serde_json::from_value(arg.clone())?)?;
+                Ok(Value::Null)
+            }
+            "factoryResize" => {
+                world.resize_factory(f, serde_json::from_value(arg.clone())?)?;
+                self.themes.remove(&(wi, anchor));
+                Ok(Value::Null)
+            }
             "factoryHeights" => {
                 Ok(json!({"index":self.height_maps.store(world.factory_heights(f)?)}))
             }
