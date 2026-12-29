@@ -53,13 +53,19 @@ impl PostProcessor {
         col: &mut [MaterialId],
         x: i32,
         y: i32,
+        bounds: Bounds,
     ) -> Result<()> {
         let air = p.materials().air;
         let Some(top) = col.iter().rposition(|&id| id != air) else {
             return Ok(());
         };
-        let mut below = air;
-        for i in 0..=top {
+        let range = bounds.vertical(0, top + 1);
+        let mut below = if range.start == 0 {
+            air
+        } else {
+            col[range.start - 1]
+        };
+        for i in range {
             let mut id = col[i];
             let n = combined(p, id)?;
             let block = n >> 4;
@@ -127,13 +133,17 @@ impl PostProcessor {
         r: &mut Region,
         p: &mut NamedPalette,
         keys: &[(i32, i32)],
+        bounds: Bounds,
     ) -> Result<()> {
         for &key in keys {
             let mut edits = Vec::new();
             for (i, col) in r.chunks[&key].columns.iter().enumerate() {
                 let x = key.0 * 16 + (i % 16) as i32;
                 let y = key.1 * 16 + (i / 16) as i32;
-                for z in 1..col.len() {
+                if !bounds.contains(x, y) {
+                    continue;
+                }
+                for z in bounds.vertical(0, col.len()).skip(1) {
                     let n = combined(p, col[z])?;
                     let water = match n >> 4 {
                         9 if self.flow_water => true,

@@ -322,6 +322,9 @@ pub(crate) fn export_pipeline(
                         layer.after_fixups(&d, &mut window, palette)?;
                     }
                     window.object_fixups.clear();
+                    if let Some(post) = post {
+                        post.after_object(&mut window, palette, lo, hi)?;
+                    }
                     touched.extend(
                         window
                             .chunks

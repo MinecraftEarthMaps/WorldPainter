@@ -15,6 +15,21 @@ enum FloatMode {
     Drop,
     Support,
 }
+#[derive(Clone, Copy)]
+struct Bounds {
+    lo: [i32; 3],
+    hi: [i32; 3],
+}
+impl Bounds {
+    fn contains(&self, x: i32, y: i32) -> bool {
+        (self.lo[0]..=self.hi[0]).contains(&x) && (self.lo[1]..=self.hi[1]).contains(&y)
+    }
+    fn vertical(&self, min: i32, len: usize) -> std::ops::Range<usize> {
+        let start = self.lo[2].saturating_sub(min).max(0) as usize;
+        let end = self.hi[2].saturating_sub(min).saturating_add(1).max(0) as usize;
+        start.min(len)..end.min(len)
+    }
+}
 pub struct PostProcessor {
     sand: FloatMode,
     gravel: FloatMode,
@@ -195,22 +210,50 @@ impl PostProcessor {
         self
     }
     pub fn apply(&self, r: &mut Region, p: &mut NamedPalette) -> Result<()> {
+        let (x, y) = (r.coords.0 * 512, r.coords.1 * 512);
+        self.apply_bounds(
+            r,
+            p,
+            Bounds {
+                lo: [x, y, i32::MIN],
+                hi: [x + 511, y + 511, i32::MAX],
+            },
+        )
+    }
+    pub(crate) fn after_object(
+        &self,
+        r: &mut Region,
+        p: &mut NamedPalette,
+        mut lo: [i32; 3],
+        mut hi: [i32; 3],
+    ) -> Result<()> {
+        lo[2] = lo[2].saturating_sub(1);
+        hi[2] = hi[2].saturating_add(1);
+        self.apply_bounds(r, p, Bounds { lo, hi })
+    }
+    fn apply_bounds(&self, r: &mut Region, p: &mut NamedPalette, bounds: Bounds) -> Result<()> {
         let keys: Vec<_> = r
             .chunks
             .keys()
             .copied()
-            .filter(|&(cx, cy)| r.owns(cx, cy))
+            .filter(|&(cx, cy)| {
+                (bounds.lo[0] >> 4..=bounds.hi[0] >> 4).contains(&cx)
+                    && (bounds.lo[1] >> 4..=bounds.hi[1] >> 4).contains(&cy)
+            })
             .collect();
         for &key in &keys {
             let min = r.chunks[&key].min;
             for i in 0..256 {
                 let (x, y) = (key.0 * 16 + i % 16, key.1 * 16 + i / 16);
+                if !bounds.contains(x, y) {
+                    continue;
+                }
                 let mut col =
                     std::mem::take(&mut r.chunks.get_mut(&key).unwrap().columns[i as usize]);
                 let result = if p.numbered() {
-                    self.legacy_column(r, p, &mut col, x, y)
+                    self.legacy_column(r, p, &mut col, x, y, bounds)
                 } else {
-                    self.column(r, p, &mut col, x, y, min)
+                    self.column(r, p, &mut col, x, y, min, bounds)
                 };
                 r.chunks.get_mut(&key).unwrap().columns[i as usize] = col;
                 result?;
@@ -218,14 +261,14 @@ impl PostProcessor {
         }
         if p.numbered() {
             if self.flow_water || self.flow_lava {
-                self.legacy_fluids(r, p, &keys)?;
+                self.legacy_fluids(r, p, &keys, bounds)?;
             }
             return Ok(());
         }
         if self.flow_water || self.flow_lava {
             let mut random = crate::random::Random::unseeded();
             for key in keys {
-                let ticks = self.fluid_ticks(r, key, p, &mut random);
+                let ticks = self.fluid_ticks(r, key, p, &mut random, bounds);
                 r.chunks.get_mut(&key).unwrap().nbt.fluid_ticks = ticks;
             }
         }
@@ -240,6 +283,7 @@ impl PostProcessor {
         key: (i32, i32),
         p: &NamedPalette,
         random: &mut crate::random::Random,
+        bounds: Bounds,
     ) -> Vec<fastnbt::Value> {
         use fastnbt::{nbt, Value};
         let c = &r.chunks[&key];
@@ -257,11 +301,14 @@ impl PostProcessor {
         for dx in 0..16 {
             for dy in 0..16 {
                 let (x, y) = (key.0 * 16 + dx, key.1 * 16 + dy);
+                if !bounds.contains(x, y) {
+                    continue;
+                }
                 let col = &c.columns[(dx + dy * 16) as usize];
                 let Some(top) = col.iter().rposition(|&v| v != p.materials().air) else {
                     continue;
                 };
-                for i in 1..=top {
+                for i in bounds.vertical(c.min, top + 1).skip(1) {
                     let id = col[i];
                     let m = p.properties(id);
                     let water = self.flow_water && m.any_water;
@@ -311,13 +358,19 @@ impl PostProcessor {
         x: i32,
         y: i32,
         min: i32,
+        bounds: Bounds,
     ) -> Result<()> {
         let ids = p.materials();
         let Some(top) = col.iter().rposition(|&v| v != ids.air) else {
             return Ok(());
         };
-        let mut below = ids.air;
-        for i in 0..=top {
+        let range = bounds.vertical(min, top + 1);
+        let mut below = if range.start == 0 {
+            ids.air
+        } else {
+            col[range.start - 1]
+        };
+        for i in range {
             let mut id = col[i];
             let above = col.get(i + 1).copied().unwrap_or(ids.air);
             let info = p.properties(id);
