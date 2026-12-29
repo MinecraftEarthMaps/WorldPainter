@@ -72,31 +72,53 @@ impl Stream {
 impl World2 {
     pub fn saved_export_settings(&self) -> Result<WorldExportSettings> {
         let s = &self.stream;
-        let settings = s.reference(self.source, "exportSettings");
-        let legacy = settings == Handle::default();
-        let src = if legacy { self.source } else { settings };
-        let mut out = WorldExportSettings::default();
-        for item in s.set_elements(s.reference(src, "dimensionsToExport"))? {
-            out.dimensions.insert(
-                s.number(item, "value")
-                    .ok_or("invalid saved dimension")?
-                    .try_into()?,
-            );
+        // WorldIO migrates the original World into a new World2 without
+        // transferring export selections.
+        if s.legacy_world(self.source) {
+            return Ok(WorldExportSettings::default());
         }
-        for item in s.set_elements(s.reference(src, "tilesToExport"))? {
+        let version = s.int(self.source, "wpVersion", 0);
+        if version < 11 {
+            let old = self.selection(self.source, version)?;
+            // World2.readObject replaces exportSettings only when the
+            // legacy selection is nonempty, dropping any saved skip flags.
+            if !old.tiles.is_empty() || !old.dimensions.is_empty() {
+                return Ok(old);
+            }
+        }
+        let settings = s.reference(self.source, "exportSettings");
+        let mut out = self.selection(settings, 11)?;
+        for item in s.set_elements(s.reference(settings, "stepsToSkip"))? {
+            out.skip
+                .insert(s.text(item).ok_or("invalid saved export step")?.parse()?);
+        }
+        Ok(out)
+    }
+    fn selection(&self, src: Handle, version: i32) -> Result<WorldExportSettings> {
+        let s = &self.stream;
+        let mut out = WorldExportSettings::default();
+        let tiles = s.reference(src, "tilesToExport");
+        if version < 5 {
+            // A non-null empty tile set still selects dimensionToExport.
+            if tiles != Handle::default() {
+                out.dimensions.insert(s.int(src, "dimensionToExport", 0));
+            }
+        } else {
+            for item in s.set_elements(s.reference(src, "dimensionsToExport"))? {
+                out.dimensions.insert(
+                    s.number(item, "value")
+                        .ok_or("invalid saved dimension")?
+                        .try_into()?,
+                );
+            }
+        }
+        for item in s.set_elements(tiles)? {
             let coord = |field| {
                 s.number(item, field)
                     .and_then(|n| i32::try_from(n).ok())
                     .ok_or("invalid saved tile")
             };
             out.tiles.insert((coord("x")?, coord("y")?));
-        }
-        if legacy && !out.tiles.is_empty() && out.dimensions.is_empty() {
-            out.dimensions.insert(s.int(src, "dimensionToExport", 0));
-        }
-        for item in s.set_elements(s.reference(settings, "stepsToSkip"))? {
-            out.skip
-                .insert(s.text(item).ok_or("invalid saved export step")?.parse()?);
         }
         Ok(out)
     }
