@@ -115,9 +115,14 @@ impl Edges {
         let mut walls = BTreeSet::new();
         if self.wall {
             let mut add = |(x, y)| {
-                for (a, b) in [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)] {
-                    if !d.present(a, b) && !self.tiles.contains(&(a, b)) {
-                        walls.insert((a, b));
+                // The region schedule expands by a square tile radius.
+                // Corner regions participate in fixup readiness even though
+                // create() only places wall blocks along cardinal neighbours.
+                for a in x - 1..=x + 1 {
+                    for b in y - 1..=y + 1 {
+                        if (a, b) != (x, y) && !d.present(a, b) && !self.tiles.contains(&(a, b)) {
+                            walls.insert((a, b));
+                        }
                     }
                 }
             };
