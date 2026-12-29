@@ -42,7 +42,7 @@ impl Decorations {
         for (k, v) in s.entries(s.reference(h, "enabledDecorations"))? {
             let levels = Some(match s.node(v) {
                 Node::Null => i32::MIN..=i32::MAX,
-                Node::PrimitiveArray(b'I', bytes) if bytes.len() >= 8 => {
+                Node::PrimitiveArray(b'I', bytes, _) if bytes.len() >= 8 => {
                     i32::from_be_bytes(bytes[0..4].try_into()?)
                         ..=i32::from_be_bytes(bytes[4..8].try_into()?)
                 }

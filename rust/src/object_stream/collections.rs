@@ -50,7 +50,7 @@ impl Stream {
                 self.number(h, "elementCount")
                     .ok_or("missing Vector size")?,
             )?;
-            let Node::Objects(data) = self.node(self.reference(h, "elementData")) else {
+            let Node::Objects(data, _) = self.node(self.reference(h, "elementData")) else {
                 return Err("missing Vector data".into());
             };
             return Ok(data.get(..count).ok_or("invalid Vector size")?.to_vec());
@@ -68,7 +68,7 @@ impl Stream {
             Some("java.util.HashSet" | "java.util.LinkedHashSet" | "java.util.CollSer") => {
                 Ok(self.elements(h).collect())
             }
-            None if h == Handle::default() || matches!(self.node(h), Node::Objects(_)) => {
+            None if h == Handle::default() || matches!(self.node(h), Node::Objects(_, _)) => {
                 Ok(self.elements(h).collect())
             }
             other => Err(format!("unsupported serialized set {other:?}").into()),
@@ -87,7 +87,7 @@ impl Stream {
         if self.instance_of(h, "com.google.common.collect.ImmutableMap$SerializedForm")
             || matches!(
                 (self.node(keys), self.node(values)),
-                (Node::Objects(_), Node::Objects(_))
+                (Node::Objects(_, _), Node::Objects(_, _))
             )
         {
             if keys == Handle::default() || values == Handle::default() {

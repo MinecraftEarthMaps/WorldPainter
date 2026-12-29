@@ -278,7 +278,7 @@ impl World2 {
         let terrain = Terrain::from_enum_name(&format!("CUSTOM_{}", idx + 1))
             .ok_or("Invalid terrain slot")?;
         slots[idx] = h;
-        let array = s.append_node(Node::Objects(slots));
+        let array = s.append_node(Node::Objects(slots, Handle::default()));
         s.set_field(self.source, "mixedMaterials", Ref(array))?;
         self.repaired_terrains.retain(|&(_, t)| t != terrain);
         for project in self.dimensions.values_mut() {
@@ -374,7 +374,7 @@ impl World2 {
             }
             .into(),
         ));
-        let rows = s.append_node(Node::Objects(entries));
+        let rows = s.append_node(Node::Objects(entries, Handle::default()));
         let mixed = s.object(
             "org.pepsoft.worldpainter.MixedMaterial",
             &[("mode", Ref(mode)), ("rows", Ref(rows))],

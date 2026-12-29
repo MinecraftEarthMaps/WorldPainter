@@ -128,15 +128,15 @@ impl Stream {
                     Value::Compound(fields)
                 }
                 Some("ByteArrayTag" | "IntArrayTag" | "LongArrayTag") => match self.node(value) {
-                    Node::PrimitiveArray(b'B', buf) => {
+                    Node::PrimitiveArray(b'B', buf, _) => {
                         Value::ByteArray(ByteArray::new(buf.iter().map(|&b| b as i8).collect()))
                     }
-                    Node::PrimitiveArray(b'I', buf) => Value::IntArray(IntArray::new(
+                    Node::PrimitiveArray(b'I', buf, _) => Value::IntArray(IntArray::new(
                         buf.chunks_exact(4)
                             .map(|b| i32::from_be_bytes(b.try_into().unwrap()))
                             .collect(),
                     )),
-                    Node::PrimitiveArray(b'J', buf) => Value::LongArray(LongArray::new(
+                    Node::PrimitiveArray(b'J', buf, _) => Value::LongArray(LongArray::new(
                         buf.chunks_exact(8)
                             .map(|b| i64::from_be_bytes(b.try_into().unwrap()))
                             .collect(),

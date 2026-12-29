@@ -42,8 +42,8 @@ impl Stream {
     }
     pub(super) fn map_node(&mut self, items: Vec<(Handle, Handle)>) -> Handle {
         let (keys, values) = items.into_iter().unzip();
-        let keys = self.append_node(Node::Objects(keys));
-        let values = self.append_node(Node::Objects(values));
+        let keys = self.append_node(Node::Objects(keys, Handle::default()));
+        let values = self.append_node(Node::Objects(values, Handle::default()));
         self.object(
             "com.google.common.collect.ImmutableMap$SerializedForm",
             &[("keys", Ref(keys)), ("values", Ref(values))],
@@ -72,7 +72,7 @@ impl Stream {
             "org.pepsoft.worldpainter.MixedMaterial$Row",
             &[("material", Ref(material)), ("occurrence", Number(3))],
         );
-        let rows = self.append_node(Node::Objects(vec![row]));
+        let rows = self.append_node(Node::Objects(vec![row], Handle::default()));
         let name = self.text_node(name);
         let mode = self.text_node("SIMPLE");
         self.object(
@@ -158,7 +158,7 @@ impl World2 {
                 ),
             })
             .collect();
-        let settings = s.append_node(Node::Objects(settings));
+        let settings = s.append_node(Node::Objects(settings, Handle::default()));
         let index = plants
             .export_index
             .map(|i| s.boxed_int(i))
@@ -227,7 +227,7 @@ impl Stream {
                     .unwrap_or_default()
             })
             .collect();
-        let data = self.append_node(Node::Objects(data));
+        let data = self.append_node(Node::Objects(data, Handle::default()));
         let [dx, dy, dz] = obj.offset;
         let point = self.object(
             "javax.vecmath.Point3i",
@@ -252,19 +252,20 @@ impl Stream {
             let rel = self.append_node(Node::PrimitiveArray(
                 b'D',
                 pos.iter().flat_map(|v| v.to_be_bytes()).collect(),
+                Handle::default(),
             ));
             entities.push(self.object(
                 "org.pepsoft.minecraft.Entity",
                 &[("tag", Ref(tag)), ("relPos", Ref(rel))],
             ));
         }
-        let entities = self.append_node(Node::Objects(entities));
+        let entities = self.append_node(Node::Objects(entities, Handle::default()));
         let mut tiles = Vec::new();
         for tag in &obj.tile_entities {
             let tag = self.jnbt_node(tag);
             tiles.push(self.object("org.pepsoft.minecraft.TileEntity", &[("tag", Ref(tag))]));
         }
-        let tiles = self.append_node(Node::Objects(tiles));
+        let tiles = self.append_node(Node::Objects(tiles, Handle::default()));
         Ok(self.object(
             "org.pepsoft.worldpainter.objects.GenericObject",
             &[
@@ -304,7 +305,7 @@ impl World2 {
             }
             entries.push(seen[&key]);
         }
-        let objects = s.append_node(Node::Objects(entries));
+        let objects = s.append_node(Node::Objects(entries, Handle::default()));
         let name = s.text_node(&config.name);
         let provider = s.object(
             "org.pepsoft.worldpainter.layers.bo2.Bo2ObjectTube",
@@ -354,6 +355,7 @@ impl Stream {
                 Ref(self.append_node(Node::PrimitiveArray(
                     b'B',
                     a.iter().map(|&b| b as u8).collect(),
+                    Handle::default(),
                 ))),
             ),
             IntArray(a) => (
@@ -361,6 +363,7 @@ impl Stream {
                 Ref(self.append_node(Node::PrimitiveArray(
                     b'I',
                     a.iter().flat_map(|n| n.to_be_bytes()).collect(),
+                    Handle::default(),
                 ))),
             ),
             LongArray(a) => (
@@ -368,6 +371,7 @@ impl Stream {
                 Ref(self.append_node(Node::PrimitiveArray(
                     b'J',
                     a.iter().flat_map(|n| n.to_be_bytes()).collect(),
+                    Handle::default(),
                 ))),
             ),
             Compound(c) => {
@@ -379,7 +383,10 @@ impl Stream {
             }
             List(l) => {
                 let elems = l.iter().map(|v| self.jnbt_node(v)).collect();
-                ("List", Ref(self.append_node(Node::Objects(elems))))
+                (
+                    "List",
+                    Ref(self.append_node(Node::Objects(elems, Handle::default()))),
+                )
             }
         };
         self.object(&format!("org.jnbt.{kind}Tag"), &[("value", field)])

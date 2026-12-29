@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! WorldIO.load, World2 dimension anchors and Tile's persistent buffers.
 pub mod import;
-pub mod scripted;
 mod layer_settings;
+pub mod scripted;
 use crate::{
     anvil::Result,
     dimension::{Dimension, Realm},
@@ -60,7 +60,7 @@ impl Stream {
     }
     pub(crate) fn array(&self, h: Handle, name: &str, code: u8) -> Result<&[u8]> {
         match self.node(self.reference(h, name)) {
-            Node::PrimitiveArray(kind, bytes) if *kind == code => Ok(bytes),
+            Node::PrimitiveArray(kind, bytes, _) if *kind == code => Ok(bytes),
             _ => Err(format!("missing or invalid array {name}").into()),
         }
     }
@@ -183,7 +183,7 @@ fn read_tile(
         tile.set_terrain(u, v, ordinal);
     }
     for (key, value) in s.entries(s.reference(h, "layerData"))? {
-        let Node::PrimitiveArray(b'B', data) = s.node(value) else {
+        let Node::PrimitiveArray(b'B', data, _) = s.node(value) else {
             return Err("expected layer bytes".into());
         };
         let l = tile_layer(key)?;

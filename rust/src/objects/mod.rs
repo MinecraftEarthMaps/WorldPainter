@@ -109,7 +109,7 @@ impl Object {
                 "WPObject.offset" => self.offset = s.point(v),
                 "WPObject.replaceWithAirMaterial" => self.replace = Some(s.object_material(p, v)?),
                 "WPObject.replaceWithAir" if self.replace.is_none() => {
-                    if let Node::PrimitiveArray(b'I', ids) = s.node(v) {
+                    if let Node::PrimitiveArray(b'I', ids, _) = s.node(v) {
                         if ids.len() == 8 {
                             self.replace = Some(legacy_object_material(
                                 p,
@@ -266,7 +266,7 @@ impl Object {
                 // mask, only null entries exclude a block from placement.
                 object.offset = s.point(s.reference(h, "offset"));
                 let axis = |handle, length| match s.node(handle) {
-                    Node::Objects(values) if values.len() == length => Ok(values.as_slice()),
+                    Node::Objects(values, _) if values.len() == length => Ok(values.as_slice()),
                     _ => Err("invalid MinecraftWorldObject dimensions"),
                 };
                 for (x, &slice) in axis(s.reference(h, "blocks"), width)?.iter().enumerate() {

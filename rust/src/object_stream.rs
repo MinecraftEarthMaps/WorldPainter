@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Data-only Java Object Serialization reader for WorldIO. Handles are arena
+//! Data-only Java Object Serialization for WorldIO. Handles are arena
 //! indices, so cyclic World2/Dimension references never require recursive copies.
 mod collections;
+mod writer;
 use crate::anvil::Result;
 use std::{
     collections::{BTreeMap, HashMap},
@@ -28,7 +29,9 @@ pub struct Descriptor {
     pub name: String,
     pub version: i64,
     flags: u8,
-    fields: Vec<(u8, Arc<str>)>,
+    fields: Vec<(u8, Arc<str>, Handle)>,
+    annotations: Vec<Handle>,
+    synthetic: bool,
     parent: Handle,
 }
 #[derive(Debug)]
@@ -38,13 +41,14 @@ pub enum Node {
     Class(Handle),
     Text(String),
     Enum(Handle, Handle),
-    PrimitiveArray(u8, Vec<u8>),
-    Objects(Vec<Handle>),
+    PrimitiveArray(u8, Vec<u8>, Handle),
+    Objects(Vec<Handle>, Handle),
     Block(Vec<u8>),
     Object {
         class: Handle,
         fields: BTreeMap<Arc<str>, Field>,
         annotations: Vec<Handle>,
+        annotation_ends: Box<[usize]>,
     },
 }
 impl Node {
@@ -52,17 +56,28 @@ impl Node {
     // custom writeObject data used by Java collections.
     fn visit_handles(&mut self, mut visit: impl FnMut(&mut Handle)) {
         match self {
-            Self::Descriptor(desc) => visit(&mut desc.parent),
+            Self::Descriptor(desc) => {
+                visit(&mut desc.parent);
+                for (_, _, signature) in &mut desc.fields {
+                    visit(signature);
+                }
+                desc.annotations.iter_mut().for_each(visit);
+            }
             Self::Class(class) => visit(class),
             Self::Enum(class, name) => {
                 visit(class);
                 visit(name);
             }
-            Self::Objects(items) => items.iter_mut().for_each(visit),
+            Self::PrimitiveArray(_, _, class) => visit(class),
+            Self::Objects(items, class) => {
+                visit(class);
+                items.iter_mut().for_each(visit)
+            }
             Self::Object {
                 class,
                 fields,
                 annotations,
+                ..
             } => {
                 visit(class);
                 for field in fields.values_mut() {
@@ -72,7 +87,7 @@ impl Node {
                 }
                 annotations.iter_mut().for_each(visit);
             }
-            Self::Null | Self::Text(_) | Self::PrimitiveArray(..) | Self::Block(_) => {}
+            Self::Null | Self::Text(_) | Self::Block(_) => {}
         }
     }
 }
@@ -110,6 +125,8 @@ impl Stream {
             version: 1,
             flags: 2,
             fields: Vec::new(),
+            annotations: Vec::new(),
+            synthetic: true,
             parent: Handle::default(),
         }));
         self.append_node(Node::Object {
@@ -119,6 +136,7 @@ impl Stream {
                 .map(|(k, v)| (Arc::from(*k), v.clone()))
                 .collect(),
             annotations: Vec::new(),
+            annotation_ends: Box::default(),
         })
     }
 
@@ -127,6 +145,7 @@ impl Stream {
             class,
             fields,
             annotations,
+            annotation_ends,
         } = self.node(h)
         else {
             return Err("expected object".into());
@@ -135,6 +154,7 @@ impl Stream {
             class: *class,
             fields: fields.clone(),
             annotations: annotations.clone(),
+            annotation_ends: annotation_ends.clone(),
         }))
     }
     pub(crate) fn set_field(&mut self, h: Handle, key: &str, value: Field) -> Result<()> {
@@ -350,7 +370,7 @@ impl Stream {
     pub fn elements(&self, h: Handle) -> impl Iterator<Item = Handle> + '_ {
         let values: &[Handle] = match self.node(h) {
             Node::Object { annotations, .. } => annotations,
-            Node::Objects(items) => items,
+            Node::Objects(items, _) => items,
             _ => &[],
         };
         values
@@ -453,19 +473,25 @@ impl<R: Read> Parser<R> {
         }
         let mut fields = BTreeMap::new();
         let mut annotations = Vec::new();
-        for h in hierarchy.into_iter().rev() {
+        let mut ends = Vec::new();
+        for (depth, &h) in hierarchy.iter().enumerate().rev() {
             let desc = self.descriptor(h)?;
             let flags = desc.flags;
             if flags & 4 != 0 && flags & 8 == 0 {
                 return Err(format!("unframed Externalizable {}", desc.name).into());
             }
             for i in 0..desc.fields.len() {
-                let (kind, name) = self.descriptor(h)?.fields[i].clone();
+                let (kind, name, _) = self.descriptor(h)?.fields[i].clone();
                 let value = self.field(kind)?;
                 // Java readObject sees fields declared by its own class. In
                 // particular NoiseTileFactory hides its parent's beaches flag.
                 let owner = &self.descriptor(h)?.name;
-                if name.as_ref() == "version"
+                let hidden = hierarchy[..depth].iter().any(|&child| {
+                    self.descriptor(child)
+                        .is_ok_and(|d| d.fields.iter().any(|(_, n, _)| *n == name))
+                });
+                if hidden
+                    || name.as_ref() == "version"
                     || (name.as_ref() == "beaches"
                         && owner == "org.pepsoft.worldpainter.HeightMapTileFactory")
                 {
@@ -475,12 +501,14 @@ impl<R: Read> Parser<R> {
             }
             if flags & 1 != 0 || flags & 8 != 0 {
                 annotations.extend(self.annotations()?);
+                ends.push(annotations.len());
             }
         }
         Ok(Node::Object {
             class,
             fields,
             annotations,
+            annotation_ends: ends.into_boxed_slice(),
         })
     }
     fn content(&mut self, t: u8) -> Result<Handle> {
@@ -529,12 +557,14 @@ impl<R: Read> Parser<R> {
                 for _ in 0..self.uint(2)? {
                     let code = self.byte()?;
                     let field = self.utf(2)?;
-                    if matches!(code, b'L' | b'[') {
-                        self.next()?;
-                    }
-                    fields.push((code, Arc::from(field)));
+                    let signature = if matches!(code, b'L' | b'[') {
+                        self.next()?
+                    } else {
+                        Handle::default()
+                    };
+                    fields.push((code, Arc::from(field), signature));
                 }
-                self.annotations()?;
+                let annotations = self.annotations()?;
                 let parent = self.next()?;
                 Node::Descriptor(Descriptor {
                     name,
@@ -542,6 +572,8 @@ impl<R: Read> Parser<R> {
                     flags,
                     fields,
                     parent,
+                    annotations,
+                    synthetic: false,
                 })
             }
             0x73 => self.object(class)?,
@@ -559,11 +591,12 @@ impl<R: Read> Parser<R> {
                     for _ in 0..n {
                         values.push(self.next()?);
                     }
-                    Node::Objects(values)
+                    Node::Objects(values, class)
                 } else {
                     Node::PrimitiveArray(
                         code,
                         self.bytes(n.checked_mul(width(code)?).ok_or("array overflow")?)?,
+                        class,
                     )
                 }
             }

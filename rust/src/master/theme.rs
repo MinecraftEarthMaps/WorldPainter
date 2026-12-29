@@ -194,7 +194,7 @@ impl Theme {
                         .filter(|&(_, v)| v == key || s.layer_id(v).ok() == s.layer_id(key).ok())
                         .nth(row)
                     {
-                        if let Some(Node::PrimitiveArray(b'I', bytes)) =
+                        if let Some(Node::PrimitiveArray(b'I', bytes, _)) =
                             s.elements(s.reference(h, values)).nth(i).map(|v| s.node(v))
                         {
                             if bytes.len() == n * 4 {
