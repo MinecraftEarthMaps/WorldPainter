@@ -43,6 +43,10 @@ globalThis.__heightMaps = function(call,NoiseSettings,File,BufferedImage) {
             this.node = node;
             this.seed = 0n;
             this.parent = null;
+            if (node == null && name != null && typeof name === "object") {
+                this.name = null;
+                Object.assign(this,name);
+            }
         }
         invalidate() { this.lease = null; generation++; }
         nativeId() {
@@ -64,13 +68,32 @@ globalThis.__heightMaps = function(call,NoiseSettings,File,BufferedImage) {
         getSeed() { return this.seed; }
         setSeed(seed) { this.seed = BigInt.asIntN(64,BigInt(seed)); }
         getHeight(x,y) {
+            if (this.node == null) {
+                return Number.isInteger(x) && Number.isInteger(y)
+                    ? this["getHeight(int,int)"](x,y) : this["getHeight(float,float)"](x,y);
+            }
             if (x === undefined && this.node.height != null) return this.node.height;
             if (this.generation !== generation) this.nativeId();
             return this.reader(x,y,!Number.isInteger(x) || !Number.isInteger(y));
         }
-        ["getHeight(float,float)"](x,y) { this.nativeId(); return this.reader(x,y,true); }
-        ["getHeight(int,int)"](x,y) { this.nativeId(); return this.reader(x|0,y|0,false); }
-        getColour(x,y) { return call("heightColour",this.nativeId(),x,y); }
+        ["getHeight(float,float)"](x,y) {
+            if (this.node != null) { this.nativeId(); return this.reader(x,y,true); }
+            x=Math.fround(x); y=Math.fround(y);
+            if (this.getHeight !== AbstractHeightMap.prototype.getHeight) return this.getHeight(x,y);
+            const ints=this["getHeight(int,int)"];
+            if (ints === AbstractHeightMap.prototype["getHeight(int,int)"]) throw new TypeError("Missing HeightMap.getHeight");
+            const round=n=>Math.max(-2147483648,Math.min(2147483647,Math.round(n)))|0;
+            return ints.call(this,round(x),round(y));
+        }
+        ["getHeight(int,int)"](x,y) {
+            if (this.node != null) { this.nativeId(); return this.reader(x|0,y|0,false); }
+            if (this.getHeight !== AbstractHeightMap.prototype.getHeight) return this.getHeight(x|0,y|0);
+            return this["getHeight(float,float)"](Math.fround(x|0),Math.fround(y|0));
+        }
+        getColour(x,y) {
+            if (this.node != null) return call("heightColour",this.nativeId(),x,y);
+            return (Math.min(255,Math.max(0,Math.round(this["getHeight(int,int)"](x,y))))|0)*0x010101;
+        }
         getRange() {
             const id = this.nativeId();
             this.cachedRange ??= call("heightRange",id);
@@ -80,11 +103,12 @@ globalThis.__heightMaps = function(call,NoiseSettings,File,BufferedImage) {
         isConstant() { return false; }
         getConstantValue() { throw new Error("Not a constant height map"); }
         getExtent() {
+            if (this.node == null) return null;
             const r = call("heightExtent",this.nativeId());
             return r && new Rectangle(...r);
         }
         clone() {
-            return Object.assign(Object.create(Object.getPrototypeOf(this)),this,{node:{...this.node},parent:null});
+            return Object.assign(Object.create(Object.getPrototypeOf(this)),this,{node:this.node && {...this.node},parent:null});
         }
         plus(other) { return new SumHeightMap(this,asMap(other)); }
         minus(other) { return new DifferenceHeightMap(this,asMap(other)); }

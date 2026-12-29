@@ -1028,7 +1028,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             },
             count:callbacks.count
         });
-        dimensionMappings.set(api,(req,layer,callback)=>{
+        dimensionMappings.set(api,(req,layer,callback,sampler=null)=>{
             const kind=layer ? "layerDataChanged" : "terrainChanged";
             function notify(x,y,changed) {
                 const target=dirtyTiles ? inhibit(tile(x,y)) : tiles.get(x+","+y);
@@ -1036,14 +1036,14 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
                 if (target) events.notify(target,kind,layer);
                 else api.changed();
             }
-            if (callback) {
+            if (callback || sampler) {
                 const mask=layer ? (layer.size==="BIT" || layer.size==="BIT_PER_CHUNK" ? 8 : 16) : 2;
                 const handle=call("mapping",req,"live");
                 runFilterMapping(handle,(x,y)=>{
-                    const strength=Math.fround(callback.modifyStrength(x,y,1));
+                    const strength=callback ? Math.fround(callback.modifyStrength(x,y,1)) : 1;
                     if (strength!==0) undo.edit(api,x>>7,y>>7,mask,true);
                     return strength;
-                },notify);
+                },notify,sampler);
                 return null;
             }
             undo.edit(api);
@@ -2560,14 +2560,29 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         const builder = operation(operationName, [], () => {
             if (req.mode!=="terrain" && !outputLayer) throw new ScriptException("layer not specified");
             if (!destination) throw new ScriptException("world not specified");
-            if (operationName === "applyHeightMap") req.image = source.nativeId();
+            let sampler=null;
+            if (operationName === "applyHeightMap") {
+                if (source instanceof heightMaps.AbstractHeightMap && source.node != null) {
+                    req.image = source.nativeId();
+                } else {
+                    const map=source instanceof heightMaps.AbstractHeightMap ? source : new heightMaps.AbstractHeightMap(source);
+                    req.scripted=true;
+                    // MappingOp checks for null and then reads the extent again for intersection.
+                    const r=map.getExtent()==null ? null : map.getExtent();
+                    req.extent=r && [r.x|0,r.y|0,r.width|0,r.height|0];
+                    sampler=(x,y,colour,scaled)=>{
+                        if (colour) return map.getColour(x,y)>>>0;
+                        return Number(map[scaled ? "getHeight(float,float)" : "getHeight(int,int)"](x,y));
+                    };
+                }
+            }
             const dimension=destination.getDimension(req.dimension);
             if (!dimension) throw new ScriptException("Non existent dimension specified");
             if (filter instanceof DefaultFilter) filter.setDimension(dimension);
             req.layerName=outputLayer?.getName();
-            const specs=filter?.specs?.();
+            const specs=sampler ? null : filter?.specs?.();
             req.filters=specs ?? [];
-            return dimensionMappings.get(dimension)(req,outputLayer,specs==null ? filter : null);
+            return dimensionMappings.get(dimension)(req,outputLayer,specs==null ? filter : null,sampler);
         });
         const next = fn => (...args) => { fn(...args); return builder; };
         builder.toWorld = next(world => { destination = world; req.world = worlds.get(world); });
@@ -5143,6 +5158,18 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         parent[key] = type;
     }
     globalThis.Java = {from: values => Array.from(values),
+        extend(base,methods={}) {
+            if (base!==heightMaps.AbstractHeightMap && base!==Filter) throw new TypeError("Unsupported Java.extend base");
+            class Adapter extends base {
+                constructor(...args) {
+                    const overrides=typeof args.at(-1)==="object" ? args.pop() : null;
+                    super(...args);
+                    if (overrides) Object.assign(this,overrides);
+                }
+            }
+            Object.assign(Adapter.prototype,methods);
+            return Adapter;
+        },
         to(values,type="java.lang.Object[]") {
             const target = typeof type === "string" ? arrayType(type) : type;
             return target === BigInt64Array ? target.from(values,BigInt) : target.from(values);

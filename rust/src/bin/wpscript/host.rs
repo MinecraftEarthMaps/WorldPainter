@@ -248,6 +248,7 @@ impl Host {
         slot: usize,
         filter: rquickjs::Function<'_>,
         notify: rquickjs::Function<'_>,
+        sampler: Option<rquickjs::Function<'_>>,
     ) -> rquickjs::Result<()> {
         let fail = |msg: &str| rquickjs::Exception::throw_message(filter.ctx(), msg);
         let cursor = host
@@ -259,7 +260,11 @@ impl Host {
         let world = cursor.plan.request.world;
         let anchor = super::mapping::anchor(cursor.plan.request.dimension)
             .map_err(|e| fail(&e.to_string()))?;
-        while let Some((x, y, value)) = cursor.next_callback().map_err(|e| fail(&e.to_string()))? {
+        while let Some((x, y, value)) = if let Some(reader) = &sampler {
+            cursor.next_scripted(reader)?
+        } else {
+            cursor.next_callback().map_err(|e| fail(&e.to_string()))?
+        } {
             let strength: f32 = filter.call((x, y))?;
             if strength == 0. {
                 continue;

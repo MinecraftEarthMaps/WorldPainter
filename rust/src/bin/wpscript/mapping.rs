@@ -21,6 +21,9 @@ use wp_slope::{
 pub struct Mapping {
     pub world: usize,
     pub image: Option<usize>,
+    #[serde(default)]
+    scripted: bool,
+    extent: Option<[i32; 4]>,
     pub layer: Option<usize>,
     #[serde(rename = "layerName")]
     layer_name: Option<String>,
@@ -120,6 +123,7 @@ pub struct Plan {
     layer: Option<Layer>,
     image: Option<Arc<Heights>>,
     bounds: Option<[i64; 4]>,
+    script_transform: Option<[[f64; 3]; 2]>,
     table: Vec<i32>,
     colours: HashMap<u32, i32>,
     grey: bool,
@@ -181,7 +185,7 @@ impl Mapping {
             }
         };
         let constant = if terrain { self.terrain } else { self.value }.unwrap_or(0);
-        if image.is_some() {
+        if image.is_some() || self.scripted {
             if grey && !colours.is_empty() {
                 return Err("Cannot mix grey scale and colour mapping".into());
             }
@@ -222,14 +226,30 @@ impl Mapping {
                 ))
             }
         });
-        let bounds = image.as_ref().and_then(|m| m.extent()).map(|r| {
-            let [x, y, w, h] = r.map(i64::from);
-            [x, y, x.wrapping_add(w), y.wrapping_add(h)]
+        let script_transform = (self.scripted && self.scale != 100)
+            .then(|| Heights::transform_matrix([self.scale as f32 / 100.; 2], self.shift, 0.));
+        let script_extent = self.extent.map(|[x, y, w, h]| match &script_transform {
+            Some(m) => Heights::transform_extent(m, [x, y, w, h]),
+            None => [
+                x.wrapping_add(self.shift[0]),
+                y.wrapping_add(self.shift[1]),
+                w,
+                h,
+            ],
         });
+        let bounds = image
+            .as_ref()
+            .and_then(|m| m.extent())
+            .or(script_extent)
+            .map(|r| {
+                let [x, y, w, h] = r.map(i64::from);
+                [x, y, x.wrapping_add(w), y.wrapping_add(h)]
+            });
         let parallel_safe =
             (image.is_none() || grey) && (image.is_some() || valid(constant) || limit == 1);
         Ok(Plan {
             request: self,
+            script_transform,
             layer,
             image,
             bounds,
@@ -267,12 +287,15 @@ impl Plan {
         if !self.grey {
             return Ok(self.colours.get(&image.colour(x, y)?).copied());
         }
+        Ok(self.mapped_level(image.sample(x, y)))
+    }
+
+    fn mapped_level(&self, h: f64) -> Option<i32> {
         // Math.round(double) rounds ties towards positive infinity. Adding
         // 0.5 first can round the double immediately below 0.5 up to 1.
-        let h = image.sample(x, y);
         let floor = h.floor();
         let n = floor as i64 + i64::from(h - floor >= 0.5);
-        Ok(self.table.get(n as usize).copied().filter(|&v| v != -1))
+        self.table.get(n as usize).copied().filter(|&v| v != -1)
     }
 
     // None means the comparison skipped the setter. Some(false) means
@@ -486,7 +509,7 @@ impl Observed {
     // MappingOp calls the filter after accepting an input sample, even in
     // gaps between tiles. A script can create the missing tile in that call.
     // Only native filters without side effects may skip those gaps.
-    fn next_sample(&mut self, skip_missing: Option<&Dimension>) -> Result<Option<(i32, i32, i32)>> {
+    fn next_position(&mut self, skip_missing: Option<&Dimension>) -> Option<(i32, i32)> {
         let [_, top, right, bottom] = self.bounds;
         while self.x < right && top < bottom {
             while self.y < bottom {
@@ -496,12 +519,51 @@ impl Observed {
                     continue;
                 }
                 self.y += 1;
-                if let Some(value) = self.plan.sample(x, y)? {
-                    return Ok(Some((x, y, value)));
-                }
+                return Some((x, y));
             }
             self.x += 1;
             self.y = top;
+        }
+        None
+    }
+
+    fn next_sample(&mut self, skip_missing: Option<&Dimension>) -> Result<Option<(i32, i32, i32)>> {
+        while let Some((x, y)) = self.next_position(skip_missing) {
+            if let Some(value) = self.plan.sample(x, y)? {
+                return Ok(Some((x, y, value)));
+            }
+        }
+        Ok(None)
+    }
+
+    pub(super) fn next_scripted(
+        &mut self,
+        reader: &rquickjs::Function<'_>,
+    ) -> rquickjs::Result<Option<(i32, i32, i32)>> {
+        while let Some((x, y)) = self.next_position(None) {
+            let plan = &self.plan;
+            let colour = !plan.grey;
+            let sample: f64 = if let Some(matrix) = &plan.script_transform {
+                let point = Heights::transform_point(matrix, x as f32, y as f32);
+                if colour {
+                    let [u, v] = point.map(|n| (f64::from(n) + 0.5).floor() as i32);
+                    reader.call((u, v, true, true))?
+                } else {
+                    let [u, v] = point;
+                    reader.call((u, v, false, true))?
+                }
+            } else {
+                let [dx, dy] = plan.request.shift;
+                reader.call((x.wrapping_sub(dx), y.wrapping_sub(dy), colour, false))?
+            };
+            let mapped = if colour {
+                plan.colours.get(&(sample as u32)).copied()
+            } else {
+                plan.mapped_level(sample)
+            };
+            if let Some(value) = mapped {
+                return Ok(Some((x, y, value)));
+            }
         }
         Ok(None)
     }

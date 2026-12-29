@@ -214,8 +214,11 @@ fn run(args: Vec<String>, dir: String) -> Result<()> {
         globals.set(
             "__runFilterMapping",
             Func::from(
-                move |slot: usize, filter: rquickjs::Function, notify: rquickjs::Function| {
-                    host::Host::run_filter_mapping(&mappings, slot, filter, notify)
+                move |slot: usize,
+                      filter: rquickjs::Function,
+                      notify: rquickjs::Function,
+                      sampler: Option<rquickjs::Function>| {
+                    host::Host::run_filter_mapping(&mappings, slot, filter, notify, sampler)
                 },
             ),
         )?;

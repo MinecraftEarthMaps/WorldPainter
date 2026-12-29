@@ -360,8 +360,7 @@ impl Heights {
                 }
             }
             Self::Transform(base, matrix) => {
-                let [tx, ty] =
-                    matrix.map(|[a, b, c]| (a * f64::from(u) + b * f64::from(v) + c) as f32);
+                let [tx, ty] = Self::transform_point(matrix, u, v);
                 point(base, tx, ty)
             }
             Self::Bicubic(base, [w, h], repeat) => {
@@ -463,11 +462,11 @@ impl Heights {
         Self::Transform(base, Self::transform_matrix(scale, offsets, rotation))
     }
 
-    pub(crate) fn transform_matrix(
-        scale: [f32; 2],
-        offsets: [i32; 2],
-        rotation: f32,
-    ) -> [[f64; 3]; 2] {
+    pub fn transform_point(matrix: &[[f64; 3]; 2], u: f32, v: f32) -> [f32; 2] {
+        matrix.map(|[a, b, c]| (a * f64::from(u) + b * f64::from(v) + c) as f32)
+    }
+
+    pub fn transform_matrix(scale: [f32; 2], offsets: [i32; 2], rotation: f32) -> [[f64; 3]; 2] {
         let [sx, sy] = scale.map(|n| f64::from(1f32 / n));
         let [dx, dy] = offsets.map(|n| f64::from(n.wrapping_neg()));
         // AffineTransform skips rotate and translate entirely when absent.
@@ -488,10 +487,8 @@ impl Heights {
             Self::Raster(b) => b.colour(x, y),
             Self::Translate(base, [a, b]) => base.colour(x.wrapping_sub(*a), y.wrapping_sub(*b)),
             Self::Transform(base, m) => {
-                let [u, v] = m.map(|[a, b, c]| {
-                    let n = (a * f64::from(x as f32) + b * f64::from(y as f32) + c) as f32;
-                    (f64::from(n) + 0.5).floor() as i32
-                });
+                let [u, v] = Self::transform_point(m, x as f32, y as f32)
+                    .map(|n| (f64::from(n) + 0.5).floor() as i32);
                 base.colour(u, v)
             }
             Self::Displacement(base, angle, distance) => {
@@ -529,10 +526,7 @@ impl Heights {
         }
     }
 
-    pub(crate) fn transform_extent(
-        [[a, b, c], [d, e, f]]: &[[f64; 3]; 2],
-        extent: [i32; 4],
-    ) -> [i32; 4] {
+    pub fn transform_extent([[a, b, c], [d, e, f]]: &[[f64; 3]; 2], extent: [i32; 4]) -> [i32; 4] {
         let [x, y, w, h] = extent.map(f64::from);
         let det = a * e - b * d;
         let mut min = [f64::INFINITY; 2];
