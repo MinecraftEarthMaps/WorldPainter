@@ -1,0 +1,259 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Native WPObject representations decoded from the saved project.
+use crate::{
+    anvil::Result,
+    chunk_factory::MaterialId,
+    materials::{legacy_state, NamedPalette},
+    object_stream::{Handle, Node, Stream},
+};
+use fastnbt::Value;
+use std::collections::HashMap;
+
+pub type Point = [i32; 3];
+pub struct Block {
+    pub pos: Point,
+    pub material: MaterialId,
+    pub choices: Vec<(MaterialId, i32)>,
+}
+pub struct Object {
+    pub size: Point,
+    pub offset: Point,
+    pub blocks: Vec<Block>,
+    pub entities: Vec<([f64; 3], Value)>,
+    pub tile_entities: Vec<(Point, Value)>,
+    pub attributes: HashMap<String, i32>,
+    pub replace: Option<MaterialId>,
+}
+impl Stream {
+    fn point(&self, h: Handle) -> Point {
+        ["x", "y", "z"].map(|k| self.int(h, k, 0))
+    }
+    fn object_material(&self, p: &mut NamedPalette, h: Handle) -> Result<MaterialId> {
+        p.intern(&self.material_state(h)?)
+    }
+    fn object_size(&self, h: Handle, class: &str) -> Result<Point> {
+        let size = match class {
+            "GenericObject" => ["dimX", "dimY", "dimZ"].map(|k| self.int(h, k, 0)),
+            "Schematic" | "Schem" => ["width", "length", "height"].map(|k| self.int(h, k, 0)),
+            "Structure" => {
+                let root = self.reference(h, "root");
+                let (_, size) = self
+                    .entries(self.reference(root, "value"))?
+                    .into_iter()
+                    .find(|&(k, _)| self.text(k) == Some("size"))
+                    .ok_or("structure size missing")?;
+                let xyz = self.list(self.reference(size, "value"))?;
+                if xyz.len() != 3 {
+                    return Err("invalid structure size".into());
+                }
+                [0, 2, 1].map(|i| self.int(xyz[i], "value", 0))
+            }
+            "Bo2Object" | "Bo3Object" => self.point(self.reference(h, "dimensions")),
+            _ => return Err(format!("unsupported WPObject class {class}").into()),
+        };
+        if size.iter().any(|&n| n <= 0) {
+            return Err("invalid object size".into());
+        }
+        Ok(size)
+    }
+}
+impl Object {
+    pub fn attr(&self, key: &str, default: i32) -> i32 {
+        self.attributes.get(key).copied().unwrap_or(default)
+    }
+    pub fn flag(&self, key: &str, default: bool) -> bool {
+        self.attr(key, i32::from(default)) != 0
+    }
+    pub fn load(s: &Stream, h: Handle, p: &mut NamedPalette) -> Result<Self> {
+        let class = s
+            .class_name(h)
+            .and_then(|c| c.rsplit('.').next())
+            .ok_or("missing object class")?;
+        let size = s.object_size(h, class)?;
+        let [width, length, height] = size.map(|v| v as usize);
+        let volume = width
+            .checked_mul(length)
+            .and_then(|n| n.checked_mul(height))
+            .ok_or("object volume overflow")?;
+        let mut object = Self {
+            size,
+            offset: [0; 3],
+            blocks: Vec::new(),
+            attributes: HashMap::new(),
+            entities: Vec::new(),
+            tile_entities: Vec::new(),
+            replace: None,
+        };
+        let mut ignore_air = true;
+        for (k, v) in s.entries(s.reference(h, "attributes"))? {
+            let key = s.text(k).ok_or("invalid WPObject attribute")?;
+            match key {
+                "WPObject.offset" => object.offset = s.point(v),
+                "WPObject.replaceWithAirMaterial" => {
+                    object.replace = Some(s.object_material(p, v)?)
+                }
+                "WPObject.replaceWithAir" if object.replace.is_none() => {
+                    if let Node::PrimitiveArray(b'I', ids) = s.node(v) {
+                        if ids.len() == 8 {
+                            object.replace = Some(p.intern(&legacy_state(
+                                i32::from_be_bytes(ids[..4].try_into()?) as i64,
+                                i32::from_be_bytes(ids[4..].try_into()?) as i64,
+                            ))?);
+                        }
+                    }
+                }
+                "Structure.ignoreAir" => ignore_air = s.int(v, "value", 1) != 0,
+                _ => {
+                    if let Some(n) = s.number(v, "value") {
+                        object
+                            .attributes
+                            .insert(key.trim_start_matches("WPObject.").into(), n as i32);
+                    }
+                }
+            }
+        }
+        let dense = |i: usize, material| Block {
+            pos: [
+                (i % width) as i32,
+                (i / width % length) as i32,
+                (i / width / length) as i32,
+            ],
+            material,
+            choices: Vec::new(),
+        };
+        match class {
+            "Schem" => {
+                let mut palette = Vec::new();
+                for entry in s.elements(s.reference(h, "palette")) {
+                    palette.push(if entry == Handle::default() {
+                        None
+                    } else {
+                        Some(s.object_material(p, entry)?)
+                    });
+                }
+                let data = s.array(h, "blocks", b'I')?;
+                if data.len() / 4 != volume {
+                    return Err("invalid Schem volume".into());
+                }
+                for (i, bytes) in data.chunks_exact(4).enumerate() {
+                    let index = u32::from_be_bytes(bytes.try_into()?) as usize;
+                    if let Some(&Some(id)) = palette.get(index) {
+                        if p.name(id) != "air" {
+                            object.blocks.push(dense(i, id));
+                        }
+                    } else if index >= palette.len() {
+                        return Err("invalid Schem palette index".into());
+                    }
+                }
+            }
+            "Schematic" => {
+                let blocks = s.array(h, "blocks", b'B')?;
+                let data = s.array(h, "data", b'B')?;
+                let add = if s.reference(h, "addBlocks") == Handle::default() {
+                    &[][..]
+                } else {
+                    s.array(h, "addBlocks", b'B')?
+                };
+                if blocks.len() != volume || data.len() != volume {
+                    return Err("invalid Schematic volume".into());
+                }
+                for (i, &low) in blocks.iter().enumerate() {
+                    if low == 0 {
+                        continue;
+                    }
+                    let high = (add.get(i / 2).copied().unwrap_or(0) >> (4 * (i & 1))) & 15;
+                    let state =
+                        legacy_state(low as i64 + ((high as i64) << 8), (data[i] & 15) as i64);
+                    object.blocks.push(dense(i, p.intern(&state)?));
+                }
+            }
+            "GenericObject" => {
+                for (i, item) in s.elements(s.reference(h, "data")).take(volume).enumerate() {
+                    if item != Handle::default() {
+                        object.blocks.push(dense(i, s.object_material(p, item)?));
+                    }
+                }
+            }
+            "Structure" | "Bo2Object" | "Bo3Object" => {
+                let origin = s.point(s.reference(h, "origin"));
+                for (coord, spec) in s.entries(s.reference(h, "blocks"))? {
+                    let mut pos = s.point(coord);
+                    for i in 0..3 {
+                        pos[i] = pos[i]
+                            .checked_add(origin[i])
+                            .ok_or("object position overflow")?;
+                    }
+                    let mut choices = Vec::new();
+                    let material = if class == "Structure" {
+                        let id = s.object_material(p, spec)?;
+                        if ignore_air && p.name(id) == "air" {
+                            continue;
+                        }
+                        id
+                    } else {
+                        for alt in s.elements(s.reference(spec, "randomBlocks")) {
+                            choices.push((
+                                s.object_material(p, s.reference(alt, "material"))?,
+                                s.int(alt, "chance", 0),
+                            ));
+                            object.tile_entity(s, s.reference(alt, "tileEntity"), origin)?;
+                        }
+                        object.tile_entity(s, s.reference(spec, "tileEntity"), origin)?;
+                        let m = s.reference(spec, "material");
+                        if let Some(&(id, _)) = choices.last() {
+                            id
+                        } else if m != Handle::default() {
+                            s.object_material(p, m)?
+                        } else {
+                            p.intern(&legacy_state(
+                                s.number(spec, "blockId").ok_or("missing BO2 material")?,
+                                s.number(spec, "data").unwrap_or(0),
+                            ))?
+                        }
+                    };
+                    object.blocks.push(Block {
+                        pos,
+                        material,
+                        choices,
+                    });
+                }
+            }
+            _ => unreachable!(),
+        }
+        for item in s.list(s.reference(h, "tileEntities"))? {
+            object.tile_entity(s, item, [0; 3])?;
+        }
+        for item in s.list(s.reference(h, "entities"))? {
+            let data = s.array(item, "relPos", b'D')?;
+            if data.len() != 24 {
+                return Err("invalid relative entity position".into());
+            }
+            let pos =
+                [0, 2, 1].map(|i| f64::from_be_bytes(data[i * 8..i * 8 + 8].try_into().unwrap()));
+            object
+                .entities
+                .push((pos, s.nbt(s.reference(item, "tag"))?));
+        }
+        object.blocks.sort_unstable_by_key(|b| b.pos);
+        Ok(object)
+    }
+    fn tile_entity(&mut self, s: &Stream, h: Handle, origin: Point) -> Result<()> {
+        if h == Handle::default() {
+            return Ok(());
+        }
+        let tag = s.nbt(s.reference(h, "tag"))?;
+        let Value::Compound(fields) = &tag else {
+            return Err("invalid tile entity".into());
+        };
+        let mut pos = origin;
+        for (i, key) in ["x", "z", "y"].iter().enumerate() {
+            if let Some(Value::Int(n)) = fields.get(*key) {
+                pos[i] = pos[i]
+                    .checked_add(*n)
+                    .ok_or("tile entity coordinate overflow")?;
+            }
+        }
+        self.tile_entities.push((pos, tag));
+        Ok(())
+    }
+}
