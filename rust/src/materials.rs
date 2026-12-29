@@ -192,6 +192,15 @@ impl NamedPalette {
             };
             self.custom.insert(terrain, material);
         }
+        if !world.repaired_terrains.is_empty() {
+            let magenta = self.legacy_material(35, 2)?;
+            for &(_, terrain) in &world.repaired_terrains {
+                self.custom.insert(
+                    terrain,
+                    crate::mixed_material::MixedMaterial::simple(magenta),
+                );
+            }
+        }
         Ok(())
     }
     fn field(&mut self, offset: i64) -> &PerlinNoise {

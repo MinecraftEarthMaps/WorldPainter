@@ -53,6 +53,11 @@ fn main() -> Result<()> {
         options = world.saved_export_settings()?;
         options.data_packs = packs;
     }
+    for (slot, _) in &world.repaired_terrains {
+        eprintln!(
+            "Missing CUSTOM_{slot} was replaced with magenta wool and the Plains biome for export."
+        );
+    }
     let report = world.export_with_settings(Path::new(&output), &options)?;
     for item in report.pending {
         eprintln!("Incomplete export: {item}");

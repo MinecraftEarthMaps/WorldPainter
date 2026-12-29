@@ -35,6 +35,8 @@ pub struct World2 {
     pub layers: HashMap<String, (Layer, Handle)>,
     pub source: Handle,
     pub stream: Stream,
+    /// One-based CUSTOM_n slots repaired by World2.readObject.
+    pub repaired_terrains: Vec<(usize, Terrain)>,
 }
 impl Stream {
     pub(crate) fn roof_type(&self, h: Handle) -> Option<&str> {
@@ -455,6 +457,33 @@ impl World2 {
                 migrate_biomes(&s, source, &mut project.dimension)?;
             }
         }
+        let mut repaired_terrains = Vec::new();
+        if version < 8 {
+            // The terrain registry is shared across dimensions. Only replace
+            // missing slots actually painted in a saved tile.
+            let mut needed = [false; 256];
+            for project in dimensions.values() {
+                for tile in project.dimension.tiles() {
+                    for &ordinal in tile.terrain_ordinals() {
+                        needed[ordinal as usize] = true;
+                    }
+                }
+            }
+            for (terrain, _) in s.custom_terrains(source) {
+                needed[terrain.0 as usize] = false;
+            }
+            for slot in 1..=96 {
+                let Some(terrain) = Terrain::from_enum_name(&format!("CUSTOM_{slot}")) else {
+                    continue;
+                };
+                if needed[terrain.0 as usize] {
+                    repaired_terrains.push((slot, terrain));
+                    for project in dimensions.values_mut() {
+                        project.dimension.set_terrain_biome(terrain, Some(1));
+                    }
+                }
+            }
+        }
         if version < 13 {
             migrate_floating_floors(&s, &mut dimensions)?;
         }
@@ -466,6 +495,7 @@ impl World2 {
             layers,
             source,
             stream: s,
+            repaired_terrains,
         })
     }
 }
