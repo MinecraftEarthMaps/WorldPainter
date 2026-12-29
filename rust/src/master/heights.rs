@@ -9,7 +9,7 @@ use std::f64::consts::{PI, TAU};
 
 pub(super) enum Heights {
     Banded([f32; 2], [f64; 2], bool),
-    NinePatch([f32; 2], f32, f32, f64),
+    NinePatch([i32; 2], i32, i32, f64),
     Mandelbrot,
     Shelving(Box<Self>, f64, f64),
     Slope(Box<Self>, f64),
@@ -108,9 +108,9 @@ impl Heights {
                 num("smooth") != 0,
             )),
             "NinePatchHeightMap" => Some(Self::NinePatch(
-                [num("innerSizeX") as f32, num("innerSizeY") as f32],
-                num("borderSize") as f32,
-                num("coastSize") as f32,
+                [num("innerSizeX"), num("innerSizeY")],
+                num("borderSize"),
+                num("coastSize"),
                 height,
             )),
             "MandelbrotHeightMap" => Some(Self::Mandelbrot),
@@ -258,14 +258,38 @@ impl Heights {
                 };
                 start + factor * (end - start)
             }
-            Self::NinePatch([i, j], border, coast, h) => {
-                let dx = (u.abs() - i).max(0.);
-                let dy = (v.abs() - j).max(0.);
-                let distance = (dx * dx + dy * dy).sqrt() - border;
-                if distance < 0. {
-                    *h
-                } else if distance < *coast {
-                    (((distance / coast) as f64 * PI).cos() * (*h / 2.)) + *h / 2.
+            Self::NinePatch(inner, border, coast, h) => {
+                // NinePatchHeightMap adds the widths as integers before
+                // converting to float. Only the corners use radial distance.
+                let [x, y] = [u.abs(), v.abs()];
+                let [ix, iy] = inner.map(|n| n as f32);
+                let edge = inner.map(|n| n.wrapping_add(*border));
+                let [ex, ey] = edge.map(|n| n as f32);
+                let [cx, cy] = edge.map(|n| n.wrapping_add(*coast) as f32);
+                if x >= cx || y >= cy {
+                    return 0.;
+                }
+                let distance = if x < ix {
+                    if y < ey {
+                        return *h;
+                    }
+                    y - ey
+                } else if y < iy {
+                    if x < ex {
+                        return *h;
+                    }
+                    x - ex
+                } else {
+                    let (dx, dy) = (x - ix, y - iy);
+                    let radius = (dx * dx + dy * dy).sqrt();
+                    if radius < *border as f32 {
+                        return *h;
+                    }
+                    radius - *border as f32
+                };
+                if distance < *coast as f32 {
+                    let half = *h / 2.;
+                    ((distance / *coast as f32) as f64 * PI).cos() * half + half
                 } else {
                     0.
                 }
