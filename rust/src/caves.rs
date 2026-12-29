@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! CavernsExporter and ChasmsExporter share the AbstractCavesExporter column pass.
 mod decoration;
+mod tunnels;
 use crate::{
     anvil::Result,
     chunk_factory::TerrainPalette,
@@ -33,6 +34,9 @@ impl Carver {
     ) -> Result<Vec<Box<dyn SecondPassLayerExporter>>> {
         let settings = s.entries(s.reference(h, "layerSettings"))?;
         let mut out: Vec<Box<dyn SecondPassLayerExporter>> = Vec::new();
+        if let Some(tunnels) = tunnels::Tunnels::load(s, &settings, d)? {
+            out.push(Box::new(tunnels));
+        }
         for (layer, name, field) in [
             (CAVERNS, "Caverns", "cavernsEverywhereLevel"),
             (CHASMS, "Chasms", "chasmsEverywhereLevel"),

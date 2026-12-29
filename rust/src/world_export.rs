@@ -261,6 +261,7 @@ impl World2 {
                             | "Frost"
                             | "Caverns"
                             | "Chasms"
+                            | "Caves"
                             | "Bo2Layer"
                             | "CombinedLayer"
                             | "GroundCoverLayer"
