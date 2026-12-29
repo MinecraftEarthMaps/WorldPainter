@@ -331,7 +331,13 @@ impl Dimension {
             let a = x * 4 + i / 4;
             let b = y * 4 + i % 4;
             match tile.value(BIOME, (a & 127) as usize, (b & 127) as usize) {
-                255 => self.auto_biome(a, b, default) as u16,
+                // Dimension.getMostPrevalentBiome accepts only IDs 0..254
+                // from automatic terrain selection. A custom material may
+                // itself return the automatic sentinel.
+                255 => match self.auto_biome(a, b, default) {
+                    255 => default as u16,
+                    biome => biome as u16,
+                },
                 id => id as u16,
             }
         })) as u8
