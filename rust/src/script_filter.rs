@@ -1,0 +1,267 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! CreateFilterOp, DefaultFilter and the final strength calculation of MappingOp.
+//! Keep the filter independent of its target dimension. MappingOp binds the
+//! dimension when it runs, and later mappings observe earlier tile edits.
+use crate::{
+    anvil::Result,
+    dimension::Dimension,
+    terrain::Terrain,
+    tile::{round_height, DataSize, Layer, ANNOTATIONS, BIOME, FLOOD_WITH_LAVA},
+    world_io::World2,
+};
+
+#[derive(Clone, Copy)]
+enum Target {
+    Terrain(Terrain),
+    Layer(Layer),
+    Value(Layer, i32),
+    Water,
+    Land,
+}
+
+impl Target {
+    fn value(layer: Layer, value: i32) -> Result<Self> {
+        let limit = match layer.size {
+            DataSize::Nibble => 15,
+            DataSize::Byte => 255,
+            _ => {
+                return Err(
+                    "A value may only be specified for continuous or discrete layer types".into(),
+                )
+            }
+        };
+        if !(-limit..=limit).contains(&value) {
+            return Err(format!("value {value}").into());
+        }
+        Ok(Self::Value(layer, value))
+    }
+
+    fn accepts(self, d: &Dimension, x: i32, y: i32, except: bool) -> bool {
+        let matches = match self {
+            Self::Terrain(t) => d.terrain_at(x, y) == Some(t),
+            Self::Layer(l) => d.value(l, x, y) != 0,
+            // LayerValue encodes a specific automatic biome by negating
+            // its ID. OnlyOn also checks for an unpainted biome, whereas
+            // ExceptOn always compares the inferred biome. A zero ID is
+            // treated as a painted ocean, since Java's -0 is 0.
+            Self::Value(BIOME, id) if id < 0 => {
+                (except || d.value(BIOME, x, y) == 255) && i32::from(d.auto_biome(x, y, 0)) == -id
+            }
+            Self::Value(layer @ (BIOME | ANNOTATIONS), value) => {
+                i32::from(d.value(layer, x, y)) == value
+            }
+            // OnlyOnTerrainOrLayerFilter rejects equality for ordinary
+            // INT_LAYER_EQUAL, while ExceptOn rejects inequality.
+            Self::Value(layer, value) => i32::from(d.value(layer, x, y)) != value,
+            Self::Water => {
+                d.water_at(x, y) > d.int_height_at(x, y) && d.value(FLOOD_WITH_LAVA, x, y) == 0
+            }
+            Self::Land => d.water_at(x, y) <= d.int_height_at(x, y),
+        };
+        matches != except
+    }
+}
+
+/// Build with `default()` and forward the JavaScript method calls to `push`
+/// in their original order. The resulting filter can be reused for many pixels.
+#[derive(Default, Clone)]
+pub struct ScriptFilter {
+    only: Option<Target>,
+    except: Option<Target>,
+    last_except: bool,
+    above: Option<i32>,
+    below: Option<i32>,
+    feather: bool,
+    slope: Option<(f32, bool)>,
+    in_selection: Option<bool>,
+    selections: [Option<Layer>; 2],
+}
+
+impl ScriptFilter {
+    /// Supply `value` for integer methods, `layer` for layer methods and
+    /// neither for zero-argument methods. Layer handles are resolved by the host.
+    pub fn push(&mut self, method: &str, value: Option<i32>, layer: Option<Layer>) -> Result<()> {
+        let number = || value.ok_or_else(|| format!("{method} requires an integer"));
+        match method {
+            "aboveLevel" | "belowLevel" => {
+                let n = number()?;
+                let bound = (n != i32::MIN).then_some(n);
+                if method == "aboveLevel" {
+                    self.above = bound
+                } else {
+                    self.below = bound
+                }
+            }
+            "feather" => self.feather = true,
+            "aboveDegrees" | "belowDegrees" => {
+                let n = number()?;
+                if !(0..=90).contains(&n) {
+                    return Err("Degrees must be between 0 and 90 (inclusive)".into());
+                }
+                if self.slope.is_some() {
+                    return Err("aboveDegrees and belowDegrees may not both be specified".into());
+                }
+                let slope = (f64::from(n) / (180.0 / std::f64::consts::PI)).tan() as f32;
+                self.slope = Some((slope, method == "aboveDegrees"));
+            }
+            "inSelection" | "outsideSelection" => {
+                let inside = method == "inSelection";
+                if self.in_selection.is_some_and(|v| v != inside) {
+                    return Err("inSelection and outsideSelection may not both be specified".into());
+                }
+                self.in_selection = Some(inside);
+            }
+            "withValue" | "orHigher" | "orLower" => {
+                let (slot, which) = if self.last_except {
+                    (&mut self.except, "except on")
+                } else {
+                    (&mut self.only, "only on")
+                };
+                if method == "withValue" {
+                    let Some(Target::Layer(layer)) = *slot else {
+                        return Err(format!("No \"{which}\" layer selected for \"with value\", or more than one \"with value\" specified").into());
+                    };
+                    *slot = Some(Target::value(layer, number()?)?);
+                } else {
+                    // DefaultFilter.LayerValue(layer, value) already sets
+                    // Condition.EQUAL. CreateFilterOp rejects a second condition,
+                    // including orHigher()/orLower() immediately after withValue().
+                    if matches!(slot, Some(Target::Value(..))) {
+                        return Err(format!("Only one of \"or lower\" and \"or higher\" may be specified for \"{which}\" value").into());
+                    }
+                    let qualifier = if method == "orHigher" {
+                        "or higher"
+                    } else {
+                        "or lower"
+                    };
+                    return Err(format!(
+                        "No \"{which}\" layer value specified for \"{qualifier}\""
+                    )
+                    .into());
+                }
+            }
+            _ => {
+                let (except, kind) = if let Some(kind) = method.strip_prefix("exceptOn") {
+                    (true, kind)
+                } else if let Some(kind) = method.strip_prefix("onlyOn") {
+                    (false, kind)
+                } else {
+                    return Err(format!("unknown filter method {method}").into());
+                };
+                let slot = if except {
+                    &mut self.except
+                } else {
+                    &mut self.only
+                };
+                if slot.is_some() {
+                    return Err(if except {
+                        "Only one or \"except on\" condition may be specified"
+                    } else {
+                        "Only one \"only on\" or condition may be specified"
+                    }
+                    .into());
+                }
+                *slot = Some(match kind {
+                    "Terrain" => Target::Terrain(
+                        Terrain::from_script_index(number()?).ok_or("invalid terrain index")?,
+                    ),
+                    "Layer" => Target::Layer(layer.ok_or("layer required")?),
+                    "Biome" => Target::value(BIOME, number()?)?,
+                    "AutoBiome" => Target::value(BIOME, number()?.wrapping_neg())?,
+                    "AutoBiomes" => Target::Value(BIOME, 255),
+                    "Water" => Target::Water,
+                    "Land" => Target::Land,
+                    _ => return Err(format!("unknown filter method {method}").into()),
+                });
+                self.last_except = except;
+            }
+        }
+        Ok(())
+    }
+
+    /// Resolve the selection masks in the target project before mapping.
+    /// Projects without these layers have an empty selection.
+    pub fn bind_world(&mut self, world: &World2) {
+        self.selections = [
+            "org.pepsoft.worldpainter.selection.SelectionChunk",
+            "org.pepsoft.worldpainter.selection.SelectionBlock",
+        ]
+        .map(|id| world.layers.get(id).map(|&(layer, _)| layer));
+    }
+
+    pub fn modify_strength(&self, d: &Dimension, x: i32, y: i32, strength: f32) -> f32 {
+        if strength <= 0.0 || strength.is_nan() {
+            return 0.0;
+        }
+        if let Some(inside) = self.in_selection {
+            let selected = self
+                .selections
+                .iter()
+                .flatten()
+                .any(|&l| d.value(l, x, y) != 0);
+            if inside != selected {
+                return 0.0;
+            }
+        }
+        if self.except.is_some_and(|t| !t.accepts(d, x, y, true))
+            || self.only.is_some_and(|t| !t.accepts(d, x, y, false))
+        {
+            return 0.0;
+        }
+        if self.above.is_some() || self.below.is_some() {
+            let h = d.int_height_at(x, y).unwrap_or(i32::MIN);
+            let fade = |delta: i32| 1.0 - delta as f32 / 4.0;
+            // DefaultFilter returns from the level check for feathered
+            // fringe pixels, before checking the slope.
+            let factor = match (self.above, self.below) {
+                (Some(a), Some(b)) if a <= b && (h < a || h > b) => {
+                    Some(fade(a.wrapping_sub(h)).min(fade(h.wrapping_sub(b))))
+                }
+                (Some(a), Some(b)) if b < h && h < a => {
+                    Some(fade(h.wrapping_sub(b)).max(fade(a.wrapping_sub(h))))
+                }
+                (Some(a), None) if h < a => Some(fade(a.wrapping_sub(h))),
+                (None, Some(b)) if h > b => Some(fade(h.wrapping_sub(b))),
+                _ => None,
+            };
+            if let Some(factor) = factor {
+                return if self.feather {
+                    (factor * strength).max(0.0)
+                } else {
+                    0.0
+                };
+            }
+        }
+        if let Some((limit, above)) = self.slope {
+            let slope = d.slope(x, y);
+            if (above && slope < limit) || (!above && slope > limit) {
+                return 0.0;
+            }
+        }
+        strength
+    }
+
+    /// MappingOp.go skips zero strength. Only greyscale layer mappings
+    /// scale the value, and biome and annotation IDs are always discrete.
+    pub fn mapped_value(
+        &self,
+        d: &Dimension,
+        x: i32,
+        y: i32,
+        value_out: i32,
+        grey_scale_map: bool,
+        layer: Option<Layer>,
+    ) -> Option<i32> {
+        let strength = self.modify_strength(d, x, y, 1.0);
+        if strength == 0.0 {
+            None
+        } else if strength != 1.0
+            && grey_scale_map
+            && layer.is_some_and(|l| !matches!(l, BIOME | ANNOTATIONS))
+        {
+            Some(round_height(strength * value_out as f32))
+        } else {
+            Some(value_out)
+        }
+    }
+}
