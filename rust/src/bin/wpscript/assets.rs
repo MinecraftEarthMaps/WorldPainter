@@ -3,7 +3,10 @@ use super::mapping;
 use flate2::read::GzDecoder;
 use serde_json::{json, Value};
 use std::{collections::HashMap, fs};
-use wp_slope::world_io::script_material::CoverChanges;
+use wp_slope::world_io::{
+    script_custom::{Kind, LayerEdit},
+    script_material::CoverChanges,
+};
 use wp_slope::{anvil::Result, object_stream::Stream, tile::Layer, world_io::World2};
 
 use super::models::Tube;
@@ -19,6 +22,7 @@ enum Source {
         colour: i32,
     },
     Combined(String, String),
+    Custom(Kind, String, String),
     Builtin(Layer),
     Project(usize, Layer),
     File(Vec<u8>),
@@ -29,7 +33,7 @@ pub struct LayerAsset {
     object_override: Option<Box<ObjectLayer>>,
     tube: Option<Tube>,
     plant_override: Option<Box<Plants>>,
-    edits: std::collections::BTreeMap<String, CoverChanges>,
+    edits: std::collections::BTreeMap<String, LayerEdit>,
 }
 impl LayerAsset {
     pub fn objects(config: ObjectLayer, tube: Tube) -> Self {
@@ -108,8 +112,14 @@ impl LayerAsset {
         Ok(())
     }
     pub fn new_combined(id: String, name: String) -> Self {
+        Self::unbound(Source::Combined(id, name))
+    }
+    pub fn new_custom(kind: Kind, id: String, name: String) -> Self {
+        Self::unbound(Source::Custom(kind, id, name))
+    }
+    fn unbound(source: Source) -> Self {
         Self {
-            source: Source::Combined(id, name),
+            source,
             bound: HashMap::new(),
             plant_override: None,
             object_override: None,
@@ -155,7 +165,7 @@ impl LayerAsset {
                 "id":s.text(s.reference(h,"id")),"priority":s.number(h,"priority"),
                 "description":s.text(s.reference(h,"description"))});
         let mixed = s.reference(h, "mixedMaterial");
-        if mixed != Default::default() {
+        let material = if mixed != Default::default() {
             // A layer can be inspected and its material installed in another
             // world before the layer itself has been painted.
             let mut writer = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
@@ -163,13 +173,11 @@ impl LayerAsset {
             let mut material = super::host::material_info(&s, mixed);
             material["index"] = json!(terrains.len());
             terrains.push(writer.finish()?);
-            info["cover"] = super::host::cover_info(&s, h, material);
-        } else if s.class_name(h)
-            == Some("org.pepsoft.worldpainter.layers.groundcover.GroundCoverLayer")
-        {
-            info["cover"] = super::host::cover_info(&s, h, Value::Null);
-        }
-
+            material
+        } else {
+            Value::Null
+        };
+        super::host::custom_layer_info(&mut info, &s, h, material);
         if s.class_name(h) == Some(wp_slope::world_io::script_objects::CLASS) {
             info["objectLayer"] = json!(s.object_settings(h));
         }
@@ -250,6 +258,7 @@ impl LayerAsset {
                 material,
                 colour,
             } => world.new_cover(id, name, material, *colour)?,
+            Source::Custom(kind, id, name) => world.new_scalar_layer(*kind, id, name)?,
             Source::Combined(id, name) => world.new_combined(id, name)?,
             Source::Plants(config) => world.plant_layer(config, None)?,
             Source::Builtin(l) => *l,
@@ -290,7 +299,7 @@ impl LayerAsset {
             world.plant_layer(config, Some(layer))?;
         }
         for edit in asset.edits.values() {
-            world.update_cover(layer, edit)?;
+            world.edit_script_layer(layer, edit)?;
         }
         asset.bound.insert(id, layer);
         Ok(layer)
@@ -311,12 +320,12 @@ impl LayerAsset {
             plant_override: None,
             object_override: None,
             tube: None,
-            edits: std::collections::BTreeMap::from([("material".into(), edit)]),
+            edits: std::collections::BTreeMap::from([("material".into(), LayerEdit::Cover(edit))]),
         }
     }
-    pub fn set(&mut self, worlds: &mut [World2], key: &str, edit: CoverChanges) -> Result<()> {
+    pub fn set(&mut self, worlds: &mut [World2], key: &str, edit: LayerEdit) -> Result<()> {
         for (&i, &layer) in &self.bound {
-            worlds[i].update_cover(layer, &edit)?;
+            worlds[i].edit_script_layer(layer, &edit)?;
         }
         self.edits.insert(key.into(), edit);
         Ok(())

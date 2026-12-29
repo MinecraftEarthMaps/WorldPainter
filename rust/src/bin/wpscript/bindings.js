@@ -822,6 +822,74 @@ globalThis.print = (...args) => __print(args.join(" "));
         getExportIndex() { return this.settings.exportIndex ?? null; }
         setExportIndex(i) { this.update("exportIndex",i == null ? null : Number(i)|0); }
     }
+    // Keep the material separate from the scalar fields. Renaming a pocket
+    // must not replace its mixed material or change its noise seed.
+    function createCustom(config,material=null) {
+        const {name,kind,description}=config;
+        const {index,id}=call("newCustom",name,kind);
+        call("customSettings",index,config);
+        if (config.pockets) call("pocketMaterial",index,material);
+        const priority={CliffCarver:24,CustomAnnotationLayer:65,UndergroundPocketsLayer:15}[kind];
+        return wrapLayer({index,id,name,description,priority,size:config.pockets?"NIBBLE":"BIT",
+            custom:config,material});
+    }
+    class ScalarLayer extends CustomLayer {
+        constructor(name,description,paint,pockets=null,material=null) {
+            const kind=new.target.name;
+            return createCustom({kind,name:String(name),description:description ?? null,pockets,
+                colour:paint?.getRGB() ?? -1,biome:-1,opacity:1,hide:false,export:kind!=="CustomAnnotationLayer",
+                palette:"Custom Layers",paletteIndex:null,exportIndex:null},material);
+        }
+        getType() { return this.config.kind; }
+        update(key,value) {
+            const next={...this.config,[key]:value};
+            if (key==="name" && next.pockets) next.description="underground pockets of "+value;
+            call("customSettings",this.index,next);
+            this.config=next;
+            this.name=next.name;
+            this.description=next.description;
+        }
+        setName(name) { this.update("name",String(name)); }
+        clone() {
+            const pockets=this.config.pockets;
+            return createCustom({...this.config,hide:false,pockets:pockets && {...pockets}},this.material?.clone() ?? null);
+        }
+    }
+    class CliffCarver extends ScalarLayer {}
+    class CustomAnnotationLayer extends ScalarLayer {
+        isExport() { return false; }
+        setExport(value) { if (value) throw new Error("Custom annotations cannot be exported"); }
+    }
+    class UndergroundPocketsLayer extends ScalarLayer {
+        constructor(name,material,terrain,frequency,minLevel,maxLevel,scale,paint) {
+            frequency|=0; minLevel|=0; maxLevel|=0; scale|=0;
+            if (frequency<1 || frequency>1000) throw new RangeError("frequency < 1 or > 1000");
+            if (scale<0) throw new RangeError("scale < 0");
+            if (maxLevel<minLevel) throw new RangeError("maxLevel < "+minLevel);
+            if (material!=null && !(material instanceof MixedMaterial)) throw new TypeError("Expected MixedMaterial");
+            super(name,"underground pockets of "+name,paint,{frequency,minLevel,maxLevel,scale,
+                terrain:terrain==null?null:Terrain.valueOf(terrain.name()).name()},material);
+        }
+        getType() { return "Underground Pockets"; }
+        getMaterial() { return this.material; }
+        setMaterial(material) {
+            if (material!=null && !(material instanceof MixedMaterial)) throw new TypeError("Expected MixedMaterial");
+            call("pocketMaterial",this.index,material ?? null);
+            this.material=material ?? null;
+        }
+        getTerrain() {
+            const t=this.config.pockets.terrain;
+            return t==null ? null : Terrain.valueOf(t);
+        }
+        setTerrain(t) { this.update("pockets",{...this.config.pockets,terrain:t==null?null:Terrain.valueOf(t.name()).name()}); }
+    }
+    // Java validates the ranges at construction. Setters allow intermediate values.
+    for (const key of ["frequency","scale","minLevel","maxLevel"]) {
+        const suffix=key[0].toUpperCase()+key.slice(1);
+        UndergroundPocketsLayer.prototype["get"+suffix]=function() { return this.config.pockets[key]; };
+        UndergroundPocketsLayer.prototype["set"+suffix]=function(n) { this.update("pockets",{...this.config.pockets,[key]:n|0}); };
+    }
+    const scalarTypes={CliffCarver,CustomAnnotationLayer,UndergroundPocketsLayer};
     const combinedLayers = new Set();
     // Java retains the actual List and Map passed to its setters. Capture
     // their current contents when a native operation consumes the definition.
@@ -991,7 +1059,15 @@ globalThis.print = (...args) => __print(args.join(" "));
         layer.getDataSize = () => LayerDataSize.valueOf(layer.size);
         layer.toString = () => layer.name;
         layer.equals = other => other?.getId?.() === layer.getId();
-        if (layer.objectLayer) {
+        if (layer.custom) {
+            Object.setPrototypeOf(layer,scalarTypes[layer.custom.kind].prototype);
+            layer.config=layer.custom;
+            delete layer.custom;
+            if (layer.config.pockets) {
+                layer.material=layer.legacy ? MixedMaterial.create(platforms[1],stateMaterial(layer.legacy)) : mixedMaterial(layer.material);
+                if (layer.legacy) layer.setMaterial(layer.material);
+            }
+        } else if (layer.objectLayer) {
             Object.setPrototypeOf(layer,Bo2Layer.prototype);
             layer.config = layer.objectLayer;
             delete layer.objectLayer;
@@ -2500,6 +2576,9 @@ globalThis.print = (...args) => __print(args.join(" "));
         ["java.lang.Integer", Integer],
         ["java.lang.Float",JavaFloat],
         ["org.pepsoft.worldpainter.layers.CustomLayer",CustomLayer],
+        ["org.pepsoft.worldpainter.layers.CliffCarver",CliffCarver],
+        ["org.pepsoft.worldpainter.layers.CustomAnnotationLayer",CustomAnnotationLayer],
+        ["org.pepsoft.worldpainter.layers.pockets.UndergroundPocketsLayer",UndergroundPocketsLayer],
         ["org.pepsoft.worldpainter.layers.CombinedLayer",CombinedLayer],
         ["org.pepsoft.worldpainter.platforms.JavaExportSettings", JavaExportSettings],
         ["org.pepsoft.worldpainter.objects.WPObject", WPObject],

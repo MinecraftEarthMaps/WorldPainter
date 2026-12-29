@@ -29,7 +29,7 @@ class WorldSchemas {
                 emit(c.getName(), c);
             }
             for (String name : ("biomeschemes.CustomBiome World2 Dimension Tile NoiseSettings history.HistoryEntry MixedMaterial MixedMaterial$Row MixedMaterial$Mode "
-                    + "layers.Layer$DataSize layers.CombinedLayer layers.plants.PlantLayer layers.plants.PlantLayer$PlantSettings "
+                    + "layers.Layer$DataSize layers.CliffCarver layers.CustomAnnotationLayer layers.pockets.UndergroundPocketsLayer layers.CombinedLayer layers.plants.PlantLayer layers.plants.PlantLayer$PlantSettings "
                     + "layers.groundcover.GroundCoverLayer layers.groundcover.GroundCoverLayer$LayerAnchor "
                     + "layers.groundcover.GroundCoverLayer$EdgeShape layers.Bo2Layer layers.bo2.Bo2ObjectTube layers.bo2.Schematic "
                     + "layers.bo2.Bo2Object layers.bo2.Bo2BlockSpec layers.bo2.Bo3Object layers.bo2.Bo3BlockSpec "

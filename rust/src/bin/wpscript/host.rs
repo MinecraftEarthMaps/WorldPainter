@@ -13,7 +13,7 @@ use wp_slope::{
     object_stream::{Handle, Stream},
     tile::{LayerId, POPULATE},
     world_export::backup::Backup,
-    world_io::{Anchor, World2},
+    world_io::{script_custom::LayerEdit, Anchor, World2},
 };
 
 #[derive(Default)]
@@ -87,6 +87,21 @@ pub(super) fn cover_info(s: &Stream, h: Handle, material: Value) -> Value {
         "shape":shape.unwrap_or(if thickness==1 {"SHEER"} else {"ROUNDED"})
     })
 }
+// Ground cover and underground pockets both store a MixedMaterial, but
+// expose different Java methods. Dispatch on the class, including null material.
+pub(super) fn custom_layer_info(info: &mut Value, s: &Stream, h: Handle, material: Value) {
+    if let Some(settings) = s.scalar_layer_settings(h) {
+        info["custom"] = json!(settings);
+        if info["custom"]["pockets"].is_object() {
+            info["legacy"] = json!(s.material_state(s.reference(h, "material")).ok());
+            info["material"] = material;
+        }
+    } else if s.class_name(h)
+        == Some("org.pepsoft.worldpainter.layers.groundcover.GroundCoverLayer")
+    {
+        info["cover"] = cover_info(s, h, material);
+    }
+}
 fn layer_info(
     world: &World2,
     wi: usize,
@@ -120,7 +135,7 @@ fn layer_info(
         info["combined"] = json!(s.combined_settings(h));
     }
     let mixed = s.reference(h, "mixedMaterial");
-    if mixed != Handle::default() {
+    let material = if mixed != Handle::default() {
         let mut material = material_info(s, mixed);
         let reference = refs
             .iter()
@@ -130,12 +145,11 @@ fn layer_info(
                 refs.len() - 1
             });
         material["reference"] = json!(reference);
-        info["cover"] = cover_info(s, h, material);
-    } else if s.class_name(h)
-        == Some("org.pepsoft.worldpainter.layers.groundcover.GroundCoverLayer")
-    {
-        info["cover"] = cover_info(s, h, Value::Null);
-    }
+        material
+    } else {
+        Value::Null
+    };
+    custom_layer_info(&mut info, s, h, material);
 
     info
 }
@@ -715,16 +729,21 @@ impl Host {
                 self.terrains.push(mix.encode()?);
                 Ok(json!(self.terrains.len() - 1))
             }
-            "newCombined" => {
+            "newCustom" | "newCombined" => {
                 let name = string(&a[1])?;
                 let id = format!(
                     "{name}.{:x}",
                     wp_slope::random::Random::unseeded().next_long()
                 );
-                self.layers.push(super::assets::LayerAsset::new_combined(
-                    id.clone(),
-                    name.into(),
-                ));
+                self.layers.push(if op == "newCustom" {
+                    super::assets::LayerAsset::new_custom(
+                        serde_json::from_value(a[2].clone())?,
+                        id.clone(),
+                        name.into(),
+                    )
+                } else {
+                    super::assets::LayerAsset::new_combined(id.clone(), name.into())
+                });
                 Ok(json!({"index":self.layers.len()-1,"id":id}))
             }
             "combinedMembers" => self.combined_members(index(&a[1])?),
@@ -762,6 +781,22 @@ impl Host {
                 self.layers.push(layer);
                 Ok(json!({"index":self.layers.len()-1,"id":id}))
             }
+            "customSettings" | "pocketMaterial" => {
+                let edit = if op == "customSettings" {
+                    LayerEdit::Settings(serde_json::from_value(a[2].clone())?)
+                } else {
+                    LayerEdit::PocketMaterial(if a[2].is_null() {
+                        None
+                    } else {
+                        Some(self.material_bytes(&a[2])?)
+                    })
+                };
+                self.layers
+                    .get_mut(index(&a[1])?)
+                    .ok_or("unknown layer")?
+                    .set(&mut self.worlds, op, edit)?;
+                Ok(Value::Null)
+            }
             "layerProperty" => {
                 let key = string(&a[2])?;
                 let value = &a[3];
@@ -790,7 +825,7 @@ impl Host {
                 self.layers
                     .get_mut(index(&a[1])?)
                     .ok_or("unknown layer")?
-                    .set(&mut self.worlds, key, edit)?;
+                    .set(&mut self.worlds, key, LayerEdit::Cover(edit))?;
                 Ok(Value::Null)
             }
             "getTerrain" => {

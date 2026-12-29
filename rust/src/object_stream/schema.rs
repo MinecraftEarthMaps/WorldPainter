@@ -257,7 +257,8 @@ impl Graph {
                 Some("CombinedLayer") => 55,
                 Some("Bo2Layer") => 50,
                 Some("PlantLayer") => 35,
-                _ => 30,
+                _ => crate::world_io::script_custom::Kind::from_class(&name)
+                    .map_or(30, |k| k.priority()),
             };
             self.s.set_field(h, "priority", Number(priority))?;
             if self.s.reference(h, "id") == Handle::default() {

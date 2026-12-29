@@ -108,6 +108,16 @@ impl Mix {
 }
 
 impl Stream {
+    pub(super) fn read_script_mixed(&mut self, data: &[u8]) -> Result<Handle> {
+        let m = *self
+            .read_part(GzDecoder::new(data))?
+            .first()
+            .ok_or("empty material")?;
+        if self.class_name(m) != Some("org.pepsoft.worldpainter.MixedMaterial") {
+            return Err("expected MixedMaterial".into());
+        }
+        Ok(m)
+    }
     pub fn encode_mixed(&self, h: Handle) -> Result<Vec<u8>> {
         if self.class_name(h) != Some("org.pepsoft.worldpainter.MixedMaterial") {
             return Err("Expected MixedMaterial".into());
@@ -240,13 +250,7 @@ impl World2 {
             }
         }
         if let Some(data) = &c.material {
-            let m = *s
-                .read_part(GzDecoder::new(data.as_slice()))?
-                .first()
-                .ok_or("empty material")?;
-            if s.class_name(m) != Some("org.pepsoft.worldpainter.MixedMaterial") {
-                return Err("expected MixedMaterial".into());
-            }
+            let m = s.read_script_mixed(data)?;
             s.set_field(h, "mixedMaterial", Ref(m))?;
         }
         if let Some(noise) = &c.noise {
