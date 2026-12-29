@@ -156,6 +156,21 @@ impl CustomMaterials {
                 u32::from_str_radix(colour, 16)?;
             }
             let props = Properties {
+                horizontal: get("horizontal_orientation_schemes").map(|v| {
+                    match v.trim().to_ascii_lowercase().as_str() {
+                        "cardinal_directions" => "north",
+                        "axis" => "axis",
+                        "facing" => "facing",
+                        "facing_asym" => "facing_asym",
+                        "rotation" => "rotation",
+                        "shape" => "shape",
+                        "stair_corner" => "stair_corner",
+                        "type" => "type",
+                        "hinge" => "hinge",
+                        // An explicit but unrecognised scheme also suppresses inference in Material.
+                        _ => "none",
+                    }
+                }),
                 opacity: light("opacity", guessed.opacity)?,
                 receives_light: flag(
                     "receivesLight",

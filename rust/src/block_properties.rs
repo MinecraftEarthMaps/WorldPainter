@@ -5,6 +5,7 @@ pub use custom::CustomMaterials;
 use std::{collections::HashMap, sync::OnceLock};
 #[derive(Clone, Copy, Default)]
 pub struct Properties {
+    pub(crate) horizontal: Option<&'static str>,
     pub air: bool,
     pub empty: bool,
     pub leaf: bool,

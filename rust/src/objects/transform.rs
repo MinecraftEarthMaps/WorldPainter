@@ -137,11 +137,11 @@ impl Transform {
     /// Material.determineLegacyHorizontalOrientationsForMirroring/Rotating
     /// checks each independent property against all alternatives. Mirroring
     /// runs first, so rotation starts from the already mirrored material.
-    pub(crate) fn numbered_state(self, state: &str) -> String {
+    fn numbered_state(self, state: &str, specified: Option<&str>) -> String {
         let mut result = state.to_owned();
         if self.mirror != Mirror::None {
             let axes = [Mirror::X, Mirror::Y].map(|mirror| Self { mirror, turns: 0 });
-            result = Self { turns: 0, ..self }.legacy_step(&result, &axes);
+            result = Self { turns: 0, ..self }.legacy_step(&result, &axes, specified);
         }
         if self.turns != 0 {
             let turns = [1, 2, 3].map(|turns| Self {
@@ -152,21 +152,42 @@ impl Transform {
                 mirror: Mirror::None,
                 ..self
             }
-            .legacy_step(&result, &turns);
+            .legacy_step(&result, &turns, specified);
         }
         result
     }
-    fn legacy_step(self, state: &str, alternatives: &[Self]) -> String {
+    fn legacy_step(self, state: &str, alternatives: &[Self], specified: Option<&str>) -> String {
+        if let Some(s) = specified {
+            if alternatives
+                .iter()
+                .all(|t| crate::numbered::numeric(&t.apply_scheme(state, Some(s))).is_some())
+            {
+                return self.apply_scheme(state, Some(s));
+            }
+            return state.into();
+        }
         let Some((_, props)) = state.split_once('[') else {
             return state.into();
         };
         let mut result = state.to_owned();
         for scheme in [
-            "north", "axis", "facing", "rotation", "shape", "type", "hinge",
+            "north",
+            "axis",
+            "facing",
+            "rotation",
+            "shape",
+            "stair_corner",
+            "type",
+            "hinge",
         ] {
+            let property = if scheme == "stair_corner" {
+                "shape"
+            } else {
+                scheme
+            };
             if !props
                 .split(',')
-                .any(|field| field.split_once('=').is_some_and(|(k, _)| k == scheme))
+                .any(|field| field.split_once('=').is_some_and(|(k, _)| k == property))
             {
                 continue;
             }
@@ -200,6 +221,11 @@ impl Transform {
             // The four cardinal properties form a single orientation scheme.
             let group = if cardinal && SIDES.contains(&key) {
                 "north"
+            } else if key == "shape" && (value.starts_with("inner_") || value.starts_with("outer_"))
+            {
+                "stair_corner"
+            } else if key == "facing" && scheme == Some("facing_asym") {
+                "facing_asym"
             } else {
                 key
             };
@@ -213,6 +239,16 @@ impl Transform {
                 key
             };
             let value = match key {
+                "facing" if scheme == Some("facing_asym") && self.mirror != Mirror::None => {
+                    // Java mirrors an asymmetric facing across the adjacent diagonal.
+                    Self {
+                        turns: (self.turns + 1) % 4,
+                        ..self
+                    }
+                    .side(value)
+                    .unwrap_or(value)
+                    .into()
+                }
                 "facing" => self.side(value).unwrap_or(value).into(),
                 "axis" if self.turns % 2 == 1 => match value {
                     "x" => "z",
@@ -303,10 +339,12 @@ impl Transform {
         raw: MaterialId,
         numbered: bool,
     ) -> Result<MaterialId> {
-        let state = if numbered {
-            self.numbered_state(p.state(raw))
-        } else {
-            self.state(p.state(raw))
+        let scheme = p.properties(raw).horizontal;
+        let state = match (numbered, scheme) {
+            (_, Some("none")) => return Ok(raw),
+            (true, _) => self.numbered_state(p.state(raw), scheme),
+            (false, Some(_)) => self.apply_scheme(p.state(raw), scheme),
+            (false, None) => self.state(p.state(raw)),
         };
         if state == p.state(raw) {
             Ok(raw)
