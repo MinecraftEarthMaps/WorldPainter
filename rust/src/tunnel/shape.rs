@@ -103,6 +103,7 @@ pub(super) struct Shape {
     floor: Level,
     roof: Level,
     edge: Edge,
+    floating: bool,
     pub custom: Option<Dimension>,
     pub top_relative: bool,
     pub sub_relative: bool,
@@ -161,6 +162,7 @@ impl Shape {
             floor,
             roof,
             edge,
+            floating,
             custom: custom.map(|c| c.dimension.clone()),
             top_relative: s.string_field(src, "topLayerAnchor") == Some("TERRAIN"),
             sub_relative: s.string_field(src, "subsurfaceLayerAnchor") == Some("TERRAIN"),
@@ -172,10 +174,7 @@ impl Shape {
         f.subsurface_relative = self.sub_relative;
         f
     }
-    fn distance(&self, d: &Dimension, x: i32, y: i32) -> f32 {
-        d.distance_to_edge(self.layer, x, y, self.floor.wall.max(self.roof.wall) as f32)
-    }
-    pub fn column(&self, d: &Dimension, x: i32, y: i32) -> Option<Column> {
+    pub fn column(&self, walls: &mut Walls, d: &Dimension, x: i32, y: i32) -> Option<Column> {
         let h = d.int_height_at(x, y)?;
         let (min, max) = d.build_limits();
         let clamp = |v: i32| v.clamp(min + i32::from(!d.bottomless), max - 1);
@@ -188,7 +187,7 @@ impl Shape {
         if roof <= floor {
             return None;
         }
-        let distance = self.distance(d, x, y) - 1.;
+        let distance = walls.sample(self, d, x, y).0 - 1.;
         let lower = self.floor.ledge(distance);
         let upper = self.roof.ledge(distance);
         (roof - upper > floor + lower).then_some(Column {
@@ -202,7 +201,7 @@ impl Shape {
     }
     /// FloatingLayerExporter uses a different minHeightField for first-pass
     /// layers than for terrain. Both use the same edge interpolation.
-    pub fn bottoms(&self, d: &Dimension, x: i32, y: i32, h: i32) -> (i32, i32) {
+    pub fn bottoms(&self, walls: &mut Walls, d: &Dimension, x: i32, y: i32, h: i32) -> (i32, i32) {
         let f = self.custom.as_ref().unwrap();
         let (min, max) = f.build_limits();
         let low = min + i32::from(!f.bottomless);
@@ -214,7 +213,7 @@ impl Shape {
             }
             _ => floor,
         };
-        let distance = self.distance(d, x, y);
+        let (distance, edge) = walls.sample(self, d, x, y);
         let fraction = if self.roof.wall == 0 {
             1.
         } else {
@@ -227,19 +226,6 @@ impl Shape {
         };
         let noise = self.roof.variation(x, y) * m;
         let fixed = if self.roof.mode == Mode::Fixed {
-            let mut edge = d.build_limits().0 as f32;
-            if m < 1. {
-                crate::geometry::filled_circle(self.roof.wall.max(self.floor.wall), |a, b| {
-                    let (u, v) = (x + a, y + b);
-                    if d.value(self.layer, u, v) != 0
-                        && [(u - 1, v), (u, v - 1), (u + 1, v), (u, v + 1)]
-                            .iter()
-                            .any(|&(i, j)| d.value(self.layer, i, j) == 0)
-                    {
-                        edge = edge.max(f.height_at(u, v));
-                    }
-                });
-            }
             Some(edge as f64 * (1. - m) + self.roof.level as f64 * m)
         } else {
             None
@@ -252,5 +238,87 @@ impl Shape {
             ((base + noise).clamp(lower as f64, (max - 1) as f64) + 0.5).floor() as i32
         };
         (bottom(floor, low), bottom(layer_floor, min))
+    }
+}
+
+/// Dimension.getDistancesToEdge and getEdgeHeights, baked one tile at a
+/// time. Include the neighbours in the source scan even across tile seams.
+struct WallTile {
+    distance: Vec<f32>,
+    height: Option<Vec<f32>>,
+}
+impl WallTile {
+    fn bake(shape: &Shape, d: &Dimension, tx: i32, ty: i32) -> Self {
+        let r = shape.floor.wall.max(shape.roof.wall);
+        let (ox, oy) = (tx * 128, ty * 128);
+        let mut distance = vec![r as f32; 128 * 128];
+        let floor = shape.custom.as_ref().filter(|_| {
+            shape.floating && shape.roof.mode == Mode::Fixed && !matches!(shape.edge, Edge::Sheer)
+        });
+        let mut height = floor.map(|_| vec![d.build_limits().0 as f32; 128 * 128]);
+        if r == 0 {
+            return Self { distance, height };
+        }
+        let painted =
+            |i: i32, j: i32| d.value(shape.layer, ox.wrapping_add(i), oy.wrapping_add(j)) != 0;
+        for i in -r..=127i32.saturating_add(r) {
+            for j in -r..=127i32.saturating_add(r) {
+                let inside = painted(i, j);
+                if inside && floor.is_none() {
+                    continue;
+                }
+                if ![
+                    (i.wrapping_sub(1), j),
+                    (i, j.wrapping_sub(1)),
+                    (i.wrapping_add(1), j),
+                    (i, j.wrapping_add(1)),
+                ]
+                .into_iter()
+                .any(|(a, b)| painted(a, b) != inside)
+                {
+                    continue;
+                }
+                if !inside {
+                    // Distance is measured to the first unpainted pixel.
+                    for a in i.saturating_sub(r).max(0)..=i.saturating_add(r).min(127) {
+                        for b in j.saturating_sub(r).max(0)..=j.saturating_add(r).min(127) {
+                            let dx = (a - i) as f64;
+                            let dy = (b - j) as f64;
+                            let val = &mut distance[(a + 128 * b) as usize];
+                            *val = val.min((dx * dx + dy * dy).sqrt() as f32);
+                        }
+                    }
+                } else if let (Some(f), Some(values)) = (floor, height.as_mut()) {
+                    // Fixed bottoms interpolate from the highest painted rim.
+                    let z = f.height_at(ox.wrapping_add(i), oy.wrapping_add(j));
+                    crate::geometry::filled_circle(r, |a, b| {
+                        let (x, y) = (i.wrapping_add(a), j.wrapping_add(b));
+                        if (0..128).contains(&x) && (0..128).contains(&y) {
+                            let val = &mut values[(x + 128 * y) as usize];
+                            *val = val.max(z);
+                        }
+                    });
+                }
+            }
+        }
+        Self { distance, height }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Walls(std::collections::BTreeMap<(i32, i32), WallTile>);
+impl Walls {
+    fn sample(&mut self, shape: &Shape, d: &Dimension, x: i32, y: i32) -> (f32, f32) {
+        let key = (x >> 7, y >> 7);
+        // One region plus the surrounding one-tile apron.
+        if self.0.len() >= 36 && !self.0.contains_key(&key) {
+            self.0.clear();
+        }
+        let tile = self
+            .0
+            .entry(key)
+            .or_insert_with(|| WallTile::bake(shape, d, key.0, key.1));
+        let i = ((x & 127) + 128 * (y & 127)) as usize;
+        (tile.distance[i], tile.height.as_ref().map_or(0., |h| h[i]))
     }
 }

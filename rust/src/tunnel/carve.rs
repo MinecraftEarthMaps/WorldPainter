@@ -189,13 +189,14 @@ impl Carve {
             .collect::<Vec<_>>();
         chunks.sort_unstable_by_key(|&(x, y)| (x >> 3, y >> 3, x, y));
         let mut columns = Vec::new();
+        let mut walls = shape::Walls::default();
         for &(cx, cy) in &chunks {
             for x in cx * 16..cx * 16 + 16 {
                 for y in cy * 16..cy * 16 + 16 {
                     if d.value(shape.layer, x, y) == 0 || d.value(VOID, x, y) != 0 {
                         continue;
                     }
-                    if let Some(c) = shape.column(d, x, y) {
+                    if let Some(c) = shape.column(&mut walls, d, x, y) {
                         columns.push(c);
                     }
                 }

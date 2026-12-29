@@ -2,6 +2,7 @@
 use super::*;
 pub(super) struct Floating {
     shape: Arc<Shape>,
+    walls: shape::Walls,
     first: First,
     above: i32,
     below: bool,
@@ -21,6 +22,7 @@ impl Floating {
         };
         Self {
             shape,
+            walls: shape::Walls::default(),
             first,
             above,
             below: volume_biomes && s.int(h, "applyBiomesBelowGround", 0) != 0,
@@ -63,7 +65,7 @@ impl FirstPassLayerExporter for Floating {
                 }
                 let (x, y) = (c.x * 16 + i, c.z * 16 + j);
                 let h = t.int_height(u, v);
-                let (bottom, layer_bottom) = self.shape.bottoms(d, x, y, h);
+                let (bottom, layer_bottom) = self.shape.bottoms(&mut self.walls, d, x, y, h);
                 bottoms[(i + 16 * j) as usize] = layer_bottom;
                 if t.bit(VOID, u, v) {
                     continue;
