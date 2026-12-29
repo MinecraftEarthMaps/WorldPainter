@@ -46,9 +46,48 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         getIndex() { return this.index; }
         getMessage() { return this.message; }
     }
+    const terrainIcons=new Map();
+    function terrainIcon(key) {
+        if (!terrainIcons.has(key)) {
+            const image=call("terrainIcon",key);
+            if (image) image.handle=__lease(image.index);
+            terrainIcons.set(key,image ? BufferedImage.fromBitmap(image) : null);
+        }
+        return terrainIcons.get(key);
+    }
     const terrainValues = call("terrainCatalog").trimEnd().split("\n").map((line,ordinal) => {
-        const [key,label,biome,pick] = line.split("\t");
+        const [key,label,biome,pick,description] = line.split("\t");
         const index = key.startsWith("CUSTOM_") ? Number(key.slice(7))-1 : -1;
+        function getIcon(scheme) {
+            if (index<0) return terrainIcon(key.toLowerCase());
+            return customMaterials[index]?.getIcon(scheme) ?? terrainIcon("unknown_pattern");
+        }
+        function getScaledIcon(size,scheme) {
+            const icon=getIcon(scheme);
+            size|=0;
+            if (icon?.getWidth()===size) return icon;
+            const result=new BufferedImage(size,size,BufferedImage.TYPE_INT_ARGB);
+            if (icon) {
+                const g=result.createGraphics();
+                try {
+                    g.setRenderingHint(RenderingHints.KEY_INTERPOLATION,RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+                    g.drawImage(icon,0,0,size,size,null);
+                } finally { g.dispose(); }
+            }
+            return result;
+        }
+        let fixedSurface;
+        function getSurfaceObject(platform,seed,x,y,waterBlocksAbove) {
+            const depth=waterBlocksAbove|0;
+            const named=!!platform?.capabilities.contains(Capability.NAME_BASED);
+            const result=call("surfaceObject",String(seed),[ordinal,x|0,y|0,depth,named]);
+            if (result==null) return null;
+            // SNOW and NETHERLIKE each own a single GenericObject instance.
+            if (typeof result==="string")
+                return fixedSurface ??= new GenericObject(result,1,1,1,[result==="Snow" ? Material.SNOW : Material.FIRE]);
+            const [plant,growth]=result;
+            return Plants.ALL_PLANTS[plant].realise(growth,platform);
+        }
         function sample(platform,seed,x,y,z,height,integer=Number.isInteger(z)) {
             z=integer ? z|0 : Math.fround(z);
             height|=0;
@@ -75,7 +114,8 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         }
         return Object.freeze({
             name: () => key, ordinal: () => ordinal, toString: () => label,
-            getMaterial:sample, getColour:colour,
+            getMaterial:sample, getColour:colour, getSurfaceObject,
+            getDescription:()=>description, getIcon, getScaledIcon,
             "getMaterial(org.pepsoft.worldpainter.Platform,long,int,int,int,int)":(...args)=>sample(...args,true),
             "getMaterial(org.pepsoft.worldpainter.Platform,long,int,int,float,int)":(...args)=>sample(...args,false),
             "getColour(long,int,int,int,int,org.pepsoft.worldpainter.Platform,org.pepsoft.worldpainter.ColourScheme)":(...args)=>colour(...args,true),
@@ -2962,6 +3002,21 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         }
     }
     class MixedMaterial {
+        getIcon(scheme) {
+            if (scheme==null) return terrainIcon("unknown_pattern");
+            const icon=new BufferedImage(16,16,BufferedImage.TYPE_INT_RGB);
+            const pixels=new Int32Array(16*16*3);
+            const colour=this.getColour();
+            for (let x=1;x<15;x++) for (let y=1;y<15;y++) {
+                const c=colour ?? scheme.getColour(this.getMaterial(0,x*2,0,15-y*2));
+                const i=(x+y*16)*3;
+                pixels[i]=(c>>>16)&255;
+                pixels[i+1]=(c>>>8)&255;
+                pixels[i+2]=c&255;
+            }
+            icon.getRaster().setPixels(0,0,16,16,pixels);
+            return icon;
+        }
         constructor(name,input,biome,colour,...options) {
             const single = input instanceof MaterialRow;
             const rows = single ? [input] : Array.from(input);
@@ -3000,6 +3055,9 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     const PlantCategory = enumType(categoryNames.split(","));
     class Plant {
         getName() { return this.name; }
+        setName() { throw new Error("UnsupportedOperationException: Plant is unmodifiable"); }
+        setAttributes() { throw new Error("UnsupportedOperationException: Plant is unmodifiable"); }
+        setAttribute() { throw new Error("UnsupportedOperationException: Plant is unmodifiable"); }
         toString() { return this.name; }
         getCategories() { return this.categories.slice(); }
         getDefaultGrowth() { return this.defaultGrowth; }
@@ -3013,13 +3071,20 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         prepareForExport() {}
         clone() { return this; }
         realise(growth,platform) {
-            const column = __realisePlant(this.index,growth|0,!platform.capabilities.contains(Capability.NAME_BASED));
+            // SimplePlant inherits Plant.realise(), which returns the same
+            // object. The two carved pumpkins override it to randomise facing.
+            if (this.maxGrowth===1 && this.height===1 && this!==Plants.CARVED_PUMPKIN && this!==Plants.JACK_O_LANTERN)
+                return this;
+            const column = __realisePlant(this.index,growth|0,!platform?.capabilities.contains(Capability.NAME_BASED));
             if (!column) throw new RangeError("Invalid plant or growth");
             const [height,stateAt] = column;
-            return Object.assign(Object.create(Plants.ALL_PLANTS[this.index]),{height,stateAt});
+            const result=Object.assign(Object.create(Plants.ALL_PLANTS[this.index]),{height,stateAt});
+            if (this===Plants.KELP || this===Plants.BIG_DRIPLEAF || this===Plants.BAMBOO || this===Plants.GLOW_BERRIES)
+                result.defaultGrowth=growth|0;
+            return result;
         }
         getMaterial(x,y,z) {
-            this.stateAt ??= __realisePlant(this.index,this.defaultGrowth,false)[1];
+            this.stateAt ??= __realisePlant(this.index,this.defaultGrowth,true)[1];
             const state = this.stateAt(z);
             return state == null ? Material.get(175,8) : stateMaterial(state);
         }
@@ -4019,7 +4084,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     }
     Object.assign(BufferedImage,{TYPE_INT_RGB:1,TYPE_INT_ARGB:2,TYPE_BYTE_GRAY:10,TYPE_USHORT_GRAY:11,TYPE_BYTE_BINARY:12,TYPE_BYTE_INDEXED:13});
     const RenderingHints = {
-        KEY_INTERPOLATION:"interpolation", VALUE_INTERPOLATION_BILINEAR:"bilinear",
+        KEY_INTERPOLATION:"interpolation", VALUE_INTERPOLATION_BILINEAR:"bilinear", VALUE_INTERPOLATION_BICUBIC:"bicubic",
         VALUE_INTERPOLATION_NEAREST_NEIGHBOR:"nearest", KEY_RENDERING:"rendering", VALUE_RENDER_QUALITY:"quality"
     };
     class Graphics2D {
@@ -4036,7 +4101,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         drawImage(source,x,y,w,h) {
             if (!this.image) return false;
             if (arguments.length === 4) { w = source.width; h = source.height; }
-            call("imageDraw",this.image.handle(),source.handle(),[x,y,w,h],0,this.hints.interpolation === "bilinear");
+            call("imageDraw",this.image.handle(),source.handle(),[x,y,w,h],0,this.hints.interpolation ?? "nearest");
             this.image.changed();
             return true;
         }

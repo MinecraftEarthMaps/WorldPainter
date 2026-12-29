@@ -410,6 +410,34 @@ impl Host {
                     .set_script_property(string(&a[2])?, &a[3])?;
                 Ok(Value::Null)
             }
+            "surfaceObject" => {
+                use wp_slope::materials::{NamedPalette, SurfaceObject};
+                let seed: i64 = string(&a[1])?.parse()?;
+                let (ordinal, x, y, depth, named): (u8, i32, i32, i32, bool) =
+                    serde_json::from_value(a[2].clone())?;
+                let palette = self
+                    .sample_palette
+                    .get_or_insert_with(|| NamedPalette::new(seed));
+                Ok(
+                    match palette.select_surface(
+                        wp_slope::terrain::Terrain(ordinal),
+                        seed,
+                        x,
+                        y,
+                        depth,
+                        named,
+                    ) {
+                        Some(SurfaceObject::Plant(name, growth)) => {
+                            let i = wp_slope::plants::RealisedPlant::catalog_index(name)
+                                .ok_or("unknown surface plant")?;
+                            json!([i, growth])
+                        }
+                        Some(SurfaceObject::Snow) => json!("Snow"),
+                        Some(SurfaceObject::Fire) => json!("Fire"),
+                        None => Value::Null,
+                    },
+                )
+            }
             "sampleTerrain" => {
                 use wp_slope::chunk_factory::{Sample, TerrainPalette};
                 let seed: i64 = string(&a[1])?.parse()?;
@@ -582,7 +610,7 @@ impl Host {
                     source,
                     serde_json::from_value(a[3].clone())?,
                     serde_json::from_value(a[4].clone())?,
-                    a[5] == true,
+                    a[5].as_str().unwrap_or("nearest"),
                 );
                 Ok(Value::Null)
             }
@@ -1298,8 +1326,13 @@ impl Host {
                 self.images.push(Some(canvas));
                 Ok(json!(self.images.len() - 1))
             }
-            "heightMap" | "imageSnapshot" | "newBitmap" => {
-                let (image, name) = if op == "newBitmap" {
+            "heightMap" | "imageSnapshot" | "newBitmap" | "terrainIcon" => {
+                let (image, name) = if op == "terrainIcon" {
+                    let Some(icon) = super::bitmap::Bitmap::terrain_icon(string(&a[1])?)? else {
+                        return Ok(Value::Null);
+                    };
+                    (icon, None)
+                } else if op == "newBitmap" {
                     (
                         super::bitmap::Bitmap::new(
                             index(&a[1])?,

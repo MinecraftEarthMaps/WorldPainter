@@ -487,9 +487,109 @@ impl NamedPalette {
         }
         "stone"
     }
-    fn plant(&mut self, name: &str) -> Result<Vec<Option<MaterialId>>> {
-        crate::plants::surface(self, name, 1)
+    /// Terrain.getSurfaceObject chooses a plant before Plant.realise draws
+    /// its variant. Both the scripting API and the chunk factory use this
+    /// selector so the random draws take place exactly once per object.
+    pub fn select_surface(
+        &mut self,
+        terrain: Terrain,
+        seed: i64,
+        x: i32,
+        y: i32,
+        depth: i32,
+        name_based: bool,
+    ) -> Option<SurfaceObject> {
+        use SurfaceObject::*;
+        let plant = |name| Some(Plant(name, 1));
+        let mut rng = Random::new(seed.wrapping_add(x as i64 * 65537 + y as i64 * 4099));
+        match terrain {
+            Terrain::DESERT | Terrain::RED_DESERT if depth <= 0 => {
+                let (range, shrub_limit) = if terrain == Terrain::DESERT {
+                    (1000, 6)
+                } else {
+                    (2000, 12)
+                };
+                let r = rng.bounded(range);
+                if r < 3 {
+                    return Some(Plant("cactus", r + 1));
+                }
+                if r < shrub_limit {
+                    return plant("dead_bush");
+                }
+            }
+            Terrain::MESA if depth <= 0 && rng.bounded(500) < 3 => return plant("dead_bush"),
+            Terrain::NETHERLIKE if depth <= 0 && rng.bounded(150) == 0 => return Some(Fire),
+            Terrain::SNOW if depth == 0 => return Some(Snow),
+            Terrain::GRASS | Terrain::BEACHES => {
+                if depth < 0
+                    || (depth > 0 && !name_based)
+                    || (terrain == Terrain::BEACHES && depth == 0)
+                {
+                    return None;
+                }
+                if terrain == Terrain::GRASS && rng.bounded(10) == 0 && depth == 0 {
+                    if self.field(seed, 145351781).sample(x, y, 1) > 0.2927792
+                        || self.field(seed, 28286488).sample(x, y, 1) > 0.2927792
+                    {
+                        // RandomField widens SMALL_BLOBS before division, unlike
+                        // the surrounding Terrain noise calls which divide floats.
+                        let scale = f64::from(16.411_f32);
+                        let (fx, fy) = (f64::from(x) / scale, f64::from(y) / scale);
+                        let mut flower = 0;
+                        for j in 0..4 {
+                            flower = flower * 2
+                                + usize::from(
+                                    self.field(seed, 65226710 + j).at_double(fx, fy, 0.) > 0.,
+                                );
+                        }
+                        return plant(FLOWERS[flower]);
+                    }
+                    return None;
+                }
+                let amount = self.field(seed, 169191195).sample(x, y, 1)
+                    + (rng.next(24) as f32 / 16777216. * 0.3 - 0.15);
+                if amount <= 0.17834687 {
+                    return None;
+                }
+                let tall = self.field(seed, 31695680).sample(x, y, 1) > 0.;
+                if depth > 0 {
+                    if tall && amount > 0.22391343 {
+                        return Some(Plant("kelp", rng.bounded(depth.min(26)) + 1));
+                    }
+                    let pair = if tall {
+                        rng.bounded(4) != 0
+                    } else {
+                        amount > 0.2927792
+                    };
+                    return plant(if pair && depth >= 2 {
+                        "tall_seagrass"
+                    } else {
+                        "seagrass"
+                    });
+                }
+                let fern = if tall {
+                    rng.bounded(4) == 0
+                } else {
+                    amount > 0.2927792
+                };
+                return plant(match (tall && amount > 0.22391343, fern) {
+                    (true, true) => "large_fern",
+                    (true, false) => "tall_grass",
+                    (false, true) => "fern",
+                    _ => "grass",
+                });
+            }
+            _ => (),
+        }
+        None
     }
+}
+
+#[derive(Clone, Copy)]
+pub enum SurfaceObject {
+    Plant(&'static str, i32),
+    Snow,
+    Fire,
 }
 
 impl TerrainPalette for NamedPalette {
@@ -674,88 +774,12 @@ impl TerrainPalette for NamedPalette {
         p: Sample,
         depth: i32,
     ) -> Result<Vec<Option<MaterialId>>> {
-        if self.numbered() && depth > 0 && matches!(p.terrain, Terrain::GRASS | Terrain::BEACHES) {
-            return Ok(vec![]);
+        match self.select_surface(p.terrain, seed, p.x, p.y, depth, !self.numbered()) {
+            Some(SurfaceObject::Plant(name, growth)) => crate::plants::surface(self, name, growth),
+            Some(SurfaceObject::Fire) => Ok(vec![Some(self.legacy_material(51, 0)?)]),
+            Some(SurfaceObject::Snow) => Ok(vec![Some(self.legacy_material(78, 0)?)]),
+            None => Ok(vec![]),
         }
-        let (x, y) = (p.x, p.y);
-        let mut rng = Random::new(seed.wrapping_add(x as i64 * 65537 + y as i64 * 4099));
-        match p.terrain {
-            Terrain::DESERT | Terrain::RED_DESERT if depth == 0 => {
-                let (range, shrub_limit) = if p.terrain == Terrain::DESERT {
-                    (1000, 6)
-                } else {
-                    (2000, 12)
-                };
-                let r = rng.bounded(range);
-                if r < 3 {
-                    return crate::plants::surface(self, "cactus", r + 1);
-                }
-                if r < shrub_limit {
-                    return self.plant("dead_bush");
-                }
-            }
-            Terrain::MESA if depth == 0 && rng.bounded(500) < 3 => return self.plant("dead_bush"),
-            Terrain::NETHERLIKE if depth == 0 && rng.bounded(150) == 0 => {
-                return Ok(vec![Some(self.legacy_material(51, 0)?)])
-            }
-            Terrain::SNOW if depth == 0 => return Ok(vec![Some(self.legacy_material(78, 0)?)]),
-            Terrain::GRASS | Terrain::BEACHES => {
-                if p.terrain == Terrain::BEACHES && depth == 0 {
-                    return Ok(vec![]);
-                }
-                if p.terrain == Terrain::GRASS && rng.bounded(10) == 0 && depth == 0 {
-                    if self.field(seed, 145351781).sample(x, y, 1) > 0.2927792
-                        || self.field(seed, 28286488).sample(x, y, 1) > 0.2927792
-                    {
-                        let mut flower = 0;
-                        for j in 0..4 {
-                            flower = flower * 2
-                                + usize::from(self.field(seed, 65226710 + j).sample(x, y, 0) > 0.);
-                        }
-                        return self.plant(FLOWERS[flower]);
-                    }
-                    return Ok(vec![]);
-                }
-                let amount = self.field(seed, 169191195).sample(x, y, 1)
-                    + (rng.next(24) as f32 / 16777216. * 0.3 - 0.15);
-                if amount <= 0.17834687 {
-                    return Ok(vec![]);
-                }
-                let tall = self.field(seed, 31695680).sample(x, y, 1) > 0.;
-                if depth > 0 {
-                    if tall && amount > 0.22391343 {
-                        return crate::plants::surface(
-                            self,
-                            "kelp",
-                            rng.bounded(depth.min(26)) + 1,
-                        );
-                    }
-                    let pair = if tall {
-                        rng.bounded(4) != 0
-                    } else {
-                        amount > 0.2927792
-                    };
-                    return self.plant(if pair && depth >= 2 {
-                        "tall_seagrass"
-                    } else {
-                        "seagrass"
-                    });
-                }
-                let fern = if tall {
-                    rng.bounded(4) == 0
-                } else {
-                    amount > 0.2927792
-                };
-                return self.plant(match (tall && amount > 0.22391343, fern) {
-                    (true, true) => "large_fern",
-                    (true, false) => "tall_grass",
-                    (false, true) => "fern",
-                    _ => "grass",
-                });
-            }
-            _ => (),
-        }
-        Ok(vec![])
     }
 }
 

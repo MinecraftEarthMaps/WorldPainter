@@ -58,7 +58,7 @@ impl Canvas {
         src: Option<&Canvas>,
         [dx, dy, w, h]: [i32; 4],
         argb: i32,
-        bilinear: bool,
+        interpolation: &str,
     ) {
         let [a, r, g, b] = argb.to_be_bytes();
         if w <= 0 || h <= 0 || (src.is_none() && a == 0) {
@@ -69,10 +69,10 @@ impl Canvas {
                 let p = if let Some(src) = src {
                     let u = (f64::from(x - dx) + 0.5) * src.width as f64 / f64::from(w);
                     let v = (f64::from(y - dy) + 0.5) * src.height as f64 / f64::from(h);
-                    if bilinear {
-                        src.interpolate(u - 0.5, v - 0.5)
-                    } else {
-                        src.pixels[v as usize * src.width + u as usize]
+                    match interpolation {
+                        "bicubic" => src.bicubic(u - 0.5, v - 0.5),
+                        "bilinear" => src.interpolate(u - 0.5, v - 0.5),
+                        _ => src.pixels[v as usize * src.width + u as usize],
                     }
                 } else {
                     [r, g, b, a]
@@ -95,6 +95,46 @@ impl Canvas {
                 dest[3] = total as u8;
             }
         }
+    }
+    // IconUtils.scaleIcon requests bicubic interpolation. Interpolate in
+    // premultiplied ARGB so transparent texels cannot tint opaque neighbours.
+    fn bicubic(&self, u: f64, v: f64) -> [u8; 4] {
+        fn taps(p: f64, n: usize) -> [(usize, f64); 4] {
+            let base = p.floor();
+            let t = p - base;
+            let t2 = t * t;
+            let t3 = t2 * t;
+            let weights = [
+                -0.5 * t + t2 - 0.5 * t3,
+                1. - 2.5 * t2 + 1.5 * t3,
+                0.5 * t + 2. * t2 - 1.5 * t3,
+                -0.5 * t2 + 0.5 * t3,
+            ];
+            std::array::from_fn(|i| {
+                (
+                    (base as isize + i as isize - 1).clamp(0, n as isize - 1) as usize,
+                    weights[i],
+                )
+            })
+        }
+        let cols = taps(u, self.width);
+        let mut sum = [0.; 4];
+        for (row, wy) in taps(v, self.height) {
+            for (col, wx) in cols {
+                let pixel = self.pixels[row * self.width + col];
+                let alpha = f64::from(pixel[3]);
+                for i in 0..3 {
+                    sum[i] += (f64::from(pixel[i]) * alpha / 255.).round() * wx * wy;
+                }
+                sum[3] += alpha * wx * wy;
+            }
+        }
+        let a = sum[3].round().clamp(0., 255.);
+        if a == 0. {
+            return [0; 4];
+        }
+        let colour = |i: usize| (sum[i].round().clamp(0., a) * 255. / a).round() as u8;
+        [colour(0), colour(1), colour(2), a as u8]
     }
     fn interpolate(&self, u: f64, v: f64) -> [u8; 4] {
         let axis = |p: f64, n: usize| {

@@ -5,6 +5,7 @@
 import java.nio.file.*;
 import java.lang.reflect.Modifier;
 import java.util.*;
+import java.util.zip.*;
 import org.pepsoft.minecraft.Material;
 import org.pepsoft.worldpainter.Terrain;
 import org.pepsoft.worldpainter.Platform;
@@ -141,7 +142,25 @@ class ScriptCatalog {
             for (var terrain : Terrain.values()) {
                 int biome = terrain.isCustom() ? -1 : terrain.getDefaultBiome();
                 int pickIndex = java.util.Arrays.asList(Terrain.PICK_LIST).indexOf(terrain);
-                out.write(terrain.name() + "\t" + terrain.getName() + "\t" + biome + "\t" + pickIndex + "\n");
+                out.write(terrain.name() + "\t" + terrain.getName() + "\t" + biome + "\t" + pickIndex + "\t" + terrain.getDescription() + "\n");
+            }
+        }
+        // Keep original PNGs, including indexed palettes and alpha.
+        try (var zip = new ZipOutputStream(Files.newOutputStream(dir.resolve("terrain-icons.zip")))) {
+            var icons = new TreeSet<String>();
+            icons.add("unknown_pattern");
+            for (var terrain : Terrain.values()) {
+                if (!terrain.isCustom()) icons.add(terrain.name().toLowerCase(Locale.ROOT));
+            }
+            for (var icon : icons) {
+                try (var in = Terrain.class.getResourceAsStream("/org/pepsoft/worldpainter/icons/" + icon + ".png")) {
+                    if (in == null) continue;
+                    var entry = new ZipEntry(icon + ".png");
+                    entry.setTimeLocal(java.time.LocalDateTime.of(1980,1,1,0,0));
+                    zip.putNextEntry(entry);
+                    in.transferTo(zip);
+                    zip.closeEntry();
+                }
             }
         }
     }

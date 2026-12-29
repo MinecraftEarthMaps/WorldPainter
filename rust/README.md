@@ -110,6 +110,12 @@ filters and `Terrain.getMaterial()` use a separate registry populated by
 `Terrain.setCustomMaterial()`. Export loads that registry from the selected
 world. `Terrain.getColour()` uses the configured colour when one is present.
 
+`Terrain.getSurfaceObject()` shares the exporter's Rust selection logic for
+plants, snow and fire. `ScriptCatalog.java` collects terrain descriptions and
+the original icon PNGs for embedding in the executable. Custom terrain icons
+sample the configured mixed material. Scaled icons assume a headless UI scale
+of one.
+
 Automatic biome selection uses the caller's integer fallback. For a 4×4
 biome cell, WorldPainter resolves each unpainted block with a fallback of
 `-1` first, then substitutes the cell default for unresolved IDs before
@@ -172,8 +178,8 @@ per-block `NotPresentBlock` mask and preserve the chunk-level `NotPresent`
 flags. The helper follows WPCore's unsupported-operation behavior for the
 `SMOOTH` floating bottom shape.
 
-The preview bindings support detail tiles, ARGB image buffers, bilinear scaling
-and PNG output. They implement a subset of Java2D. Pixel equivalence with
+The preview bindings support detail tiles, ARGB image buffers, bilinear and
+bicubic scaling and PNG output. They implement a subset of Java2D. Pixel equivalence with
 WorldPainter has not been verified.
 
 Compatibility is incomplete. Only registered `Java.type` classes are available.

@@ -194,6 +194,9 @@ pub struct RealisedPlant {
     legacy: bool,
 }
 impl RealisedPlant {
+    pub fn catalog_index(name: &str) -> Option<usize> {
+        catalog::PLANTS.iter().position(|&key| key == name)
+    }
     pub fn new(index: usize, growth: i32, legacy: bool) -> Option<Self> {
         let name = *catalog::PLANTS.get(index)?;
         if growth < 1 {

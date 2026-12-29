@@ -18,7 +18,22 @@ pub struct Bitmap {
 
 impl Bitmap {
     pub fn load(file: &str, channel: Option<usize>) -> Result<Self> {
-        let mut input = reader(file)?;
+        Self::decode(reader(file)?, channel)
+    }
+    pub fn terrain_icon(key: &str) -> Result<Option<Self>> {
+        use std::io::{Cursor, Read};
+        let mut icons =
+            zip::ZipArchive::new(Cursor::new(include_bytes!("terrain-icons.zip").as_slice()))?;
+        let mut entry = match icons.by_name(&format!("{key}.png")) {
+            Ok(entry) => entry,
+            Err(zip::result::ZipError::FileNotFound) => return Ok(None),
+            Err(err) => return Err(err.into()),
+        };
+        let mut data = Vec::new();
+        entry.read_to_end(&mut data)?;
+        Ok(Some(Self::decode(Cursor::new(data), None)?))
+    }
+    fn decode(mut input: impl BufRead + std::io::Seek, channel: Option<usize>) -> Result<Self> {
         let header = input.fill_buf()?;
         let mut palette = None;
         let mut indexed_alpha = false;
