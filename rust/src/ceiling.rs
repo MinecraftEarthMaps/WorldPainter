@@ -19,9 +19,12 @@ pub struct Ceiling<'a> {
 }
 
 /// Material.determineVerticalOrientation selects the first matching scheme.
-pub(crate) fn inverted(state: &str) -> String {
+/// Material.invert only enables a legacy scheme when the opposite state
+/// can be written by the target platform. Keep the original palette ID
+/// for unchanged states, including distinct flowing and stationary fluids.
+pub(crate) fn inversion(state: &str, numbered: bool) -> Option<String> {
     let Some((name, fields)) = state.split_once('[') else {
-        return state.into();
+        return None;
     };
     let mut fields: Vec<_> = fields.trim_end_matches(']').split(',').collect();
     let find = |key: &str, values: &[&str]| {
@@ -66,9 +69,11 @@ pub(crate) fn inverted(state: &str) -> String {
             "vertical_direction=up"
         };
     } else {
-        return state.into();
+        return None;
     }
-    format!("{name}[{}]", fields.join(","))
+    let target = format!("{name}[{}]", fields.join(","));
+    (target != state && (!numbered || crate::numbered::numeric(&target).is_some()))
+        .then_some(target)
 }
 fn translate(
     from: &NamedPalette,
@@ -77,14 +82,13 @@ fn translate(
 ) -> Result<()> {
     for i in table.len()..from.state_count() {
         let original = from.state(i as MaterialId);
-        let state = inverted(original);
-        if to.numbered() && from.numbered() && state == original {
-            if let Some(combined) = from.numbers()[i] {
-                table.push(to.exact_number(combined)?);
-                continue;
-            }
+        if let Some(target) = inversion(original, to.numbered()) {
+            table.push(to.intern(&target)?);
+        } else if to.numbered() && from.numbered() && from.numbers()[i].is_some() {
+            table.push(to.exact_number(from.numbers()[i].unwrap())?);
+        } else {
+            table.push(to.intern(original)?);
         }
-        table.push(to.intern(&state)?);
     }
     Ok(())
 }

@@ -250,7 +250,11 @@ impl Decorations {
 fn flip(r: &mut Region, p: &mut NamedPalette) -> Result<()> {
     let mut ids = Vec::with_capacity(p.state_count());
     for i in 0..p.state_count() {
-        ids.push(p.intern(&crate::ceiling::inverted(p.state(i as u16)))?);
+        let id = i as u16;
+        ids.push(match crate::ceiling::inversion(p.state(id), p.numbered()) {
+            Some(target) => p.intern(&target)?,
+            None => id,
+        });
     }
     for c in r.chunks.values_mut() {
         for col in &mut c.columns {
