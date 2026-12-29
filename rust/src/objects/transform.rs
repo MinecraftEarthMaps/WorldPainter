@@ -401,7 +401,7 @@ impl Transform {
         if state == p.state(raw) {
             Ok(raw)
         } else {
-            p.intern(&state)
+            p.by_identity(&state)
         }
     }
 }

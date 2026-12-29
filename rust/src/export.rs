@@ -43,7 +43,7 @@ impl InvertedWorld {
                 palette.numbered(),
                 palette.properties(id).vertical,
             ) {
-                Some(state) => palette.intern(&state)?,
+                Some(state) => palette.by_identity(&state)?,
                 None => id,
             };
             self.materials.push(palette.stored(inverted));

@@ -13,6 +13,7 @@ use crate::{
 };
 struct Settings {
     state: String,
+    exact: Option<u16>,
     min: i32,
     max: i32,
     chance: i32,
@@ -34,11 +35,9 @@ pub struct ResourcesExporter {
     minimum: u8,
     deposits: Vec<Deposit>,
 }
-/// Material.hashCode and Material.Identity.hashCode for the stock resource keys.
-/// Default settings put fourteen entries (including disabled deposits) into
-/// a Java HashMap, which grows to 32 buckets. Iteration preserves insertion
-/// order within each bucket. Saved projects supply their own iteration order.
-fn default_bucket(row: &Settings) -> u32 {
+/// HashMap spreads Material.hashCode, which includes both Identity.hashCode
+/// and the original numeric pair even when another key has the same name.
+fn material_hash(row: &Settings) -> u32 {
     fn hash(s: &str) -> u32 {
         s.encode_utf16()
             .fold(0u32, |h, c| h.wrapping_mul(31).wrapping_add(c as u32))
@@ -51,13 +50,19 @@ fn default_bucket(row: &Settings) -> u32 {
         .fold(0u32, |h, (key, value)| {
             h.wrapping_add(hash(key) ^ hash(value))
         });
-    let identity = hash(&format!("minecraft:{name}"))
-        .wrapping_mul(37)
-        .wrapping_add(properties);
-    let legacy = crate::numbered::numeric(&row.state)
+    let identity = if name.contains(':') {
+        hash(name)
+    } else {
+        hash(&format!("minecraft:{name}"))
+    }
+    .wrapping_mul(37)
+    .wrapping_add(properties);
+    let legacy = row
+        .exact
+        .or_else(|| crate::numbered::numeric(&row.state))
         .map_or(1, |id| u32::from(id >> 4) * 17 + u32::from(id & 15));
     let h = legacy.wrapping_mul(4099).wrapping_add(identity);
-    (h ^ (h >> 16)) & 31
+    h ^ (h >> 16)
 }
 fn defaults(d: &Dimension, version: i32, legacy: bool) -> Vec<Settings> {
     let (min, limit) = d.build_limits();
@@ -99,6 +104,7 @@ fn defaults(d: &Dimension, version: i32, legacy: bool) -> Vec<Settings> {
             };
             Settings {
                 state: state.into(),
+                exact: crate::numbered::numeric(state),
                 min,
                 max,
                 chance,
@@ -106,7 +112,8 @@ fn defaults(d: &Dimension, version: i32, legacy: bool) -> Vec<Settings> {
             }
         })
         .collect();
-    settings.sort_by_key(default_bucket);
+    // All three realms insert fourteen keys including the disabled entries.
+    settings.sort_by_key(|row| material_hash(row) & 31);
     settings
 }
 // WorldIO.migrate and Dimension.readObject restore the pre-layer
@@ -114,102 +121,192 @@ fn defaults(d: &Dimension, version: i32, legacy: bool) -> Vec<Settings> {
 // minimum heights and seed offsets belong to the saved resource settings.
 fn restore_terrain(rows: &mut [Settings], original_world: bool) {
     for row in rows {
-        let name = row
-            .state
-            .trim_start_matches("minecraft:")
-            .split('[')
-            .next()
-            .unwrap();
-        (row.chance, row.max) = match name {
-            "gold_ore" | "lapis_ore" => (1, 32),
-            "iron_ore" => (5, 48),
-            "coal_ore" | "dirt" | "gravel" => (9, i32::MAX),
-            "diamond_ore" => (1, 16),
-            "redstone_ore" => (6, 16),
-            "water" => (1, i32::MAX),
-            "lava" => (1, 80),
-            "emerald_ore" if original_world => (0, 32),
+        // The migration calls setChance and setMaxLevel with the
+        // specific legacy constants, all of which have data value zero.
+        let Some(id) = row.exact else { continue };
+        if id & 15 != 0 {
+            continue;
+        }
+        (row.chance, row.max) = match id >> 4 {
+            14 | 21 => (1, 32),               // gold and lapis
+            15 => (5, 48),                    // iron
+            16 | 3 | 13 => (9, i32::MAX),     // coal, dirt and gravel
+            56 => (1, 16),                    // diamond
+            73 => (6, 16),                    // redstone
+            9 => (1, i32::MAX),               // stationary water
+            11 => (1, 80),                    // stationary lava
+            129 if original_world => (0, 32), // emerald
             _ => continue,
         };
     }
 }
-fn saved(s: &Stream, h: Handle) -> Result<Vec<Settings>> {
-    let mut rows = Vec::new();
-    if s.int(h, "version", 0) < 1 && s.reference(h, "settings") == Handle::default() {
-        let numbers = |name: &str| -> Result<Vec<(i64, i64)>> {
-            s.entries(s.reference(h, name))?
-                .into_iter()
-                .map(|(k, v)| {
-                    Ok((
-                        s.number(k, "value").ok_or("invalid resource ID")?,
-                        s.number(v, "value").ok_or("invalid resource setting")?,
-                    ))
-                })
-                .collect()
-        };
-        let mins = numbers("minLevels")?;
-        let chances = numbers("chances")?;
-        let offsets = numbers("seedOffsets")?;
-        for (block, max) in numbers("maxLevels")? {
-            let get = |table: &[(i64, i64)]| {
-                table
-                    .iter()
-                    .find(|(k, _)| *k == block)
-                    .map_or(0, |entry| entry.1)
-            };
-            let state = match block {
-                8 | 9 => "water[level=0]".into(),
-                10 | 11 => "lava[level=0]".into(),
-                _ => legacy_state(block, 0),
-            };
-            rows.push(Settings {
-                state,
-                min: get(&mins) as i32,
-                max: max as i32,
-                chance: get(&chances) as i32,
-                offset: get(&offsets),
-            });
-        }
+// ResourceSettings maps can be LinkedHashMaps (including those created by
+// clone and the integer migration) or ordinary HashMaps. Only the latter
+// redistribute entries into buckets on load and after crossing a threshold.
+fn map_mask(size: usize) -> u32 {
+    ((size * 4).div_ceil(3).max(16).next_power_of_two() - 1) as u32
+}
+
+fn put(rows: &mut Vec<Settings>, row: Settings) {
+    if let Some(old) = rows
+        .iter_mut()
+        .find(|r| r.state == row.state && r.exact == row.exact)
+    {
+        *old = row;
     } else {
-        for (key, value) in s.entries(s.reference(h, "settings"))? {
-            let chance = s.int(value, "chance", 0);
-            let mut state = s.material_state(key)?;
-            if s.int(h, "version", 0) < 3 {
-                match state
-                    .split('[')
-                    .next()
-                    .unwrap()
-                    .trim_start_matches("minecraft:")
-                {
-                    "water" => state = "water[level=0]".into(),
-                    "lava" => state = "lava[level=0]".into(),
-                    _ => (),
-                }
-            }
-            rows.push(Settings {
-                state,
-                min: s.int(value, "minLevel", 0),
-                max: s.int(value, "maxLevel", 0),
-                chance,
-                offset: s.number(value, "seedOffset").unwrap_or(0),
-            });
+        rows.push(row);
+    }
+}
+
+fn legacy_settings(s: &Stream, h: Handle) -> Result<Vec<Settings>> {
+    fn put_number(table: &mut Vec<(i64, i64)>, id: i64, value: i64) {
+        if let Some(old) = table.iter_mut().find(|r| r.0 == id) {
+            old.1 = value;
+        } else {
+            table.push((id, value));
         }
     }
-    if s.int(h, "version", 0) < 3 {
-        // ResourcesExporterSettings.readObject replaces WATER then LAVA
-        // with stationary entries in a LinkedHashMap. Re-insertion changes
-        // which deposit wins where the noise fields overlap.
-        for name in ["water", "lava"] {
-            let state = format!("{name}[level=0]");
-            if let Some(index) = rows.iter().position(|r| r.state == state) {
-                let fluid = rows.remove(index);
-                if let Some(old) = rows.iter_mut().find(|r| r.state == fluid.state) {
-                    *old = fluid;
-                } else {
-                    rows.push(fluid);
+    let numbers = |name: &str| -> Result<Vec<(i64, i64)>> {
+        s.entries(s.reference(h, name))?
+            .into_iter()
+            .map(|(k, v)| {
+                Ok((
+                    s.number(k, "value").ok_or("invalid resource ID")?,
+                    s.number(v, "value").ok_or("invalid resource setting")?,
+                ))
+            })
+            .collect()
+    };
+    let mut max = numbers("maxLevels")?;
+    let mut chances = numbers("chances")?;
+    let mut offsets = numbers("seedOffsets")?;
+    let mut mins = numbers("minLevels")?;
+    let hashed = s.class_name(s.reference(h, "maxLevels")) == Some("java.util.HashMap");
+    let mut mask = map_mask(max.len());
+    let bucket = |id: i64| {
+        let n = id as u32;
+        n ^ (n >> 16)
+    };
+    if hashed {
+        max.sort_by_key(|&(id, _)| bucket(id) & mask);
+    }
+    // readObject first moved stationary water/lava to the flowing IDs.
+    // minLevels was not part of that conversion.
+    if !max.iter().any(|r| r.0 == 8) {
+        for table in [&mut max, &mut chances, &mut offsets] {
+            for (from, to) in [(9, 8), (11, 10)] {
+                if let Some(&(_, value)) = table.iter().find(|r| r.0 == from) {
+                    put_number(table, to, value);
                 }
             }
         }
+        // Java inserts both new keys before removing either old one.
+        mask = mask.max(map_mask(max.len()));
+        for table in [&mut max, &mut chances, &mut offsets] {
+            table.retain(|r| !matches!(r.0, 9 | 11));
+        }
+    }
+    let mut random = Random::unseeded();
+    if !max.iter().any(|r| r.0 == 129) {
+        max.push((129, 31));
+        put_number(&mut chances, 129, 0);
+    }
+    if !offsets.iter().any(|r| r.0 == 129) {
+        offsets.push((129, random.next_long()));
+    }
+    if s.reference(h, "minLevels") == Handle::default() {
+        mins = max.iter().map(|&(id, _)| (id, 0)).collect();
+    }
+    if !mins.iter().any(|r| r.0 == 153) {
+        mins.push((153, 0));
+        put_number(&mut max, 153, 255);
+        put_number(&mut chances, 153, 0);
+        put_number(&mut offsets, 153, random.next_long());
+    }
+    if hashed {
+        mask = mask.max(map_mask(max.len()));
+        max.sort_by_key(|&(id, _)| bucket(id) & mask);
+    }
+    max.into_iter()
+        .map(|(block, ceiling)| {
+            let get = |table: &[(i64, i64)]| table.iter().find(|r| r.0 == block).map_or(0, |r| r.1);
+            if !(0..4096).contains(&block) {
+                return Err("invalid resource block ID".into());
+            }
+            Ok(Settings {
+                state: legacy_state(block, 0)
+                    .trim_start_matches("minecraft:")
+                    .to_owned(),
+                exact: Some((block as u16) << 4),
+                min: get(&mins) as i32,
+                max: ceiling as i32,
+                chance: get(&chances) as i32,
+                offset: get(&offsets),
+            })
+        })
+        .collect()
+}
+
+fn saved(s: &Stream, h: Handle) -> Result<Vec<Settings>> {
+    let version = s.int(h, "version", 0);
+    let map = s.reference(h, "settings");
+    let hashed = version >= 1 && s.class_name(map) == Some("java.util.HashMap");
+    let mut rows = Vec::new();
+    let mut mask = 15;
+    if version < 1 {
+        rows = legacy_settings(s, h)?;
+    } else {
+        let entries = s.entries(map)?;
+        mask = map_mask(entries.len());
+        for (key, value) in entries {
+            let (state, exact) = s.material_key(key)?;
+            put(
+                &mut rows,
+                Settings {
+                    state: state.trim_start_matches("minecraft:").to_owned(),
+                    exact,
+                    min: s.int(value, "minLevel", 0),
+                    max: s.int(value, "maxLevel", 0),
+                    chance: s.int(value, "chance", 0),
+                    offset: s.number(value, "seedOffset").unwrap_or(0),
+                },
+            );
+        }
+        if hashed {
+            rows.sort_by_key(|r| material_hash(r) & mask);
+        }
+    }
+    if version < 2 {
+        let mut random = Random::unseeded();
+        for (state, min, max) in [("copper_ore", 0, 88), ("ancient_debris", -64, 319)] {
+            put(
+                &mut rows,
+                Settings {
+                    state: state.into(),
+                    exact: None,
+                    min,
+                    max,
+                    chance: 0,
+                    offset: random.next_long(),
+                },
+            );
+        }
+    }
+    if version < 3 {
+        // Only the exact WATER and LAVA constants are replaced, never
+        // already stationary or nonzero-level entries with the same name.
+        for block in [8, 10] {
+            if let Some(i) = rows.iter().position(|r| r.exact == Some(block << 4)) {
+                let mut row = rows.remove(i);
+                row.exact = Some((block + 1) << 4);
+                put(&mut rows, row);
+                mask = mask.max(map_mask(rows.len() + 1));
+            }
+        }
+    }
+    if hashed && version < 3 {
+        mask = mask.max(map_mask(rows.len()));
+        rows.sort_by_key(|r| material_hash(r) & mask);
     }
     Ok(rows)
 }
@@ -289,6 +386,8 @@ impl ResourcesExporter {
             let name = state.split('[').next().unwrap();
             let normal = if d.realm == Realm::Nether && name == "gold_ore" {
                 palette.intern("nether_gold_ore")?
+            } else if let Some(n) = row.exact.filter(|_| palette.numbered()) {
+                palette.exact_number(n)?
             } else {
                 palette.intern(state)?
             };
@@ -313,7 +412,7 @@ impl ResourcesExporter {
                 },
                 noise: PerlinNoise::new(d.seed().wrapping_add(row.offset)),
                 threshold: std::array::from_fn(|j| {
-                    level_for_promillage(row.chance as f32 * j as f32 / 8.)
+                    level_for_promillage(row.chance.wrapping_mul(j as i32) as f32 / 8.)
                 }),
             });
         }

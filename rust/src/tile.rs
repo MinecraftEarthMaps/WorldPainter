@@ -3,6 +3,12 @@
 //! Coordinates inside a tile are WorldPainter X/Y, with height on Z.
 use std::collections::BTreeMap;
 
+// Java Math.round(float) breaks ties toward positive infinity. Widen
+// before adding so the float just below 0.5 does not round up to 1.
+pub(crate) fn round_height(value: f32) -> i32 {
+    (f64::from(value) + 0.5).floor() as i32
+}
+
 pub const SIZE: usize = 128;
 pub const AREA: usize = SIZE * SIZE;
 
@@ -143,7 +149,7 @@ impl Tile {
         self.raw_height(x, y) as f32 / 256. + self.min as f32
     }
     pub fn int_height(&self, x: usize, y: usize) -> i32 {
-        (f64::from(self.height(x, y)) + 0.5).floor() as i32
+        round_height(self.height(x, y))
     }
     pub fn set_height(&mut self, x: usize, y: usize, z: f32) {
         self.set_raw_height(x, y, ((z - self.min as f32) * 256.) as i32);
@@ -165,7 +171,7 @@ impl Tile {
             Elevations::Tall { water, .. } => i32::from(water[i] as i16),
         };
         let height = self.raw_height(x, y) as f32 / 256.;
-        level > (f64::from(height) + 0.5).floor() as i32 && self.bit(FLOOD_WITH_LAVA, x, y) == lava
+        level > round_height(height) && self.bit(FLOOD_WITH_LAVA, x, y) == lava
     }
     pub fn set_water_level(&mut self, x: usize, y: usize, z: i32) {
         let i = index(x, y);

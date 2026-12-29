@@ -42,7 +42,7 @@ impl River {
         let variation = (self.floor.at_2d(x as f32 / 4.099, y as f32 / 4.099) + 0.5)
             * (MAX_DEPTH - MIN_DEPTH) as f32;
         let depth = (d.distance_to_edge(RIVER, x, y, limit as f32) as i32)
-            .min(limit - (variation + 0.5).floor() as i32);
+            .min(limit - crate::tile::round_height(variation));
         let ids = p.materials();
         for offset in 0..=depth + 1 {
             let z = if wet { level } else { h } - offset;

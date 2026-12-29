@@ -236,7 +236,7 @@ impl Edges {
                     let h = floor as f32
                         + (self.noise.at_2d(wx as f32 / 32.771, wz as f32 / 32.771) + 0.5)
                             * variation;
-                    let surface = (h + 0.5).floor() as i32;
+                    let surface = crate::tile::round_height(h);
                     if let Some(t) = tile.as_mut() {
                         let (u, v) = ((wx & 127) as usize, (wz & 127) as usize);
                         t.set_height(u, v, surface.clamp(min, max - 1) as f32);

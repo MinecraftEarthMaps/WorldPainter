@@ -93,8 +93,8 @@ impl SecondPassLayerExporter for VoidEdge {
     ) -> Result<()> {
         let (min, max) = d.build_limits();
         let air = p.materials().air;
-        let water = [p.intern("water[level=1]")?, p.intern("water[level=9]")?];
-        let lava = [p.intern("lava[level=2]")?, p.intern("lava[level=10]")?];
+        let water = [p.legacy_material(9, 1)?, p.legacy_material(9, 9)?];
+        let lava = [p.legacy_material(11, 2)?, p.legacy_material(11, 10)?];
         for (x, y) in columns(r) {
             if d.value(VOID, x, y) == 0 || d.distance_to_edge(VOID, x, y, 2.) >= 2. {
                 continue;

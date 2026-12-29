@@ -127,7 +127,7 @@ fn translate(
             to.numbered(),
             from.properties(i as MaterialId).vertical,
         ) {
-            to.intern(&target)?
+            to.by_identity(&target)?
         } else if to.numbered() && from.numbered() && from.numbers()[i].is_some() {
             to.exact_number(from.numbers()[i].unwrap())?
         } else {

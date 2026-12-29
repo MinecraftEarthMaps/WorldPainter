@@ -28,7 +28,7 @@ impl TopLayer {
     }
     pub fn depth(&self, x: i32, y: i32, z: i32) -> i32 {
         let variation = (self.noise.sample(x, y, z) + 0.5) * self.variation as f32;
-        self.minimum + (variation + 0.5).floor() as i32
+        self.minimum.wrapping_add(round_height(variation))
     }
     pub fn subsurface(
         &self,
@@ -37,10 +37,10 @@ impl TopLayer {
         height: i32,
         neighbour: impl Fn(i32, i32) -> Option<i32>,
     ) -> i32 {
-        let mut top = height - self.depth(x, y, height);
+        let mut top = height.wrapping_sub(self.depth(x, y, height));
         if self.cover_steep_terrain {
             for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
-                if let Some(z) = neighbour(x + dx, y + dy) {
+                if let Some(z) = neighbour(x.wrapping_add(dx), y.wrapping_add(dy)) {
                     top = top.min(z);
                 }
             }

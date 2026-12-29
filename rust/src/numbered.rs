@@ -12,20 +12,68 @@ struct Spec {
     required: Vec<String>,
 }
 
-pub(crate) fn numeric(state: &str) -> Option<u16> {
-    static TABLE: OnceLock<HashMap<String, Vec<Spec>>> = OnceLock::new();
-    let table=TABLE.get_or_init(||{
-        let mut table=HashMap::<String,Vec<Spec>>::new();
-        let rows:Vec<serde_json::Value>=serde_json::from_str(include_str!("../../WorldPainter/WPCore/src/main/resources/org/pepsoft/minecraft/legacy-mc-blocks.json")).expect("WPCore legacy block table");
-        for row in rows.into_iter().filter(|r|r.is_object()){
-            let key=row["name"].as_str().unwrap();
-            let id=row["blockId"].as_u64().unwrap() as u16;
-            let data=row["dataValue"].as_u64().unwrap() as u16;
-            let required=row["properties"].as_object().into_iter().flatten().map(|(k,v)|format!("{k}={}",v.as_str().unwrap())).collect();
-            table.entry(key.trim_start_matches("minecraft:").into()).or_default().push(Spec{combined:id*16+data,required});
+#[derive(Default)]
+struct LegacyTable {
+    by_name: HashMap<String, Vec<Spec>>,
+    by_number: HashMap<u16, String>,
+    by_identity: HashMap<String, u16>,
+}
+
+fn legacy_table() -> &'static LegacyTable {
+    static TABLE: OnceLock<LegacyTable> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut table = LegacyTable::default();
+        let rows: Vec<serde_json::Value> = serde_json::from_str(include_str!(
+            "../../WorldPainter/WPCore/src/main/resources/org/pepsoft/minecraft/legacy-mc-blocks.json"
+        )).expect("WPCore legacy block table");
+        for row in rows.into_iter().filter(|r| r.is_object()) {
+            let name = row["name"].as_str().unwrap();
+            let id = row["blockId"].as_u64().unwrap() as u16;
+            let data = row["dataValue"].as_u64().unwrap() as u16;
+            let combined = id * 16 + data;
+            let required: Vec<_> = row["properties"].as_object().into_iter().flatten()
+                .map(|(k,v)| format!("{k}={}", v.as_str().unwrap())).collect();
+            let state = crate::materials::named_state(name, required.clone());
+            table.by_number.insert(combined, state);
+            table.by_name.entry(name.trim_start_matches("minecraft:").into()).or_default()
+                .push(Spec {combined, required});
+        }
+        // Material initialises ALL_MATERIALS in ascending combined ID
+        // order. Equal identities overwrite earlier entries. The constructor
+        // for a new, non-exact identity instead scans specs in file order.
+        for n in 0..4096 {
+            if let Some(state) = table.by_number.get(&n) {
+                table.by_identity.insert(state.trim_start_matches("minecraft:").into(), n);
+            }
         }
         table
-    });
+    })
+}
+
+pub(crate) fn exact_identity(state: &str) -> Option<u16> {
+    if state.starts_with("legacy:block_") {
+        let n = numeric(state)?;
+        return (state == crate::materials::legacy_state(i64::from(n >> 4), i64::from(n & 15)))
+            .then_some(n);
+    }
+    legacy_table()
+        .by_identity
+        .get(state.strip_prefix("minecraft:").unwrap_or(state))
+        .copied()
+}
+
+pub(crate) fn legacy_name(block: i64, data: i64) -> Option<&'static str> {
+    if !(0..256).contains(&block) || !(0..16).contains(&data) {
+        return None;
+    }
+    legacy_table()
+        .by_number
+        .get(&((block * 16 + data) as u16))
+        .map(String::as_str)
+}
+
+pub(crate) fn numeric(state: &str) -> Option<u16> {
+    let table = &legacy_table().by_name;
     let (name, fields) = state.split_once('[').unwrap_or((state, ""));
     let fields = fields.trim_end_matches(']');
     if let Some(block) = name.strip_prefix("legacy:block_") {

@@ -183,16 +183,23 @@ impl NamedPalette {
         s: &crate::object_stream::Stream,
         h: crate::object_stream::Handle,
     ) -> Result<MaterialId> {
-        // Material.readResolve uses the stored block/data pair only for
-        // legacy objects that predate Material.Identity.
-        if self.numbered() && s.reference(h, "identity") == crate::object_stream::Handle::default()
-        {
-            return self.legacy_material(
-                s.number(h, "blockType").ok_or("missing legacy block ID")?,
-                s.number(h, "data").unwrap_or(0),
-            );
+        let (state, number) = s.material_key(h)?;
+        if self.numbered() {
+            if let Some(n) = number {
+                return self.exact_number(n);
+            }
         }
-        self.intern(&s.material_state(h)?)
+        self.intern(&state)
+    }
+    // Material.get(Identity) is distinct from indexing LEGACY_MATERIALS
+    // directly, e.g. for oak leaves with and without the decay check bit.
+    pub(crate) fn by_identity(&mut self, state: &str) -> Result<MaterialId> {
+        if self.numbered() {
+            if let Some(n) = crate::numbered::exact_identity(state) {
+                return self.exact_number(n);
+            }
+        }
+        self.intern(state)
     }
     pub fn intern(&mut self, state: &str) -> Result<MaterialId> {
         let state = state.strip_prefix("minecraft:").unwrap_or(state);
@@ -412,7 +419,7 @@ impl TerrainPalette for NamedPalette {
         self.material_at_seed(self.seed, p)
     }
     fn material_at_seed(&mut self, seed: i64, p: Sample) -> Result<MaterialId> {
-        let (x, y, z) = (p.x, p.y, (p.z + 0.5).floor() as i32);
+        let (x, y, z) = (p.x, p.y, crate::tile::round_height(p.z));
         if let Some(mix) = self.custom.get_mut(&p.terrain) {
             return Ok(if p.z - p.surface as f32 >= 0.5 {
                 self.basic.air
@@ -646,6 +653,14 @@ impl TerrainPalette for NamedPalette {
 /// Resolve the block identity stored in Material, including older block ID/data pairs.
 impl crate::object_stream::Stream {
     pub fn material_state(&self, material: crate::object_stream::Handle) -> Result<String> {
+        Ok(self.material_key(material)?.0)
+    }
+    // Material.equals compares both the named identity and the legacy pair.
+    // Preserve explicit pre-Identity numbers even for duplicate named states.
+    pub(crate) fn material_key(
+        &self,
+        material: crate::object_stream::Handle,
+    ) -> Result<(String, Option<u16>)> {
         let identity = self.reference(material, "identity");
         if let Some(name) = self.string_field(identity, "name") {
             let mut properties = Vec::new();
@@ -654,17 +669,25 @@ impl crate::object_stream::Stream {
                 let value = self.text(value).ok_or("missing material property value")?;
                 properties.push(format!("{key}={value}"));
             }
-            return Ok(named_state(name, properties));
+            let state = named_state(name, properties);
+            let number = crate::numbered::exact_identity(&state);
+            return Ok((state, number));
         }
         let block = self
             .number(material, "blockType")
             .ok_or("material has no identity or legacy ID")?;
         let data = self.number(material, "data").unwrap_or(0);
-        Ok(legacy_state(block, data))
+        if block < 0 || !(0..16).contains(&data) {
+            return Err(format!("invalid legacy block {block}:{data}").into());
+        }
+        Ok((
+            legacy_state(block, data),
+            (block < 4096).then(|| (block * 16 + data) as u16),
+        ))
     }
 }
 
-fn named_state(name: &str, mut properties: Vec<String>) -> String {
+pub(crate) fn named_state(name: &str, mut properties: Vec<String>) -> String {
     if properties.is_empty() {
         return name.to_owned();
     }
@@ -673,19 +696,8 @@ fn named_state(name: &str, mut properties: Vec<String>) -> String {
 }
 
 pub fn legacy_state(block: i64, data: i64) -> String {
-    use std::sync::OnceLock;
-    static TABLE: OnceLock<HashMap<(i64, i64), String>> = OnceLock::new();
-    let table=TABLE.get_or_init(||{
-        let rows:Vec<serde_json::Value>=serde_json::from_str(include_str!("../../WorldPainter/WPCore/src/main/resources/org/pepsoft/minecraft/legacy-mc-blocks.json")).expect("WPCore legacy block table");
-        rows.into_iter().filter(|r|r.is_object()).map(|r|{
-            let key=(r["blockId"].as_i64().unwrap(),r["dataValue"].as_i64().unwrap());
-            let properties=r["properties"].as_object().into_iter().flatten().map(|(k,v)|format!("{k}={}",v.as_str().unwrap())).collect();
-            (key,named_state(r["name"].as_str().unwrap(),properties))
-        }).collect()
-    });
-    table
-        .get(&(block, data))
-        .cloned()
+    crate::numbered::legacy_name(block, data)
+        .map(str::to_owned)
         .unwrap_or_else(|| format!("legacy:block_{block}[data_value={data}]"))
 }
 
@@ -716,6 +728,6 @@ impl NamedPalette {
             fields.push(format!("{key}={value}"));
         }
         let state = named_state(name, fields);
-        self.intern(&state)
+        self.by_identity(&state)
     }
 }

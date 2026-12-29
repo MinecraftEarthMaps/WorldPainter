@@ -89,8 +89,8 @@ impl Stream {
             if self.int(x, "occurrence", 0) != self.int(y, "occurrence", 0)
                 || scale(x) != scale(y)
                 || ((!blobs || Some(x) == background) && chance(x) != chance(y))
-                || self.material_state(self.reference(x, "material"))?
-                    != self.material_state(self.reference(y, "material"))?
+                || self.material_key(self.reference(x, "material"))?
+                    != self.material_key(self.reference(y, "material"))?
             {
                 return Ok(false);
             }
