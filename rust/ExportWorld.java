@@ -19,6 +19,7 @@ public class ExportWorld extends AbstractTool {
         var factory = TileFactoryFactory.createFlatTileFactory(42, Terrain.STONE, -64, 320, 64, 62, false, false);
         var world = new World2(DefaultPlugin.JAVA_ANVIL_1_18, 42, factory);
         world.setName("Island");
+        world.setCreateGoodiesChest(false);
         world.setSpawnPoint(new Point(size/2,size/2));
         world.setGameType(GameType.CREATIVE);
         var d = world.getDimension(Dimension.Anchor.NORMAL_DETAIL);

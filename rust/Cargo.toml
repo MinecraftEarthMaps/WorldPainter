@@ -3,3 +3,7 @@ name = "wp-slope"
 version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
+
+[dependencies]
+fastnbt = "2.7.1"
+flate2 = "1.2.0"
