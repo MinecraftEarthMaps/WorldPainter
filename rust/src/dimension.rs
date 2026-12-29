@@ -71,6 +71,8 @@ impl FeatureDimension for Dimension {
 #[derive(Clone)]
 pub struct Dimension {
     pub(crate) master: Option<Arc<crate::master::Master>>,
+    pub(crate) minimum_layers: Vec<Layer>,
+    pub(crate) combined_members: Arc<BTreeMap<Layer, Vec<Layer>>>,
     pub realm: Realm,
     pub border: crate::border::Border,
     pub top_layer: TopLayer,
@@ -92,6 +94,8 @@ impl Dimension {
         assert!((1..=65536).contains(&(i64::from(max) - i64::from(min))));
         Self {
             realm,
+            minimum_layers: Vec::new(),
+            combined_members: Arc::default(),
             master: None,
             border: Default::default(),
             seed,
@@ -119,6 +123,10 @@ impl Dimension {
     pub(crate) fn has_layer(&self, l: Layer) -> bool {
         self.tiles().any(|t| t.layers().any(|v| v == l))
             || self.master.as_ref().is_some_and(|m| m.has_layer(l))
+            || self
+                .combined_members
+                .values()
+                .any(|members| members.contains(&l))
     }
     pub(crate) fn present(&self, x: i32, y: i32) -> bool {
         self.tiles.contains_key(&(x, y)) || self.master.as_ref().is_some_and(|m| m.present(x, y))
@@ -154,6 +162,25 @@ impl Dimension {
             source: Some(Arc::new(self.clone())),
             ..self.clone()
         })
+    }
+    /// AbstractWorldExporter.getExportersForRegion includes a ring of
+    /// neighbouring tiles even when the export selects individual tiles.
+    pub(crate) fn region_layers(&self, (rx, ry): (i32, i32)) -> std::collections::BTreeSet<Layer> {
+        let mut present = std::collections::BTreeSet::new();
+        for x in rx * 4 - 1..=rx * 4 + 4 {
+            for y in ry * 4 - 1..=ry * 4 + 4 {
+                if let Some(tile) = self.export_tile(x, y) {
+                    for layer in tile.layers() {
+                        if let Some(members) = self.combined_members.get(&layer) {
+                            present.extend(members.iter().copied());
+                        } else {
+                            present.insert(layer);
+                        }
+                    }
+                }
+            }
+        }
+        present
     }
     fn export_tile(&self, x: i32, y: i32) -> Option<Arc<Tile>> {
         let detail = self.tiles.get(&(x, y));

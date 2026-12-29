@@ -295,6 +295,23 @@ fn read_dimension(
         value => value.unwrap_or(seed),
     };
     let mut d = Dimension::new(realm, seed, min, max);
+    // Dimension.getMinimumLayers includes these even when the selected
+    // tiles contain no paint for them. They participate in export setup.
+    for (key, settings) in s.entries(s.reference(h, "layerSettings"))? {
+        let field = match s.class_name(key).and_then(|c| c.rsplit('.').next()) {
+            Some("Caves") => "cavesEverywhereLevel",
+            Some("Caverns") => "cavernsEverywhereLevel",
+            Some("Chasms") => "chasmsEverywhereLevel",
+            Some("Frost") => "frostEverywhere",
+            Some("Resources" | "PineForest" | "DeciduousForest" | "Jungle" | "SwampLand") => {
+                "minimumLevel"
+            }
+            _ => continue,
+        };
+        if s.int(settings, field, 0) > 0 {
+            d.minimum_layers.push(layer(s, key, layers)?);
+        }
+    }
     d.border = crate::border::Border::load(s, h)?;
     d.top_layer.minimum = s.int(h, "topLayerMinDepth", 3);
     d.top_layer.variation = s.int(h, "topLayerVariation", 4);

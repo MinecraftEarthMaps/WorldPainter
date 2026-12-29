@@ -109,7 +109,37 @@ impl Combined {
             children,
         })
     }
-    fn apply(&self, source: Layer, tile: &mut Tile, rng: &mut Random) {
+    fn apply_dimension(
+        &self,
+        key: Layer,
+        dimension: &mut Cow<'_, Dimension>,
+        positions: &[(i32, i32)],
+        rng: &mut Random,
+        hash: impl Fn(&Layer) -> usize,
+    ) -> Vec<Layer> {
+        let mut added = Vec::new();
+        for &(x, y) in positions {
+            if !dimension
+                .tile(x, y)
+                .is_some_and(|t| t.layers().any(|l| l == key))
+            {
+                continue;
+            }
+            let mut painted = self.apply(key, dimension.to_mut().ensure_tile(x, y), rng);
+            let mask = capacity(painted.len()) - 1;
+            painted.sort_by_key(|l| hash(l) & mask);
+            for child in painted {
+                if !added.contains(&child) {
+                    added.push(child);
+                }
+            }
+        }
+        let mask = capacity(added.len()) - 1;
+        added.sort_by_key(|l| hash(l) & mask);
+        added
+    }
+    fn apply(&self, source: Layer, tile: &mut Tile, rng: &mut Random) -> Vec<Layer> {
+        let mut added = Vec::new();
         if self.terrain.is_some() || self.biome.is_some() {
             for x in 0..SIZE {
                 for y in 0..SIZE {
@@ -131,6 +161,7 @@ impl Combined {
             }
         }
         for &(child, factor) in &self.children {
+            let mut painted = false;
             for x in 0..SIZE {
                 for y in 0..SIZE {
                     let intensity = tile.value(source, x, y) as f32;
@@ -150,14 +181,87 @@ impl Combined {
                     };
                     if value > 0 {
                         tile.set_value(child, x, y, value);
+                        painted = true;
                     }
                 }
             }
+            if painted && !added.contains(&child) {
+                added.push(child);
+            }
         }
         tile.clear_layer(source);
+        added
     }
 }
+
+// Layer.hashCode is String.hashCode on the saved ID. HashMap spreads its
+// upper bits into the lower half before selecting the iteration bucket.
+fn layer_hash(id: &str) -> usize {
+    let hash = id
+        .encode_utf16()
+        .fold(0u32, |h, c| h.wrapping_mul(31).wrapping_add(u32::from(c)));
+    (hash ^ (hash >> 16)) as usize
+}
+
+fn capacity(n: usize) -> usize {
+    (n * 4).div_ceil(3).max(16).next_power_of_two()
+}
+
 impl World2 {
+    // AbstractWorldExporter.getExportersForRegion includes an extra ring of
+    // tiles. Outside the selection the combined paint is still intact. Only
+    // expand its list of exporters, without applying factors to those tiles.
+    pub(crate) fn prepare_region_layers(
+        &self,
+        dimension: &mut Cow<'_, Dimension>,
+        selection: &HashSet<crate::export::Coordinates>,
+    ) -> Result<()> {
+        if !self.layers.values().any(|&(_, h)| {
+            self.stream.class_name(h) == Some(CLASS) && self.stream.exports_custom_layer(h)
+        }) {
+            return Ok(());
+        }
+        let regions: BTreeSet<_> = selection.iter().map(|&(x, y)| (x >> 2, y >> 2)).collect();
+        let present: BTreeSet<_> = regions
+            .into_iter()
+            .flat_map(|pos| dimension.region_layers(pos))
+            .collect();
+        let mut members = BTreeMap::new();
+        for &(parent, handle) in self.layers.values() {
+            if self.stream.class_name(handle) != Some(CLASS)
+                || !self.stream.exports_custom_layer(handle)
+                || !present.contains(&parent)
+            {
+                continue;
+            }
+            let mut pending = vec![handle];
+            let mut visited = BTreeSet::new();
+            let mut children = BTreeSet::new();
+            while let Some(h) = pending.pop() {
+                let key = self
+                    .layers
+                    .get(self.stream.layer_id(h)?)
+                    .ok_or("unregistered combined layer member")?
+                    .0;
+                if !visited.insert(key) {
+                    continue;
+                }
+                if self.stream.class_name(h) == Some(CLASS) {
+                    if self.stream.exports_custom_layer(h) {
+                        pending.extend(self.stream.list(self.stream.reference(h, "layers"))?);
+                    }
+                } else {
+                    children.insert(key);
+                }
+            }
+            members.insert(parent, children.into_iter().collect());
+        }
+        if !members.is_empty() {
+            dimension.to_mut().combined_members = std::sync::Arc::new(members);
+        }
+        Ok(())
+    }
+
     pub fn expanded_dimension<'a>(&self, source: &'a Dimension) -> Result<Cow<'a, Dimension>> {
         self.expand_selected(source, None)
     }
@@ -180,7 +284,7 @@ impl World2 {
         if definitions.is_empty() {
             return Ok(Cow::Borrowed(source));
         }
-        let positions: Vec<_> = match selection {
+        let mut positions: Vec<_> = match selection {
             Some(tiles) => tiles
                 .iter()
                 .copied()
@@ -190,67 +294,88 @@ impl World2 {
                 .collect(),
             None => source.tiles().map(|t| (t.x, t.y)).collect(),
         };
-        let mut needed: BTreeSet<_> = positions
-            .iter()
-            .filter_map(|&(x, y)| source.tile(x, y))
-            .flat_map(Tile::layers)
-            .filter(|l| definitions.contains_key(l))
-            .collect();
-        let mut rules = BTreeMap::new();
-        while let Some(key) = needed.pop_first() {
-            if rules.contains_key(&key) {
-                continue;
-            }
-            let rule = Combined::load(self, definitions[&key])?;
-            needed.extend(
-                rule.children
-                    .iter()
-                    .map(|&(l, _)| l)
-                    .filter(|l| definitions.contains_key(l)),
-            );
-            rules.insert(key, rule);
-        }
-        if rules.is_empty() {
-            return Ok(Cow::Borrowed(source));
-        }
-        // Process parents before shared children, allowing several parents to
-        // contribute to the same child mask before it is expanded.
-        let mut incoming: BTreeMap<_, usize> = rules.keys().map(|&key| (key, 0)).collect();
-        for rule in rules.values() {
-            for (key, _) in &rule.children {
-                if let Some(n) = incoming.get_mut(key) {
-                    *n += 1;
-                }
+        // Dimension.tiles is a HashMap<Point, Tile>. Point2D.hashCode
+        // mixes the double-precision coordinate bits before HashMap spreads them.
+        let mask = capacity(selection.map_or(positions.len(), HashSet::len)) - 1;
+        positions.sort_by_key(|&(x, y)| {
+            let bits = f64::from(x).to_bits() ^ f64::from(y).to_bits().wrapping_mul(31);
+            let hash = (bits ^ (bits >> 32)) as u32;
+            (hash ^ (hash >> 16)) as usize & mask
+        });
+        // Tile.getLayers sorts by Layer.compareTo before adding the keys
+        // to the dimension HashSet. Preserve insertion order within a bucket.
+        let mut active = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut orders = BTreeMap::new();
+        let mut hashes = BTreeMap::new();
+        for (id, &(key, h)) in &self.layers {
+            hashes.insert(key, layer_hash(id));
+            if definitions.contains_key(&key) {
+                orders.insert(
+                    key,
+                    crate::layer_order::LayerOrder::load(&self.stream, h, 55),
+                );
             }
         }
-        let mut ready: BTreeSet<_> = incoming
-            .iter()
-            .filter_map(|(&k, &n)| (n == 0).then_some(k))
-            .collect();
-        let mut result = Cow::Borrowed(source);
-        let mut rng = Random::unseeded();
-        while let Some(key) = ready.pop_first() {
-            let rule = rules.remove(&key).unwrap();
-            for &(x, y) in &positions {
-                if result
-                    .tile(x, y)
-                    .is_some_and(|t| t.layers().any(|l| l == key))
-                {
-                    rule.apply(key, result.to_mut().ensure_tile(x, y), &mut rng);
-                }
-            }
-            for (child, _) in rule.children {
-                if let Some(n) = incoming.get_mut(&child) {
-                    *n -= 1;
-                    if *n == 0 {
-                        ready.insert(child);
+        for &(x, y) in &positions {
+            let tile = source.tile(x, y).unwrap();
+            let mut combined = Vec::new();
+            for layer in tile.layers() {
+                if seen.insert(layer) {
+                    if definitions.contains_key(&layer) {
+                        combined.push(layer);
+                    } else {
+                        active.push(layer);
                     }
                 }
             }
+            combined.sort_by(|a, b| orders[a].view().compare(orders[b].view()));
+            active.extend(combined);
         }
-        if !rules.is_empty() {
-            return Err("cyclic combined layer definitions".into());
+        for &layer in &source.minimum_layers {
+            if seen.insert(layer) {
+                active.push(layer);
+            }
         }
-        Ok(result)
+        let hash = |key: &Layer| hashes.get(key).copied().unwrap_or(0);
+        let mut buckets = capacity(active.len());
+        let mut result = Cow::Borrowed(source);
+        let mut rng = Random::unseeded();
+        let mut rules = BTreeMap::new();
+        // AbstractWorldExporter.setupDimensionForExport iterates a fresh
+        // HashSet copy each round. A child already applied earlier in this
+        // snapshot can be painted again and must run in the next round.
+        for _ in 0..=definitions.len() {
+            let mut snapshot: Vec<_> = active
+                .iter()
+                .copied()
+                .filter(|key| definitions.contains_key(key))
+                .collect();
+            if snapshot.is_empty() {
+                return Ok(result);
+            }
+            // JDK 17 HashSet(Collection) sizes the copy from *all* layers,
+            // including non-combined ones, with a 0.75 load factor.
+            let copy = (active.len() * 4 / 3 + 1).max(16).next_power_of_two();
+            snapshot.sort_by_key(|key| (hash(key) & (copy - 1), hash(key) & (buckets - 1)));
+            for key in snapshot {
+                let rule = match rules.entry(key) {
+                    std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+                    std::collections::btree_map::Entry::Vacant(e) => {
+                        e.insert(Combined::load(self, definitions[&key])?)
+                    }
+                };
+                let added = rule.apply_dimension(key, &mut result, &positions, &mut rng, &hash);
+                active.retain(|l| *l != key);
+                seen.remove(&key);
+                for child in added {
+                    if seen.insert(child) {
+                        active.push(child);
+                    }
+                }
+                buckets = buckets.max(capacity(active.len()));
+            }
+        }
+        Err("cyclic combined layer definitions".into())
     }
 }

@@ -127,15 +127,7 @@ impl Region {
         d: &Dimension,
         layers: &'a mut [Box<dyn SecondPassLayerExporter + 'b>],
     ) -> Vec<&'a mut (dyn SecondPassLayerExporter + 'b)> {
-        let (x, y) = (self.coords.0 * 4, self.coords.1 * 4);
-        let mut present = BTreeSet::new();
-        for tx in x - 1..=x + 4 {
-            for ty in y - 1..=y + 4 {
-                if let Some(tile) = d.tile(tx, ty) {
-                    present.extend(tile.layers());
-                }
-            }
-        }
+        let present = d.region_layers(self.coords);
         layers
             .iter_mut()
             .filter(|l| l.required_layer().is_none_or(|key| present.contains(&key)))

@@ -591,6 +591,9 @@ impl World2 {
             if let Some(master) = self.master(a.dim) {
                 self.attach_master(surface.to_mut(), master, selection, &mut pending)?;
             }
+            if let Some(tiles) = selection {
+                self.prepare_region_layers(&mut surface, tiles)?;
+            }
             let (mut factory, mut palette, mut second_pass) = self.passes(
                 options,
                 &definitions,
@@ -604,9 +607,12 @@ impl World2 {
                 invert: true,
                 ..a.clone()
             });
-            let upper_dimension = ceiling_project
+            let mut upper_dimension = ceiling_project
                 .map(|upper| self.expand_selected(&upper.dimension, selection))
                 .transpose()?;
+            if let (Some(tiles), Some(upper)) = (selection, upper_dimension.as_mut()) {
+                self.prepare_region_layers(upper, tiles)?;
+            }
             let mut ceiling =
                 if let (Some(upper), Some(dim)) = (ceiling_project, upper_dimension.as_deref()) {
                     let (factory, palette, layers) = self.passes(
