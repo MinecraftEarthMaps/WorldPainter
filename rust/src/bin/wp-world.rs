@@ -6,9 +6,7 @@ fn main() -> Result<()> {
     let [input, output] = args.as_slice() else {
         return Err("usage: wp-world PROJECT.world NEW_WORLD_DIRECTORY".into());
     };
-    eprintln!(
-        "Partial WorldPainter port. Layer export, lighting and post-processing are incomplete."
-    );
+    eprintln!("Partial WorldPainter port. Layer export and post-processing are incomplete.");
     let world = World2::load(BufReader::new(File::open(input)?))?;
     let report = world.export(Path::new(output))?;
     for item in report.pending {

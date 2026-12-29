@@ -220,12 +220,16 @@ impl World2 {
                 custom_biomes: project.custom_biomes.clone(),
             };
             let mut second_pass = crate::trees::TreesExporter::load(s, h, d)?;
+            let properties = crate::lighting::BlockPropertiesCalculator::load(s, h);
             let stats = export_regions(
                 &mut factory,
                 None,
                 &mut palette,
                 &mut second_pass,
-                |region, p| writer.write_region(&dir, region, p, time.as_secs() as u32),
+                |region, p| {
+                    properties.calculate(region, p)?;
+                    writer.write_region(&dir, region, p, time.as_secs() as u32)
+                },
             )?;
             dimensions.insert(a.dim, stats);
         }

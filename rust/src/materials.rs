@@ -473,3 +473,21 @@ pub fn legacy_state(block: i64, data: i64) -> String {
         .cloned()
         .unwrap_or_else(|| format!("legacy:block_{block}[data_value={data}]"))
 }
+
+impl NamedPalette {
+    pub fn with_property(&mut self, id: MaterialId, key: &str, value: &str) -> Result<MaterialId> {
+        let (name, props) = self
+            .state(id)
+            .split_once('[')
+            .unwrap_or((self.state(id), ""));
+        let mut fields: Vec<_> = props
+            .trim_end_matches(']')
+            .split(',')
+            .filter(|v| !v.is_empty() && v.split('=').next() != Some(key))
+            .map(str::to_owned)
+            .collect();
+        fields.push(format!("{key}={value}"));
+        let state = named_state(name, fields);
+        self.intern(&state)
+    }
+}
