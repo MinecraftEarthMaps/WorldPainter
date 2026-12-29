@@ -10,6 +10,11 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
         if ("error" in response) throw new Error(response.error);
         return response.value;
     };
+    function loadBitmap(path, channel) {
+        const b = call("heightMap", path, channel);
+        b.handle = __lease(b.index);
+        return b;
+    }
     const platforms = [
         ["mcregion", "Minecraft 1.1 (MCRegion)"],
         ["anvil", "Minecraft 1.2 - 1.12"],
@@ -35,9 +40,11 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
     }
     const populate = wrapLayer(call("getLayer", null, "Populate", null));
     function dimension(world, id) {
+        const finish = (dir,x,y,sediment) => invoke("finish", String(dir), [x,y,Number(sediment)]);
         const invoke = (method, ...args) => call("dimension", world, id, method, ...args);
         if (!invoke("exists")) return null;
         return {
+            finish,
             setWaterLevelAt: (x,y,z) => invoke("setWaterLevelAt", Number(x), Number(y), Number(z)),
             getWaterLevelAt: (x,y) => invoke("getWaterLevelAt", Number(x), Number(y)),
             getSeed: () => BigInt(invoke("getSeed")),
@@ -86,13 +93,17 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
     function mapping(operationName, source) {
         const req = {mode: "set", dimension: 0, filter: [], ranges: [], colours: [], shift: [0, 0], scale: 100};
         if (source == null) throw new Error("No data source specified");
-        if (operationName === "applyHeightMap") req.image = source.index;
+        let mask;
         if (operationName === "applyLayer") req.layer = source.index;
         if (operationName === "applyTerrain") {
             req.mode = "terrain";
             req.value = Number(source);
         }
-        const builder = operation(operationName, [], () => call("mapping", req));
+        const builder = operation(operationName, [], () => {
+            if (operationName === "applyHeightMap") req.image = source.handle();
+            req.mask = mask && [mask[0].handle(), mask[1], mask[2]];
+            return call("mapping", req);
+        });
         const next = fn => (...args) => { fn(...args); return builder; };
         builder.toWorld = next(world => { req.world = worlds.get(world); });
         builder.applyToLayer = next(layer => {
@@ -110,8 +121,8 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
         builder.shift = next((x,y) => { req.shift = [Number(x), Number(y)]; });
         builder.scale = next(n => { req.scale = Number(n); });
         builder.withFilter = next(filter => {
-            req.mask = filter?.mask;
-            req.filter = req.mask ? [] : filter ?? [];
+            mask = filter?.mask;
+            req.filter = mask ? [] : filter ?? [];
         });
         let lo = 0, hi = 0, colour = null;
         builder.fromLevel = builder.fromLevels = next((a,b = a) => {
@@ -193,7 +204,7 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
         getHeightMap() {
             let channel;
             const builder = operation("getHeightMap", ["fromFile"], o => {
-                const b = call("heightMap", o.fromFile, channel);
+                const b = loadBitmap(o.fromFile, channel);
                 return Object.assign(b, {
                     getName: () => b.name,
                     getClass: () => ({getDeclaredField(name) {
@@ -243,8 +254,10 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
         ["org.pepsoft.worldpainter.layers.Populate", {INSTANCE: populate}],
         // The native exporter constructs its per-seed mesa palette synchronously.
         ["org.mcearthmaps.WorldPainterSupport", {treeSlopeFilter(directory, x, y) {
-            const image = call("heightMap", directory + "/tree_slope_allowed.tif", null);
-            return {mask: [image.index, x, y]};
+            const image = loadBitmap(directory + "/tree_slope_allowed.tif", null);
+            return {mask: [image, x, y]};
+        }, finish(d, ...args) {
+            d.finish(...args);
         }, seed(d) {
             if (d.getSeed() !== 326n) throw new Error("Unexpected terrain seed");
             d.setMinecraftSeed(326);

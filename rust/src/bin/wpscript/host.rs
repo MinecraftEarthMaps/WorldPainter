@@ -20,7 +20,7 @@ pub struct Host {
     worlds: Vec<World2>,
     layers: Vec<super::assets::LayerAsset>,
     terrains: Vec<Vec<u8>>,
-    bitmaps: Vec<super::bitmap::Bitmap>,
+    bitmaps: Vec<Option<super::bitmap::Bitmap>>,
     configs: Vec<Vec<u8>>,
     selected: Option<usize>,
 }
@@ -36,6 +36,11 @@ pub(super) fn reader(file: &str) -> Result<BufReader<File>> {
     ))
 }
 impl Host {
+    pub fn release(&mut self, id: usize) {
+        if let Some(slot) = self.bitmaps.get_mut(id) {
+            *slot = None;
+        }
+    }
     pub fn invoke(&mut self, request: &str) -> Result<Value> {
         let a: Value = serde_json::from_str(request)?;
         let op = string(&a[0])?;
@@ -107,11 +112,21 @@ impl Host {
                 }
                 let image = request
                     .image
-                    .map(|i| self.bitmaps.get(i).ok_or("unknown height map"))
+                    .map(|i| {
+                        self.bitmaps
+                            .get(i)
+                            .and_then(Option::as_ref)
+                            .ok_or("unknown height map")
+                    })
                     .transpose()?;
                 let mask = request
                     .mask
-                    .map(|(i, _, _)| self.bitmaps.get(i).ok_or("unknown filter mask"))
+                    .map(|(i, _, _)| {
+                        self.bitmaps
+                            .get(i)
+                            .and_then(Option::as_ref)
+                            .ok_or("unknown filter mask")
+                    })
                     .transpose()?;
                 request.apply(w, image, mask, &layers)?;
                 Ok(Value::Null)
@@ -120,6 +135,7 @@ impl Host {
                 let image = self
                     .bitmaps
                     .get(index(&a[1])?)
+                    .and_then(Option::as_ref)
                     .ok_or("unknown height map")?;
                 let (x, y, width) = (index(&a[2])?, index(&a[3])?, index(&a[4])?);
                 if y >= image.height || x.saturating_add(width) > image.width {
@@ -133,13 +149,14 @@ impl Host {
                 let file = string(&a[1])?;
                 let image = super::bitmap::Bitmap::load(file, a[2].as_u64().map(|n| n as usize))?;
                 let result = json!({"index":self.bitmaps.len(),"width":image.width,"height":image.height,"bitDepth":image.bits,"name":Path::new(file).file_name().and_then(|s|s.to_str())});
-                self.bitmaps.push(image);
+                self.bitmaps.push(Some(image));
                 Ok(result)
             }
             "sample" => {
                 let image = self
                     .bitmaps
                     .get(index(&a[1])?)
+                    .and_then(Option::as_ref)
                     .ok_or("unknown height map")?;
                 Ok(json!(image.sample(
                     a[2].as_f64().ok_or("invalid x")? as i32,
@@ -174,6 +191,7 @@ impl Host {
                 let image = self
                     .bitmaps
                     .get(index(&a[1])?)
+                    .and_then(Option::as_ref)
                     .ok_or("unknown height map")?;
                 let options = serde_json::from_value(a[3].clone())?;
                 // MC Earth Maps ships a patched ImportHeightMapOp which
@@ -257,6 +275,15 @@ impl Host {
                     invert: id < 0,
                     id: 0,
                 };
+                if a[3] == "finish" {
+                    super::finish::finish(
+                        world,
+                        &anchor,
+                        string(&a[4])?,
+                        serde_json::from_value(a[5].clone())?,
+                    )?;
+                    return Ok(Value::Null);
+                }
                 let Some(project) = world.dimensions.get_mut(&anchor) else {
                     return Ok(Value::Null);
                 };

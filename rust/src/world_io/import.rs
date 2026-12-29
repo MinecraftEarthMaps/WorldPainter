@@ -334,3 +334,62 @@ impl World2 {
             .map(|(l, _)| *l)
     }
 }
+
+impl World2 {
+    /// Build a sheer cover from top-to-bottom (legacy block ID, depth) rows.
+    /// The normal first pass exporter handles clipping and material placement.
+    pub fn terrain_cover(&mut self, name: &str, rows: &[(u8, i32)]) -> Result<Layer> {
+        let s = &mut self.stream;
+        let mut depth = 0i32;
+        let mut entries = Vec::new();
+        for &(block, n) in rows {
+            if n <= 0 {
+                return Err("invalid cover depth".into());
+            }
+            depth = depth.checked_add(n).ok_or("cover thickness overflow")?;
+            let material = s.object(
+                "org.pepsoft.minecraft.Material",
+                &[("blockType", Number(block.into()))],
+            );
+            entries.push(s.object(
+                "org.pepsoft.worldpainter.MixedMaterial$Row",
+                &[
+                    ("material", Ref(material)),
+                    ("occurrence", Number(n.into())),
+                ],
+            ));
+        }
+        if entries.is_empty() {
+            return Err("empty cover".into());
+        }
+        let mode = s.append_node(Node::Text(
+            if entries.len() == 1 {
+                "SIMPLE"
+            } else {
+                "LAYERED"
+            }
+            .into(),
+        ));
+        let rows = s.append_node(Node::Objects(entries));
+        let mixed = s.object(
+            "org.pepsoft.worldpainter.MixedMaterial",
+            &[("mode", Ref(mode)), ("rows", Ref(rows))],
+        );
+        let name = s.append_node(Node::Text(name.into()));
+        let bit = s.append_node(Node::Text("BIT".into()));
+        let edge = s.append_node(Node::Text("SHEER".into()));
+        let anchor = s.append_node(Node::Text("TERRAIN".into()));
+        let h = s.object(
+            "org.pepsoft.worldpainter.layers.groundcover.GroundCoverLayer",
+            &[
+                ("name", Ref(name)),
+                ("dataSize", Ref(bit)),
+                ("thickness", Number(-i64::from(depth))),
+                ("edgeShape", Ref(edge)),
+                ("layerAnchor", Ref(anchor)),
+                ("mixedMaterial", Ref(mixed)),
+            ],
+        );
+        layer(s, h, &mut self.layers)
+    }
+}

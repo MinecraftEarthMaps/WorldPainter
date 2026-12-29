@@ -6,17 +6,53 @@ use rquickjs::{
     function::{Func, MutFn},
     CatchResultExt, Context, Ctx, Runtime, Value,
 };
-use std::{collections::BTreeMap, env, fs, path::Path};
+use std::{cell::RefCell, collections::BTreeMap, env, fs, path::Path, rc::Rc};
 use wp_slope::anvil::Result;
 mod assets;
 mod bitmap;
+mod finish;
 mod host;
 mod mapping;
 
 fn evaluate<'js>(ctx: Ctx<'js>, file: String) -> rquickjs::Result<Value<'js>> {
     let mut options = EvalOptions::default();
     options.strict = false;
-    ctx.eval_file_with_options(file, options)
+    let mut source = fs::read_to_string(&file)?;
+    options.filename = Some(file);
+    // Nashorn's array form iterates values. Keep line numbers and the
+    // original script file intact when compiling it for QuickJS.
+    if source.contains("for each") {
+        source = source
+            .split_inclusive('\n')
+            .map(|line| {
+                if let Some(rest) = line.trim_start().strip_prefix("for each (var ") {
+                    if let Some((name, array)) = rest.split_once(" in [") {
+                        if !name.is_empty()
+                            && name
+                                .chars()
+                                .all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+                            && array.contains("])")
+                        {
+                            return line
+                                .replacen("for each (var ", "for (var ", 1)
+                                .replacen(" in [", " of [", 1);
+                        }
+                    }
+                }
+                line.to_owned()
+            })
+            .collect();
+    }
+    ctx.eval_with_options(source, options)
+}
+
+// QuickJS may release handles during collection. Defer changes to the Rust
+// arena until the next host call, outside the collector.
+struct Lease(usize, Rc<RefCell<Vec<usize>>>);
+impl Drop for Lease {
+    fn drop(&mut self) {
+        self.1.borrow_mut().push(self.0);
+    }
 }
 
 fn run() -> Result<()> {
@@ -73,9 +109,24 @@ fn run() -> Result<()> {
         globals.set("__gc", Func::from(|ctx: Ctx| ctx.run_gc()))?;
         globals.set("load", Func::from(evaluate))?;
         let mut host = host::Host::default();
+        let expired = Rc::new(RefCell::new(Vec::new()));
+        let queue = expired.clone();
+        globals.set(
+            "__lease",
+            Func::from(move |id: usize| {
+                let lease = Lease(id, queue.clone());
+                Func::from(move || {
+                    let _keep = &lease;
+                    id
+                })
+            }),
+        )?;
         globals.set(
             "__invoke",
             Func::from(MutFn::from(move |request: String| {
+                for id in expired.borrow_mut().drain(..) {
+                    host.release(id);
+                }
                 match host.invoke(&request) {
                     Ok(value) => serde_json::json!({"value":value}),
                     Err(err) => serde_json::json!({"error":err.to_string()}),
