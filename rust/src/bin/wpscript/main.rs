@@ -56,16 +56,45 @@ impl Drop for Lease {
     }
 }
 
-fn run() -> Result<()> {
-    let mut args = env::args().skip(1);
+// ScriptingTool reports launcher errors separately from script exceptions.
+// Use the invoked name for language selection and the real path for scriptDir.
+fn launch(args: &[String]) -> Result<String> {
     let script = args
-        .next()
-        .ok_or("usage: wpscript SCRIPT.js [arguments ...]")?;
-    let path = fs::canonicalize(&script).map_err(|e| format!("{script}: {e}"))?;
-    if !path.is_file() || path.extension() != Some("js".as_ref()) {
-        return Err("expected a JavaScript file".into());
+        .first()
+        .ok_or("Usage: wpscript <scriptfile> [<scriptarg> ...]")?;
+    let file = Path::new(script);
+    if !file.is_file() {
+        return Err(format!("{script} does not exist or is not a regular file").into());
     }
-    let mut argv = vec![script.clone()];
+    let name = file
+        .file_name()
+        .ok_or("missing script filename")?
+        .to_string_lossy();
+    let (_, extension) = name
+        .rsplit_once('.')
+        .ok_or_else(|| format!("Script file name {name} has no extension"))?;
+    if extension != "js" {
+        return Err(format!("Script file language {extension} not supported").into());
+    }
+    let path = fs::canonicalize(file)?;
+    if args.len() > 1 {
+        eprintln!(
+            "Executing script \"{name}\" with arguments \"{}\"\n",
+            args[1..].join("\", \"")
+        );
+    } else {
+        eprintln!("Executing script \"{name}\" with no arguments.\n");
+    }
+    Ok(path
+        .parent()
+        .ok_or("missing script directory")?
+        .to_string_lossy()
+        .into_owned())
+}
+
+fn run(args: Vec<String>, dir: String) -> Result<()> {
+    let script = args[0].clone();
+    let mut argv = Vec::new();
     let mut params = BTreeMap::new();
     for arg in args {
         if let Some(flag) = arg
@@ -86,11 +115,9 @@ fn run() -> Result<()> {
             argv.push(arg)
         }
     }
-    let dir = path
-        .parent()
-        .unwrap_or(Path::new("."))
-        .to_string_lossy()
-        .into_owned();
+    if argv.is_empty() {
+        return Err("No positional script argument".into());
+    }
     let version = include_str!("../../../../WorldPainter/WPCore/pom.xml")
         .split_once("<version>")
         .unwrap()
@@ -252,7 +279,12 @@ fn run() -> Result<()> {
     })
 }
 fn main() {
-    if let Err(e) = run() {
+    let args = env::args().skip(1).collect::<Vec<_>>();
+    let dir = launch(&args).unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(1)
+    });
+    if let Err(e) = run(args, dir) {
         eprintln!("ScriptException: {e}");
         std::process::exit(2)
     }
