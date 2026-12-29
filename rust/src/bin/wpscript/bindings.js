@@ -99,8 +99,32 @@ globalThis.print = (...args) => __print(args.join(" "));
         if (Math.ceil(r) > Math.min(x,y,127-x,127-y))
             throw new RangeError("Requested area not contained entirely on tile");
     }
+    function detach(tile,world,slot) {
+        const lease=__lease(slot,6);
+        // The isolated grid shares the owning world's layer registry only.
+        const id={dim:0,role:"DETACHED",invert:false,id:0,detached:slot};
+        tile.d=dimension(world,id);
+        tile.invoke=(method,...args)=>call("dimension",world,id,method,...args);
+        tile.lease=lease;
+        return tile;
+    }
+    function newTile(world,x,y,min,max,...factory) {
+        world ??= call("tileRegistry");
+        const tile=Object.assign(Object.create(Tile.prototype),{x:x|0,y:y|0});
+        return detach(tile,world,call("newTile",world,[tile.x,tile.y,min|0,max|0],...factory));
+    }
     class Tile {
-        constructor(d,invoke,x,y) { Object.assign(this,{d,invoke,x,y}); }
+        constructor(x,y,min,max) { return newTile(null,x,y,min,max); }
+        getClass() { return Tile; }
+        equals(other) { return other instanceof Tile && other.x===this.x && other.y===this.y; }
+        hashCode() { return (Math.imul(17,119+this.x)+this.y)|0; }
+        toString() { return "Tile[x="+this.x+",y="+this.y+"]"; }
+        getActiveLayers(x,y) {
+            const active=new ArrayList(this.getLayersAt(x,y)?.keys());
+            const bit=l=>l.size==="BIT" || l.size==="BIT_PER_CHUNK";
+            active.sort((a,b)=>Number(bit(b))-Number(bit(a)));
+            return active;
+        }
         getX() { return this.x; }
         getY() { return this.y; }
         getMinHeight() { return this.d.getMinHeight(); }
@@ -114,7 +138,11 @@ globalThis.print = (...args) => __print(args.join(" "));
         }
         hasLayer(l) { return this.invoke("tileHasLayer",l.index,this.x,this.y); }
         containsOneOf(...layers) { return layers.flat().some(l => this.hasLayer(l)); }
-        clearLayerData(l) { this.invoke("tileClearLayer",l.index,this.x,this.y); }
+        clearLayerData(l,y,excluded) {
+            if (arguments.length===1) this.invoke("tileClearLayer",l.index,this.x,this.y);
+            else this.invoke("tileClearCell",this.x*128+local(l),this.y*128+local(y),
+                excluded==null?[]:Array.from(excluded,layer=>layer.index));
+        }
         setBitLayerValue(l,x,y,v) {
             if (arguments.length === 1) this.invoke("tileFillBits",l.index,this.x,this.y);
             else this.d.setBitLayerValueAt(l,this.x*128+local(x),this.y*128+local(y),v);
@@ -254,7 +282,8 @@ globalThis.print = (...args) => __print(args.join(" "));
             settings?.owners.add(saveSettings);
             return settings;
         }
-        const setWater = __waterWriter(world,JSON.stringify(id));
+        const setWater = id.detached==null ? __waterWriter(world,JSON.stringify(id))
+            : (x,y,z)=>invoke("setWaterLevelAt",x,y,z);
         Object.freeze(id);
         const api = {
             finish,
@@ -404,10 +433,31 @@ globalThis.print = (...args) => __print(args.join(" "));
             api["getLowest"+prefix+"Height"] = () => invoke("ranges")[key][0];
             api["getHighest"+prefix+"Height"] = () => invoke("ranges")[key][1];
         }
+        dimensionIds.set(api,[world,id]);
+        if (id.detached!=null) return api;
         const tiles = new Map();
+        api.addTile = t => {
+            if (!(t instanceof Tile)) throw new TypeError("Expected a Tile");
+            const [owner]=dimensionIds.get(t.d);
+            if (!t.lease) {
+                if (api.isTilePresent(t.x,t.y)) throw new Error("Tile already set");
+                throw new Error("Tile belongs to another dimension");
+            }
+            invoke("addTile",t.x,t.y,t.lease(),owner);
+            delete t.lease;
+            Object.assign(t,{d:api,invoke});
+            tiles.set(t.x+","+t.y,t);
+        };
+        api.removeTile = (x,y) => {
+            const [tx,ty]=coordinates(x,y), key=tx+","+ty;
+            const t=tiles.get(key);
+            const slot=invoke("removeTile",tx,ty,!!t);
+            tiles.delete(key);
+            if (t) detach(t,world,slot);
+        };
         function tile(x,y) {
             const key = x+","+y;
-            if (!tiles.has(key)) tiles.set(key,new Tile(api,invoke,x,y));
+            if (!tiles.has(key)) tiles.set(key,Object.assign(Object.create(Tile.prototype),{d:api,invoke,x,y}));
             return tiles.get(key);
         }
         api.getTile = api.getTileForEditing = (x,y) => {
@@ -418,7 +468,6 @@ globalThis.print = (...args) => __print(args.join(" "));
         generators.bind(api,invoke);
         api.getTiles = () => readOnlyList(invoke("tileCoords").map(([x,y]) => tile(x,y)));
         api.getTileCoords = () => readOnlyList(invoke("tileCoords").map(([x,y]) => new Point(x,y)));
-        dimensionIds.set(api,[world,id]);
         return api;
     }
     const worlds = new WeakMap();
@@ -468,6 +517,7 @@ globalThis.print = (...args) => __print(args.join(" "));
     // Java collections compare layers by ID and points by coordinates.
     // Prefix string keys as well so literal strings cannot alias objects.
     function equalityKey(value) {
+        if (value instanceof Tile) return "tile:"+value.x+","+value.y;
         if (value instanceof Point) return "point:"+value.x+","+value.y;
         if (value instanceof Layer) return "layer:"+value.getId();
         if (typeof value==="string") return "string:"+value;
@@ -2122,7 +2172,7 @@ globalThis.print = (...args) => __print(args.join(" "));
             return this.aliases?.get(equalityKey(key)) ?? key;
         }
         set(key,value) {
-            if (key instanceof Layer || key instanceof Point) {
+            if (key instanceof Layer || key instanceof Point || key instanceof Tile) {
                 this.aliases ??= new Map();
                 const token=equalityKey(key);
                 if (this.aliases.has(token)) key=this.aliases.get(token);
@@ -2772,7 +2822,7 @@ globalThis.print = (...args) => __print(args.join(" "));
     TileRenderer.LightOrigin = Object.fromEntries(["NORTHWEST","NORTHEAST","SOUTHEAST","SOUTHWEST","ABOVE"].map(k => [k,k]));
     const heightMaps = __heightMaps(call,NoiseSettings,File,BufferedImage);
     delete globalThis.__heightMaps;
-    const themes=__themes(call,Terrain,HashMap,ArrayList,wrapLayer,dimensionIds,local,heightMaps);
+    const themes=__themes(call,Terrain,HashMap,ArrayList,wrapLayer,dimensionIds,local,newTile,heightMaps);
     delete globalThis.__themes;
     const platformBindings=__platformBindings(call,enumType,GameType,Role,AttributeKey,readOnlyList,fixedSet,fixedMap,File);
     delete globalThis.__platformBindings;

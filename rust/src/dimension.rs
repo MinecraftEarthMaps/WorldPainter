@@ -256,6 +256,15 @@ impl Dimension {
                 }),
         )
     }
+    pub fn insert_tile(&mut self, tile: Tile) {
+        let pos = (tile.x, tile.y);
+        if Arc::make_mut(&mut self.tiles)
+            .insert(pos, Arc::new(tile))
+            .is_none()
+        {
+            Arc::make_mut(&mut self.tile_order).push(pos);
+        }
+    }
     pub fn remove_tile(&mut self, tx: i32, ty: i32) -> Option<Tile> {
         let tile = Arc::make_mut(&mut self.tiles).remove(&(tx, ty))?;
         Arc::make_mut(&mut self.tile_order).retain(|&pos| pos != (tx, ty));

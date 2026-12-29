@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Keep Java collections and layer identities live in script space. Rust
 // constructs the actual tile factory theme and evaluates its layer caches.
-globalThis.__themes=function(call,Terrain,HashMap,ArrayList,wrapLayer,dimensionIds,local,{HeightTransform,HeightFilter,ThemeFilter,Rectangle,tileCache,ConstantHeightMap,NoiseHeightMap,SumHeightMap}) {
+globalThis.__themes=function(call,Terrain,HashMap,ArrayList,wrapLayer,dimensionIds,local,newTile,{HeightTransform,HeightFilter,ThemeFilter,Rectangle,tileCache,ConstantHeightMap,NoiseHeightMap,SumHeightMap}) {
     function compare(a,b) {
         if (a==null || b==null) throw new TypeError("Null TreeMap key");
         return a.compareTo ? a.compareTo(b) : a<b ? -1 : a>b ? 1 : 0;
@@ -124,10 +124,13 @@ globalThis.__themes=function(call,Terrain,HashMap,ArrayList,wrapLayer,dimensionI
                 layers:map(this.layers,([f,l])=>[f===ThemeFilter.EVERYWHERE?null:[f.getStartHeight(),f.getStopHeight(),f.isFeather()],l.index]),
                 discrete:map(this.discrete,([l,value])=>[l.index,value])};
         }
+        compiledId(world) {
+            if (!this.compiled.has(world)) this.compiled.set(world,__lease(call("compileTheme",world,this.definition()),5));
+            return this.compiled.get(world)();
+        }
         apply(tile,x,y) {
             const [world,anchor]=dimensionIds.get(tile.d);
-            if (!this.compiled.has(world)) this.compiled.set(world,__lease(call("compileTheme",world,this.definition()),5));
-            call("applyCompiledTheme",world,anchor,this.compiled.get(world)(),tile.x*128+local(x),tile.y*128+local(y));
+            call("applyCompiledTheme",world,anchor,this.compiledId(world),tile.x*128+local(x),tile.y*128+local(y));
         }
         static restore(data) {
             if (!data) return null;
@@ -143,7 +146,24 @@ globalThis.__themes=function(call,Terrain,HashMap,ArrayList,wrapLayer,dimensionI
         }
     }
     class TileFactory {}
-    class AbstractTileFactory extends TileFactory {}
+    class AbstractTileFactory extends TileFactory {
+        getTile(x,y) {
+            // QuickJS has weak references but no SoftReference. Keep recent
+            // tiles warm and preserve identity while callers hold older tiles.
+            this.refs ??= new Map();
+            this.recent ??= new Map();
+            const key=(x|0)+","+(y|0);
+            let tile=this.refs.get(key)?.deref();
+            if (!tile) {
+                tile=this.createTile(x,y);
+                this.refs.set(key,new WeakRef(tile));
+            }
+            this.recent.delete(key);
+            this.recent.set(key,tile);
+            if (this.recent.size>64) this.recent.delete(this.recent.keys().next().value);
+            return tile;
+        }
+    }
     class HeightMapTileFactory extends AbstractTileFactory {
         constructor(seed,map,min,max,lava,theme) {
             super();
@@ -198,6 +218,12 @@ globalThis.__themes=function(call,Terrain,HashMap,ArrayList,wrapLayer,dimensionI
             return new Rectangle(x,y,((r.x+r.width-1)>>7)-x+1,((r.y+r.height-1)>>7)-y+1);
         }
         isTilePresent(x,y) { return this.getExtent()?.contains(x,y) ?? true; }
+        createTile(x,y) {
+            const world=this.world ?? call("tileRegistry");
+            const theme=this.getTheme();
+            return newTile(world,x,y,this.min,this.max,this.getHeightMap().nativeId(),
+                theme.compiledId(world),theme.getWaterHeight(),this.lava);
+        }
         applyTheme(tile,x,y) { this.getTheme().apply(tile,x,y); }
         flush() {
             if (!this.theme) return;
@@ -224,7 +250,7 @@ globalThis.__themes=function(call,Terrain,HashMap,ArrayList,wrapLayer,dimensionI
         if (!factories.has(d)) {
             const info=invoke("factoryInfo");
             factories.set(d,info && Object.assign(Object.create(HeightMapTileFactory.prototype),
-                info,{seed:BigInt(info.seed),invoke}));
+                info,{seed:BigInt(info.seed),invoke,world:dimensionIds.get(d)[0]}));
         }
         return factories.get(d);
     }

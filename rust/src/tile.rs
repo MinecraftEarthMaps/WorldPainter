@@ -231,6 +231,13 @@ impl Tile {
         self.layers.insert(layer, data);
         Ok(())
     }
+    /// Translate project-local keys together, including when IDs are swapped.
+    pub fn remap_layers(&mut self, mapping: &BTreeMap<Layer, Layer>) {
+        self.layers = std::mem::take(&mut self.layers)
+            .into_iter()
+            .map(|(key, data)| (mapping.get(&key).copied().unwrap_or(key), data))
+            .collect();
+    }
     pub fn clear_layer(&mut self, layer: Layer) {
         self.layers.remove(&layer);
     }

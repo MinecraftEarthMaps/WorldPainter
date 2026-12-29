@@ -19,6 +19,7 @@ use wp_slope::{
 #[derive(Default)]
 pub struct Host {
     worlds: Vec<World2>,
+    detached: tiles::Detached,
     compiled_themes: Vec<Option<(usize, wp_slope::world_io::import_theme::DimensionTheme)>>,
     themes: std::collections::BTreeMap<
         (usize, Anchor),
@@ -246,6 +247,10 @@ impl Host {
         )
     }
     pub fn release(&mut self, id: usize, kind: u8) {
+        if kind == 6 {
+            self.detached.release(id);
+            return;
+        }
         if kind == 5 {
             if let Some(slot) = self.compiled_themes.get_mut(id) {
                 *slot = None;
@@ -830,10 +835,15 @@ impl Host {
                 let wi = index(&a[1])?;
                 let key = self.bind_layer(wi, index(&a[3])?)?;
                 let w = self.worlds.get_mut(wi).ok_or("unknown world")?;
-                let added = w.apply_combined(
+                let detached = a[2]
+                    .get("detached")
+                    .map(|id| self.detached.get(index(id)?, wi))
+                    .transpose()?;
+                let added = w.apply_combined_to(
                     &serde_json::from_value(a[2].clone())?,
                     key,
                     serde_json::from_value(a[4].clone())?,
+                    detached,
                 )?;
                 Ok(Value::Array(
                     added
@@ -1093,6 +1103,8 @@ impl Host {
                 self.configs.push(bytes);
                 Ok(result)
             }
+            "tileRegistry" => self.tile_registry(),
+            "newTile" => self.new_tile(&a),
             "compileTheme" => {
                 let wi = index(&a[1])?;
                 let (settings, keys) = self.theme_members(wi, &a[2])?;
@@ -1111,11 +1123,15 @@ impl Host {
                     .ok_or("unknown compiled theme")?;
                 let x: i32 = serde_json::from_value(a[4].clone())?;
                 let y: i32 = serde_json::from_value(a[5].clone())?;
-                let d = &mut self.worlds[wi]
-                    .dimensions
-                    .get_mut(&anchor)
-                    .ok_or("unknown dimension")?
-                    .dimension;
+                let d = if let Some(id) = a[2].get("detached") {
+                    self.detached.get(index(id)?, wi)?
+                } else {
+                    &mut self.worlds[wi]
+                        .dimensions
+                        .get_mut(&anchor)
+                        .ok_or("unknown dimension")?
+                        .dimension
+                };
                 if let Some((tile, u, v)) = d.at_mut(x, y) {
                     theme.apply(tile, u, v);
                 }
@@ -1240,6 +1256,9 @@ impl Host {
             "dimension" => {
                 let wi = index(&a[1])?;
                 let method = string(&a[3])?;
+                if matches!(method, "addTile" | "removeTile") {
+                    return self.move_tile(wi, serde_json::from_value(a[2].clone())?, method, &a);
+                }
                 if method.starts_with("factory") {
                     return self.factory_method(
                         wi,
@@ -1276,14 +1295,50 @@ impl Host {
                     None
                 };
                 let mut additional = vec![];
-                if matches!(method, "tileLayers" | "setCustomLayers") {
-                    let slot = if method == "tileLayers" { 6 } else { 4 };
+                if matches!(method, "tileLayers" | "tileClearCell" | "setCustomLayers") {
+                    let slot = if method == "setCustomLayers" { 4 } else { 6 };
                     for item in a[slot].as_array().into_iter().flatten() {
                         additional.push(self.bind_layer(wi, index(item)?)?);
                     }
                 }
                 let world = self.worlds.get_mut(wi).ok_or("unknown world")?;
                 let anchor: Anchor = serde_json::from_value(a[2].clone())?;
+                let detached = a[2].get("detached").map(index).transpose()?;
+                if method == "tileClearCell" {
+                    let d = if let Some(id) = detached {
+                        self.detached.get(id, wi)?
+                    } else {
+                        &mut world
+                            .dimensions
+                            .get_mut(&anchor)
+                            .ok_or("unknown dimension")?
+                            .dimension
+                    };
+                    let x = serde_json::from_value(a[4].clone())?;
+                    let y = serde_json::from_value(a[5].clone())?;
+                    let (tile, u, v) = d.at_mut(x, y).ok_or("missing tile")?;
+                    let keys: Vec<_> = tile.layers().filter(|l| !additional.contains(l)).collect();
+                    for l in keys {
+                        tile.clear_layer_at(l, u, v);
+                    }
+                    return Ok(Value::Null);
+                }
+                if let Some(id) = detached {
+                    let d = self.detached.get(id, wi)?;
+                    match method {
+                        "exists" => return Ok(json!(true)),
+                        "getMinHeight" => return Ok(json!(d.build_limits().0)),
+                        "getMaxHeight" => return Ok(json!(d.build_limits().1)),
+                        "getLayersAt" | "tileLayers" => {}
+                        _ => {
+                            return if let Some(layer) = layer {
+                                super::dimension::layer(d, layer, method, &a)
+                            } else {
+                                super::dimension::cell(d, method, &a)
+                            }
+                        }
+                    }
+                }
                 match method {
                     "applyTheme" => {
                         let x: i32 = serde_json::from_value(a[4].clone())?;
@@ -1337,11 +1392,15 @@ impl Host {
                         return Ok(Value::Null);
                     }
                     "getLayersAt" | "tileLayers" | "getAllLayers" | "getCustomLayers" => {
-                        let d = &world
-                            .dimensions
-                            .get(&anchor)
-                            .ok_or("unknown dimension")?
-                            .dimension;
+                        let d = if let Some(id) = detached {
+                            &*self.detached.get(id, wi)?
+                        } else {
+                            &world
+                                .dimensions
+                                .get(&anchor)
+                                .ok_or("unknown dimension")?
+                                .dimension
+                        };
                         let mut point = None;
                         let keys = if method == "getCustomLayers" {
                             world.script_palette(
@@ -1558,3 +1617,6 @@ mod combined;
 
 #[path = "themes.rs"]
 mod themes;
+
+#[path = "tiles.rs"]
+mod tiles;

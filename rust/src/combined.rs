@@ -395,15 +395,30 @@ impl World2 {
         key: Layer,
         selection: Option<Vec<(i32, i32)>>,
     ) -> Result<Vec<Layer>> {
+        self.apply_combined_to(anchor, key, selection, None)
+    }
+
+    pub fn apply_combined_to(
+        &mut self,
+        anchor: &crate::world_io::Anchor,
+        key: Layer,
+        selection: Option<Vec<(i32, i32)>>,
+        detached: Option<&mut Dimension>,
+    ) -> Result<Vec<Layer>> {
         let h = self.script_layer_handle(key);
         if self.stream.class_name(h) != Some(CLASS) {
             return Err("expected CombinedLayer".into());
         }
-        let d = &self
-            .dimensions
-            .get(anchor)
-            .ok_or("missing dimension")?
-            .dimension;
+        let d = match detached.as_deref() {
+            Some(d) => d,
+            None => {
+                &self
+                    .dimensions
+                    .get(anchor)
+                    .ok_or("missing dimension")?
+                    .dimension
+            }
+        };
         let positions = selection.unwrap_or_else(|| d.ordered_tiles());
         if !positions
             .iter()
@@ -417,7 +432,16 @@ impl World2 {
             .iter()
             .map(|(id, &(l, _))| (l, layer_hash(id)))
             .collect::<BTreeMap<_, _>>();
-        let d = &mut self.dimensions.get_mut(anchor).unwrap().dimension;
+        let d = match detached {
+            Some(d) => d,
+            None => {
+                &mut self
+                    .dimensions
+                    .get_mut(anchor)
+                    .ok_or("missing dimension")?
+                    .dimension
+            }
+        };
         Ok(rule.apply_dimension(key, d, &positions, &mut Random::unseeded(), |k| hashes[k]))
     }
 }
