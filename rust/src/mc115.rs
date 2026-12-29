@@ -117,3 +117,224 @@ pub(crate) fn dimension(key: &str, settings: &str, seed: i64) -> Value {
     };
     nbt!({"type":key,"generator":{"type":"minecraft:noise","settings":settings,"seed":seed,"biome_source":source}})
 }
+
+// SuperflatPreset.toMinecraft1_15_2 uses Minecraft1_17Biomes.BIOME_NAMES,
+// including names which were subsequently merged or renamed in 1.18.
+fn biome_name(id: i32) -> &'static str {
+    match id {
+        0 => "minecraft:ocean",
+        1 => "minecraft:plains",
+        2 => "minecraft:desert",
+        3 => "minecraft:mountains",
+        4 => "minecraft:forest",
+        5 => "minecraft:taiga",
+        6 => "minecraft:swamp",
+        7 => "minecraft:river",
+        8 => "minecraft:nether_wastes",
+        9 => "minecraft:the_end",
+        10 => "minecraft:frozen_ocean",
+        11 => "minecraft:frozen_river",
+        12 => "minecraft:snowy_tundra",
+        13 => "minecraft:snowy_mountains",
+        14 => "minecraft:mushroom_fields",
+        15 => "minecraft:mushroom_field_shore",
+        16 => "minecraft:beach",
+        17 => "minecraft:desert_hills",
+        18 => "minecraft:wooded_hills",
+        19 => "minecraft:taiga_hills",
+        20 => "minecraft:mountain_edge",
+        21 => "minecraft:jungle",
+        22 => "minecraft:jungle_hills",
+        23 => "minecraft:jungle_edge",
+        24 => "minecraft:deep_ocean",
+        25 => "minecraft:stone_shore",
+        26 => "minecraft:snowy_beach",
+        27 => "minecraft:birch_forest",
+        28 => "minecraft:birch_forest_hills",
+        29 => "minecraft:dark_forest",
+        30 => "minecraft:snowy_taiga",
+        31 => "minecraft:snowy_taiga_hills",
+        32 => "minecraft:giant_tree_taiga",
+        33 => "minecraft:giant_tree_taiga_hills",
+        34 => "minecraft:wooded_mountains",
+        35 => "minecraft:savanna",
+        36 => "minecraft:savanna_plateau",
+        37 => "minecraft:badlands",
+        38 => "minecraft:wooded_badlands_plateau",
+        39 => "minecraft:badlands_plateau",
+        40 => "minecraft:small_end_islands",
+        41 => "minecraft:end_midlands",
+        42 => "minecraft:end_highlands",
+        43 => "minecraft:end_barrens",
+        44 => "minecraft:warm_ocean",
+        45 => "minecraft:lukewarm_ocean",
+        46 => "minecraft:cold_ocean",
+        47 => "minecraft:deep_warm_ocean",
+        48 => "minecraft:deep_lukewarm_ocean",
+        49 => "minecraft:deep_cold_ocean",
+        50 => "minecraft:deep_frozen_ocean",
+        127 => "minecraft:the_void",
+        129 => "minecraft:sunflower_plains",
+        130 => "minecraft:desert_lakes",
+        131 => "minecraft:gravelly_mountains",
+        132 => "minecraft:flower_forest",
+        133 => "minecraft:taiga_mountains",
+        134 => "minecraft:swamp_hills",
+        140 => "minecraft:ice_spikes",
+        149 => "minecraft:modified_jungle",
+        151 => "minecraft:modified_jungle_edge",
+        155 => "minecraft:tall_birch_forest",
+        156 => "minecraft:tall_birch_hills",
+        157 => "minecraft:dark_forest_hills",
+        158 => "minecraft:snowy_taiga_mountains",
+        160 => "minecraft:giant_spruce_taiga",
+        161 => "minecraft:giant_spruce_taiga_hills",
+        162 => "minecraft:modified_gravelly_mountains",
+        163 => "minecraft:shattered_savanna",
+        164 => "minecraft:shattered_savanna_plateau",
+        165 => "minecraft:eroded_badlands",
+        166 => "minecraft:modified_wooded_badlands_plateau",
+        167 => "minecraft:modified_badlands_plateau",
+        168 => "minecraft:bamboo_jungle",
+        169 => "minecraft:bamboo_jungle_hills",
+        170 => "minecraft:soul_sand_valley",
+        171 => "minecraft:crimson_forest",
+        172 => "minecraft:warped_forest",
+        173 => "minecraft:basalt_deltas",
+        174 => "minecraft:dripstone_caves",
+        175 => "minecraft:lush_caves",
+        _ => "minecraft:plains",
+    }
+}
+
+use crate::{
+    object_stream::{Handle, Stream},
+    world_io::{ProjectDimension, World2},
+};
+
+fn flat_options(s: &Stream, preset: Handle, flat: Value, endless: bool) -> Result<Value> {
+    // Reuse the border layer calculation and the common Superflat default.
+    let Value::Compound(mut dim) = flat else {
+        return Err("invalid flat dimension".into());
+    };
+    let Some(Value::Compound(mut generator)) = dim.remove("generator") else {
+        return Err("invalid flat generator".into());
+    };
+    let Some(Value::Compound(mut options)) = generator.remove("settings") else {
+        return Err("missing flat settings".into());
+    };
+    let mut structures = HashMap::new();
+    if endless {
+        if options.get("features") == Some(&Value::Byte(1)) {
+            for name in [
+                "mineshaft",
+                "biome_1",
+                "dungeon",
+                "decoration",
+                "oceanmonument",
+            ] {
+                structures.insert(name.to_owned(), Value::Compound(HashMap::new()));
+            }
+        }
+    } else {
+        let biome = s
+            .string_field(preset, "biomeName")
+            .unwrap_or_else(|| biome_name(s.int(preset, "biome", 1)));
+        options.insert("biome".into(), Value::String(biome.to_owned()));
+        for (key, map) in s.entries(s.reference(preset, "structuresMap"))? {
+            let name = s
+                .text(key)
+                .ok_or("invalid structure name")?
+                .to_ascii_lowercase();
+            let mut params = HashMap::new();
+            for (k, v) in s.entries(map)? {
+                params.insert(
+                    s.text(k).ok_or("invalid structure key")?.to_owned(),
+                    Value::String(s.text(v).ok_or("invalid structure value")?.to_owned()),
+                );
+            }
+            structures.insert(name, Value::Compound(params));
+        }
+    }
+    options.remove("features");
+    options.remove("lakes");
+    options.insert("structures".into(), Value::Compound(structures));
+    if let Some(Value::List(layers)) = options.get_mut("layers") {
+        for layer in layers {
+            if let Value::Compound(fields) = layer {
+                if let Some(Value::Int(n)) = fields.remove("height") {
+                    fields.insert("height".into(), Value::Short(n as i16));
+                }
+            }
+        }
+    }
+    Ok(Value::Compound(options))
+}
+
+// Java115Level stores one overworld generator in the root Data compound.
+pub(crate) fn level_settings(
+    data: &mut HashMap<String, Value>,
+    w: &World2,
+    surface: &ProjectDimension,
+) -> Result<()> {
+    let s = &w.stream;
+    let generator = s.reference(surface.source, "generator");
+    let settings = s.reference(generator, "settings");
+    let key = "minecraft:overworld";
+    let border = surface.dimension.border.endless_dimension(
+        key,
+        &surface.dimension,
+        s.roof_type(surface.source),
+    );
+    let kind = if border.is_some() {
+        "FLAT"
+    } else {
+        s.string_field(generator, "type").unwrap_or("DEFAULT")
+    };
+    let seed = if border.is_some() {
+        surface.minecraft_seed
+    } else {
+        s.number(generator, "seed")
+            .unwrap_or(surface.minecraft_seed)
+    };
+    data.remove("WorldGenSettings");
+    data.insert("RandomSeed".into(), Value::Long(seed));
+    data.insert(
+        "MapFeatures".into(),
+        Value::Byte(s.int(w.source, "mapFeatures", 1) as i8),
+    );
+    let (name, version) = match kind {
+        "DEFAULT" | "NETHER" | "END" => ("default", Some(1)),
+        "LARGE_BIOMES" => ("largeBiomes", Some(0)),
+        "AMPLIFIED" => ("amplified", Some(0)),
+        "FLAT" => {
+            let endless = border.is_some();
+            let flat = match border {
+                Some(value) => value,
+                None => crate::border::preset(s, generator, key)?,
+            };
+            data.insert(
+                "generatorOptions".into(),
+                flat_options(s, settings, flat, endless)?,
+            );
+            ("flat", None)
+        }
+        "CUSTOM" => {
+            if settings != Handle::default() {
+                data.insert("generatorOptions".into(), s.nbt(settings)?);
+            }
+            (
+                s.string_field(generator, "name")
+                    .ok_or("missing custom generator name")?,
+                None,
+            )
+        }
+        "UNKNOWN" => return Ok(()),
+        other => return Err(format!("unsupported generator {other} for Java 1.15").into()),
+    };
+    data.insert("generatorName".into(), Value::String(name.into()));
+    if let Some(n) = version {
+        data.insert("generatorVersion".into(), Value::Int(n));
+    }
+    Ok(())
+}

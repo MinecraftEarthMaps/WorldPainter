@@ -31,6 +31,8 @@ impl World2 {
             .string_field(s.reference(self.source, "platform"), "id")
             .unwrap_or("unknown");
         Ok(match platform {
+            // DefaultPlugin retains the original 1.13 id for the 1.15-1.16 platform.
+            "org.pepsoft.anvil.1.13" => 2230,
             "org.pepsoft.anvil.1.17" => 2724,
             "org.pepsoft.anvil.1.18" => 2860,
             "org.pepsoft.anvil.1.19" => 3105,
@@ -125,6 +127,13 @@ impl World2 {
             Value::Long(s.number(border, "sizeLerpTime").unwrap_or(0)),
         );
         let seed = surface.minecraft_seed;
+        if surface.dimension.build_limits().1 == 256 {
+            data.remove("MapHeight");
+        }
+        if version == 2230 {
+            crate::mc115::level_settings(data, self, surface)?;
+            return Ok(root);
+        }
         let mut dims = std::collections::HashMap::new();
         for (id, key, preset) in [
             (0, "minecraft:overworld", "minecraft:overworld"),
@@ -254,7 +263,9 @@ impl World2 {
         let s = &self.stream;
         let h = project.source;
         let mut factory = WorldPainterChunkFactory::new(d);
-        factory.supports_population = self.export_version()? >= 2860;
+        let version = self.export_version()?;
+        factory.supports_population = version >= 2860;
+        factory.column_biomes = version == 2230;
         factory.top_relative = s.string_field(h, "topLayerAnchor") == Some("TERRAIN");
         factory.subsurface_relative = s.string_field(h, "subsurfaceLayerAnchor") == Some("TERRAIN");
         let mut palette = NamedPalette::new(d.seed());

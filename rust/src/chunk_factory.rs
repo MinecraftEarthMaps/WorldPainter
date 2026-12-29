@@ -138,6 +138,7 @@ pub struct WorldPainterChunkFactory<'a> {
     pub top_relative: bool,
     pub subsurface_relative: bool,
     pub supports_population: bool,
+    pub(crate) column_biomes: bool,
     pub max_height: i32,
     cane: PerlinNoise,
     pub(crate) exporters: Vec<Box<dyn FirstPassLayerExporter + 'a>>,
@@ -156,6 +157,7 @@ impl<'a> WorldPainterChunkFactory<'a> {
             top_relative: false,
             subsurface_relative: false,
             supports_population: false,
+            column_biomes: false,
             max_height: dimension.build_limits().1,
             cane: PerlinNoise::new(dimension.seed().wrapping_add(127411424)),
             exporters: vec![],
@@ -178,6 +180,24 @@ impl<'a> WorldPainterChunkFactory<'a> {
         };
         let x0 = c.x * 16;
         let y0 = c.z * 16;
+        // The 1.15 platform requests 2D samples, but MC115AnvilChunk
+        // implements only set3DBiome. BiomeUtils fills the vertical column
+        // on every write, leaving the final (3,3) sample in each 4x4 cell.
+        if self.column_biomes {
+            for x in 0..4 {
+                for z in 0..4 {
+                    let (a, b) = (x0 + x * 4 + 3, y0 + z * 4 + 3);
+                    let id = match d.value(tile::BIOME, a, b) {
+                        255 => d.auto_biome(a, b, default),
+                        v => v,
+                    };
+                    for cells in &mut c.biomes {
+                        cells[(x + 4 * z) as usize] = id;
+                    }
+                }
+            }
+            return;
+        }
         // WorldPainterChunkFactory samples the first 4x4 square for the
         // underground transition and rounds towards zero in units of four.
         let split = d.underground_biome.map(|_| {
