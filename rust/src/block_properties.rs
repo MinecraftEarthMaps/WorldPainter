@@ -25,6 +25,7 @@ pub struct Properties {
     pub natural: bool,
     pub watery: bool,
     pub contains_water: bool,
+    pub water: bool,
     pub any_water: bool,
     pub lava: bool,
     /// Material.hasProperty uses the definition, even for states omitting a value.
@@ -157,7 +158,8 @@ impl Properties {
         };
         p.contains_water =
             p.watery || has("waterlogged=true") || (name == "water" && zero_or_absent("level="));
-        p.any_water = p.contains_water || name == "water";
+        p.water = name == "water";
+        p.any_water = p.contains_water || p.water;
         p.lava = name == "lava";
         p.zero_layers = zero_or_absent("layers=");
         p.snowy = p.snowy.map(|_| has("snowy=true"));

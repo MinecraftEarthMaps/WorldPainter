@@ -58,7 +58,16 @@ pub trait TerrainPalette {
     ) -> Result<Vec<Option<MaterialId>>> {
         self.surface_object(point, water_depth)
     }
-    fn submerged(&mut self, id: MaterialId) -> Option<MaterialId>;
+    fn submerged(&mut self, id: MaterialId) -> Result<Option<MaterialId>> {
+        let info = self.properties(id);
+        if info.contains_water {
+            Ok(Some(id))
+        } else if info.waterloggable {
+            self.with_property(id, "waterlogged", "true").map(Some)
+        } else {
+            Ok(None)
+        }
+    }
     fn pattern_height(&self, _terrain: Terrain) -> Option<i32> {
         None
     }
@@ -134,17 +143,16 @@ impl Chunk {
         y: i32,
         object: &[Option<MaterialId>],
         palette: &mut dyn TerrainPalette,
-    ) {
+    ) -> Result<()> {
         if y < self.min || i64::from(y) + object.len() as i64 >= i64::from(self.max) {
-            return;
+            return Ok(());
         }
-        let water = palette.materials().water;
         let col = &mut self.columns[idx];
         for (dy, block) in object.iter().enumerate() {
             if let Some(id) = *block {
                 let existing = &mut col[(y - self.min) as usize + dy];
-                if *existing == water {
-                    if let Some(submerged) = palette.submerged(id) {
+                if palette.properties(*existing).water {
+                    if let Some(submerged) = palette.submerged(id)? {
                         *existing = submerged;
                     }
                 } else {
@@ -152,6 +160,7 @@ impl Chunk {
                 }
             }
         }
+        Ok(())
     }
 }
 
@@ -434,7 +443,7 @@ impl<'a> WorldPainterChunkFactory<'a> {
             } else {
                 palette.surface_object_at_seed(d.seed(), point, (water - h).max(0))?
             };
-            chunk.render_object(idx, h + 1, &object, palette);
+            chunk.render_object(idx, h + 1, &object, palette)?;
         }
         if normal {
             chunk.heights[idx] = (h.max(water) + 1).min(max - 1);

@@ -491,21 +491,6 @@ impl TerrainPalette for NamedPalette {
             "grass_block" | "dirt" | "sand" | "red_sand" | "sugar_cane"
         )
     }
-    fn submerged(&mut self, id: MaterialId) -> Option<MaterialId> {
-        let s = self.state(id);
-        if matches!(
-            self.name(id),
-            "water" | "seagrass" | "tall_seagrass" | "kelp" | "kelp_plant"
-        ) || s.contains("waterlogged=true")
-        {
-            Some(id)
-        } else if s.contains("waterlogged=false") {
-            let wet = s.replace("waterlogged=false", "waterlogged=true");
-            self.intern(&wet).ok()
-        } else {
-            None
-        }
-    }
     fn surface_object(&mut self, p: Sample, depth: i32) -> Result<Vec<Option<MaterialId>>> {
         self.surface_object_at_seed(self.seed, p, depth)
     }
