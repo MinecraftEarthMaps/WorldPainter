@@ -21,6 +21,21 @@ use std::{
 mod heights;
 use heights::Heights;
 
+pub(crate) const HEIGHT_MAP_FACTORY: &str = "org.pepsoft.worldpainter.HeightMapTileFactory";
+
+pub(crate) fn factory_theme(s: &crate::object_stream::Stream, factory: Handle) -> Handle {
+    if s.int(
+        factory,
+        "org.pepsoft.worldpainter.HeightMapTileFactory#version",
+        0,
+    ) < 1
+    {
+        factory
+    } else {
+        s.reference(factory, "theme")
+    }
+}
+
 pub(crate) fn base_height(s: &crate::object_stream::Stream, factory: Handle) -> Option<f64> {
     Heights::load(s, s.reference(factory, "heightMap"), None).map(|map| map.range()[0])
 }
@@ -284,11 +299,7 @@ impl HeightMapTileFactory {
         let factory = s.reference(project.source, "tileFactory");
         // HeightMapTileFactory.readObject migrates version zero's inline
         // SimpleTheme fields, preferring ranges over the legacy table.
-        let theme = if s.int(factory, "version", 0) < 1 {
-            factory
-        } else {
-            s.reference(factory, "theme")
-        };
+        let theme = factory_theme(s, factory);
         // ScalingHelper constructs a new HeightMapTileFactory, which calls
         // setSeed on the scaled map (including every child) and its theme.
         let seed = s.number(factory, "seed").unwrap_or(0);

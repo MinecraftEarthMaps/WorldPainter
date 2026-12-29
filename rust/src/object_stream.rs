@@ -88,6 +88,20 @@ impl Stream {
             _ => None,
         }
     }
+    /// Follow the serialized superclass chain, validated by Parser::object.
+    pub(crate) fn instance_of(&self, h: Handle, name: &str) -> bool {
+        let Node::Object { class, .. } = self.node(h) else {
+            return false;
+        };
+        let mut current = *class;
+        while let Node::Descriptor(desc) = self.node(current) {
+            if desc.name == name {
+                return true;
+            }
+            current = desc.parent;
+        }
+        false
+    }
     pub fn text(&self, h: Handle) -> Option<&str> {
         let h = match self.node(h) {
             Node::Enum(_, v) => *v,
@@ -231,11 +245,14 @@ impl<R: Read> Parser<R> {
             for i in 0..desc.fields.len() {
                 let (kind, name) = self.descriptor(h)?.fields[i].clone();
                 let value = self.field(kind)?;
-                // Each class in the hierarchy migrates its own version independently.
-                // Preserve the declaring class even when a subclass hides this field.
-                if name.as_ref() == "version" {
-                    let owner = &self.descriptor(h)?.name;
-                    fields.insert(Arc::from(format!("{owner}#version")), value.clone());
+                // Java readObject sees fields declared by its own class. In
+                // particular NoiseTileFactory hides its parent's beaches flag.
+                let owner = &self.descriptor(h)?.name;
+                if name.as_ref() == "version"
+                    || (name.as_ref() == "beaches"
+                        && owner == "org.pepsoft.worldpainter.HeightMapTileFactory")
+                {
+                    fields.insert(Arc::from(format!("{owner}#{name}")), value.clone());
                 }
                 fields.insert(name, value);
             }

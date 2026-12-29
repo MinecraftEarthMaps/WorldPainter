@@ -40,9 +40,7 @@ impl Theme {
                     .unwrap_or(Terrain::BARE_GRASS)
             })
             .collect::<Vec<_>>();
-        let legacy = s
-            .class_name(h)
-            .is_some_and(|c| c.ends_with(".HeightMapTileFactory"));
+        let legacy = s.instance_of(h, HEIGHT_MAP_FACTORY);
         if terrain.len() != n || legacy {
             let ranges = s
                 .entries(s.reference(h, "terrainRanges"))?
@@ -158,7 +156,15 @@ impl Theme {
             terrain,
             levels,
             water: s.int(h, "waterHeight", 62),
-            beaches: s.int(h, "beaches", 0) != 0,
+            beaches: if legacy {
+                s.int(
+                    h,
+                    "org.pepsoft.worldpainter.HeightMapTileFactory#beaches",
+                    0,
+                ) != 0
+            } else {
+                s.int(h, "beaches", 0) != 0
+            },
             noise: (s.int(h, "randomise", 0) != 0).then(|| PerlinNoise::new(seed)),
         }))
     }
