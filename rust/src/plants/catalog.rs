@@ -141,7 +141,35 @@ impl Variant {
         };
         Self { face, kelp_age }
     }
-    pub(super) fn state(&self, name: &str, growth: i32, z: i32) -> String {
+    pub(super) fn material(
+        &self,
+        p: &mut NamedPalette,
+        name: &str,
+        growth: i32,
+        z: i32,
+    ) -> Result<MaterialId> {
+        // DoubleHighPlant.getMaterial uses the generic upper block on numbered platforms.
+        if p.numbered()
+            && z == 1
+            && matches!(
+                name,
+                "tall_grass"
+                    | "large_fern"
+                    | "sunflower"
+                    | "lilac"
+                    | "rose_bush"
+                    | "peony"
+                    | "tall_seagrass"
+                    | "small_dripleaf"
+                    | "pitcher_crop"
+                    | "pitcher_plant"
+            )
+        {
+            return p.legacy_material(175, 8);
+        }
+        p.intern(&self.state(name, growth, z))
+    }
+    fn state(&self, name: &str, growth: i32, z: i32) -> String {
         let face = self.face;
         let len = height(name, growth);
         let age = growth - 1;
@@ -218,10 +246,9 @@ impl Variant {
         let len = height(name, growth);
         let mut blocks = Vec::with_capacity(len as usize);
         for z in 0..len {
-            let state = self.state(name, growth, z);
             blocks.push(Block {
                 pos: [0, 0, z],
-                material: p.intern(&state)?,
+                material: self.material(p, name, growth, z)?,
                 choices: vec![],
             });
         }

@@ -4,7 +4,7 @@ mod catalog;
 mod foundation;
 use crate::{
     anvil::Result,
-    chunk_factory::TerrainPalette,
+    chunk_factory::{MaterialId, TerrainPalette},
     dimension::Dimension,
     export::{Region, SecondPassLayerExporter, Stage},
     materials::NamedPalette,
@@ -19,6 +19,19 @@ use crate::{
     world_io::World2,
 };
 use foundation::{foundation, Category};
+
+/// Terrain.getSurfaceObject uses the same realised plants as PlantLayer.
+/// The chunk factory only needs the single vertical column.
+pub(crate) fn surface(
+    p: &mut NamedPalette,
+    name: &str,
+    growth: i32,
+) -> Result<Vec<Option<MaterialId>>> {
+    let variant = catalog::Variant::pick(name);
+    (0..catalog::height(name, growth))
+        .map(|z| variant.material(p, name, growth, z).map(Some))
+        .collect()
+}
 
 struct Choice {
     name: &'static str,
@@ -221,7 +234,7 @@ impl PlantLayer {
                     );
                 }
                 if kind == Category::Aquatic && {
-                    let bottom = w.p.intern(&variant.state(name, growth, 0))?;
+                    let bottom = variant.material(w.p, name, growth, 0)?;
                     !w.p.properties(bottom).waterloggable
                 } {
                     let available = water - h;

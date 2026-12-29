@@ -313,23 +313,7 @@ impl NamedPalette {
         "stone"
     }
     fn plant(&mut self, name: &str) -> Result<Vec<Option<MaterialId>>> {
-        if matches!(
-            name,
-            "tall_grass"
-                | "large_fern"
-                | "tall_seagrass"
-                | "sunflower"
-                | "lilac"
-                | "rose_bush"
-                | "peony"
-        ) {
-            Ok(vec![
-                Some(self.intern(&format!("{name}[half=lower]"))?),
-                Some(self.intern(&format!("{name}[half=upper]"))?),
-            ])
-        } else {
-            Ok(vec![Some(self.intern(name)?)])
-        }
+        crate::plants::surface(self, name, 1)
     }
 }
 
@@ -513,7 +497,7 @@ impl TerrainPalette for NamedPalette {
                     2000
                 });
                 if r < 3 {
-                    return Ok(vec![Some(self.intern("cactus[age=0]")?); r as usize + 1]);
+                    return crate::plants::surface(self, "cactus", r + 1);
                 }
                 if r < 6 {
                     return self.plant("dead_bush");
@@ -521,9 +505,9 @@ impl TerrainPalette for NamedPalette {
             }
             Terrain::MESA if depth == 0 && rng.bounded(500) < 3 => return self.plant("dead_bush"),
             Terrain::NETHERLIKE if depth == 0 && rng.bounded(150) == 0 => {
-                return self.plant("fire[age=0]")
+                return Ok(vec![Some(self.legacy_material(51, 0)?)])
             }
-            Terrain::SNOW if depth == 0 => return self.plant("snow[layers=1]"),
+            Terrain::SNOW if depth == 0 => return Ok(vec![Some(self.legacy_material(78, 0)?)]),
             Terrain::GRASS | Terrain::BEACHES => {
                 if p.terrain == Terrain::BEACHES && depth == 0 {
                     return Ok(vec![]);
@@ -549,10 +533,11 @@ impl TerrainPalette for NamedPalette {
                 let tall = self.field(seed, 31695680).sample(x, y, 1) > 0.;
                 if depth > 0 {
                     if tall && amount > 0.22391343 {
-                        let h = rng.bounded(depth.min(26)) as usize;
-                        let mut object = vec![Some(self.intern("kelp_plant")?); h];
-                        object.push(Some(self.intern("kelp[age=25]")?));
-                        return Ok(object);
+                        return crate::plants::surface(
+                            self,
+                            "kelp",
+                            rng.bounded(depth.min(26)) + 1,
+                        );
                     }
                     let pair = if tall {
                         rng.bounded(4) != 0
