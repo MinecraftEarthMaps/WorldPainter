@@ -112,8 +112,39 @@ impl World2 {
 fn cubic([a, b, c, d]: [f64; 4], t: f64) -> f64 {
     b + 0.5 * t * (c - a + t * (2. * a - 5. * b + 4. * c - d + t * (3. * (b - c) + d - a)))
 }
-// A scaled tile spans eight master samples per axis. Include a two-sample
-// apron for BicubicHeightMap's half-pixel offset and Catmull-Rom kernel.
+// BicubicHeightMap shifts by half a pixel towards zero. Keep the
+// fractional part in world coordinates, including across negative tile seams.
+#[derive(Clone, Copy)]
+struct Axis {
+    scaled: f32,
+    taps: [usize; 4],
+    delta: f64,
+}
+impl Axis {
+    fn tile(tile: i32) -> [Self; 128] {
+        let origin = tile * 8;
+        std::array::from_fn(|i| {
+            let scaled = (tile * 128 + i as i32) as f32 / 16.;
+            let shifted = if scaled == 0. {
+                0.
+            } else {
+                scaled - scaled.signum() / 2.
+            };
+            let floor = shifted.floor() as i32;
+            // getExtHeight takes float arguments even for integer taps.
+            let taps = std::array::from_fn(|k| {
+                let sample = (floor + k as i32 - 1) as f32 as i32;
+                (sample - origin + 2) as usize
+            });
+            Self {
+                scaled,
+                taps,
+                delta: (shifted - floor as f32) as f64,
+            }
+        })
+    }
+}
+// Eight master samples per tile plus the bicubic apron on both sides.
 struct Grid([[f64; 13]; 13]);
 impl Grid {
     fn new(x: i32, y: i32, f: impl Fn(i32, i32) -> f64) -> Self {
@@ -121,17 +152,13 @@ impl Grid {
             std::array::from_fn(|j| f(x + i as i32 - 2, y + j as i32 - 2))
         }))
     }
-    fn sample(&self, x: f32, y: f32) -> f64 {
-        let i = x.floor() as usize;
-        let j = y.floor() as usize;
-        let (dx, dy) = ((x - x.floor()) as f64, (y - y.floor()) as f64);
-        let a = &self.0;
-        let corners = [a[i][j], a[i + 1][j], a[i][j + 1], a[i + 1][j + 1]];
+    fn sample(&self, x: Axis, y: Axis) -> f64 {
+        let at = |i: usize, j: usize| self.0[x.taps[i]][y.taps[j]];
+        let corners = [at(1, 1), at(2, 1), at(1, 2), at(2, 2)];
         let low = corners.into_iter().fold(f64::INFINITY, f64::min);
         let high = corners.into_iter().fold(f64::NEG_INFINITY, f64::max);
-        let rows =
-            std::array::from_fn(|k| cubic(std::array::from_fn(|l| a[i + k - 1][j + l - 1]), dy));
-        cubic(rows, dx).clamp(low, high)
+        let rows = std::array::from_fn(|i| cubic(std::array::from_fn(|j| at(i, j)), y.delta));
+        cubic(rows, x.delta).clamp(low, high)
     }
 }
 
@@ -148,6 +175,7 @@ impl Master {
             .cloned()
             .unwrap_or_else(|| Tile::new(tx, ty, min, max));
         let (x0, y0) = (tx * 8, ty * 8);
+        let (xs, ys) = (Axis::tile(tx), Axis::tile(ty));
         let heights = Grid::new(x0, y0, |x, y| {
             if let Some((tile, u, v)) = d.at(x, y) {
                 return tile.height(u, v) as f64;
@@ -187,8 +215,8 @@ impl Master {
                                 t.clear_layer_at(l, u, v);
                             }
                         }
-                        let x = (tx * 128 + u as i32) as f32 / 16.;
-                        let y = (ty * 128 + v as i32) as f32 / 16.;
+                        let x = xs[u].scaled;
+                        let y = ys[v].scaled;
                         let base = self
                             .factory
                             .height
@@ -204,18 +232,14 @@ impl Master {
                 let mut missing = 0;
                 for u in cx * 16..cx * 16 + 16 {
                     for v in cy * 16..cy * 16 + 16 {
-                        let x = (tx * 128 + u as i32) as f32 / 16.;
-                        let y = (ty * 128 + v as i32) as f32 / 16.;
+                        let x = xs[u].scaled;
+                        let y = ys[v].scaled;
                         // Java casts scaled coordinates towards zero for discrete samples.
                         let Some((src, i, j)) = d.at(x as i32, y as i32) else {
                             missing += 1;
                             continue;
                         };
-                        let local = |v: f32, origin: i32| {
-                            let offset = if v == 0. { 0. } else { v.signum() * 0.5 };
-                            (v - offset - origin as f32 + 2.).clamp(1., 10.)
-                        };
-                        let (a, b) = (local(x, x0), local(y, y0));
+                        let (a, b) = (xs[u], ys[v]);
                         let h = heights.sample(a, b) as f32;
                         t.set_height(u, v, h);
                         t.set_water_level(u, v, src.water_level(i, j));
