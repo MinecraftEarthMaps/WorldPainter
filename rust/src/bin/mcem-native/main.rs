@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Single-region vanilla MC Earth Maps raster exporter. All y indices start at -64.
+mod light;
 mod trees;
 use fastnbt::{nbt, LongArray, Value};
 use flate2::{
@@ -266,7 +267,7 @@ impl Map {
             palette,
         })
     }
-    fn chunk(&self, x: usize, z: usize) -> Result<Vec<u8>> {
+    fn chunk(&self, x: usize, z: usize, sky: &[[u8; H]]) -> Result<Vec<u8>> {
         let start = z * 16 * N + x * 16;
         let cols: [&Column; 256] =
             std::array::from_fn(|i| &self.columns[start + i / 16 * N + i % 16]);
@@ -280,16 +281,34 @@ impl Map {
         }
         let biomes = packed(cells.repeat(4), 1, biome)?;
         let mut sections = Vec::new();
+        let mut ticks = Vec::new();
         for sy in 0..24 {
             let blocks = packed(
                 (0..4096).map(|j| cols[j % 256][sy * 16 + j / 256]),
                 4,
                 |i| Ok(self.palette[i as usize].clone()),
             )?;
-            sections.push(nbt!({"Y":(sy as i8-4),"block_states":blocks,"biomes":biomes.clone()}));
+
+            for (j, col) in cols.iter().enumerate() {
+                let i = start + j / 16 * N + j % 16;
+                for h in sy * 16..sy * 16 + 16 {
+                    if col[h] != WATER {
+                        continue;
+                    }
+                    let mut exposed = false;
+                    neighbors(i, h, |p, y| {
+                        if y <= h && self.columns[p][y] == AIR {
+                            exposed = true
+                        }
+                    });
+                    if exposed {
+                        ticks.push(nbt!({"i":"minecraft:water","x":(i%N) as i32,"y":h as i32-64,"z":(i/N) as i32,"t":((i*31+h)%30+1) as i32,"p":0}));
+                    }
+                }
+            }
+            sections.push(nbt!({"Y":(sy as i8-4),"block_states":blocks,"biomes":biomes.clone(),"SkyLight":light::section(sky,start,sy)}));
         }
-        // Ask Minecraft to compute lighting across the final chunk boundaries.
-        let tag = nbt!({"DataVersion":2860,"xPos":x as i32,"zPos":z as i32,"yPos":-4,"Status":"full","isLightOn":0i8,"LastUpdate":0i64,"InhabitedTime":0i64,"Heightmaps":{},"block_entities":[],"fluid_ticks":[],"sections":sections});
+        let tag = nbt!({"DataVersion":2860,"xPos":x as i32,"zPos":z as i32,"yPos":-4,"Status":"full","isLightOn":1i8,"LastUpdate":0i64,"InhabitedTime":0i64,"Heightmaps":{},"block_entities":[],"fluid_ticks":ticks,"sections":sections});
         let mut zip = ZlibEncoder::new(Vec::new(), Compression::default());
         zip.write_all(&fastnbt::to_bytes(&tag)?)?;
         Ok(zip.finish()?)
@@ -298,8 +317,9 @@ impl Map {
         let ms = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as i64;
         let region = out.join("region");
         fs::create_dir_all(&region)?;
+        let sky = self.skylight();
         anvil::region(&region, N, 0, 0, (ms / 1000) as u32, |x, z| {
-            self.chunk(x, z)
+            self.chunk(x, z, &sky)
         })?;
         let mut zip = GzEncoder::new(File::create(out.join("level.dat"))?, Compression::default());
         let y = self.columns[N * N / 2 + N / 2]

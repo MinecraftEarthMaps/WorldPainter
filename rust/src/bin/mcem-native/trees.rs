@@ -31,7 +31,7 @@ fn xyz(v: &Value) -> Result<[i32; 3]> {
     };
     Ok([number(x)?, number(y)?, number(z)?])
 }
-fn name(v: &Value) -> &str {
+pub(super) fn name(v: &Value) -> &str {
     if let Value::Compound(m) = v {
         if let Some(Value::String(n)) = m.get("Name") {
             return n;
