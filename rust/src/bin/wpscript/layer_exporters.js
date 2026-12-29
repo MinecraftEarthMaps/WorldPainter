@@ -87,7 +87,7 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
     }
     const first=["first"], second=["second"], incidental=["second","incidental"];
     const carve=()=>fixedSet(CARVE), features=()=>fixedSet(ADD_FEATURES), both=()=>EnumSet.of(CARVE,ADD_FEATURES);
-    bind("Resources","exporters.ResourcesExporter",AbstractLayerExporter,first);
+    const Resources=bind("Resources","exporters.ResourcesExporter",AbstractLayerExporter,first,null,false,initResources);
     bind("Void","exporters.VoidExporter",AbstractLayerExporter,second,carve);
     for (const key of ["Frost","River","Annotations"])
         bind(key,"exporters."+key+"Exporter",AbstractLayerExporter,second,features);
@@ -117,8 +117,8 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
                 exporter.noiseOffset=settings.getRange();
             }
         });
-    bind(types.get(layers+"pockets.UndergroundPocketsLayer"),"pockets.UndergroundPocketsLayerExporter",
-        AbstractLayerExporter,first,null,true);
+    const Pockets=bind(types.get(layers+"pockets.UndergroundPocketsLayer"),"pockets.UndergroundPocketsLayerExporter",
+        AbstractLayerExporter,first,null,true,initPockets);
     const cave=bind(null,"tunnel.TunnelLayerExporter",tunnelBase,second,both,true);
     const floating=bind(null,"tunnel.FloatingLayerExporter",tunnelBase,["first","second"],features,true);
     Tunnel.prototype.getExporterType=function() {return this.getLayerMode()===Tunnel.LayerMode.CAVE ? cave : floating;};
@@ -243,4 +243,110 @@ globalThis.__layerExporterBindings=function({types,enumType,fixedSet,EnumSet,Mat
             }
         }
     });
+
+    const resourceField=__resourceField, pocketField=__pocketField, pocketBackground=__pocketBackground;
+    delete globalThis.__resourceField;
+    delete globalThis.__pocketField;
+    delete globalThis.__pocketBackground;
+
+    // The tile determines the world coordinates even when a supplied chunk
+    // has been translated. Both exporters skip Void and protect steep slopes.
+    function columns(exporter,tile,chunk,minimum,visit) {
+        const {dimension:d,layer}=exporter, steep=d.isCoverSteepTerrain();
+        const ox=(chunk.getxPos()&7)<<4, oy=(chunk.getzPos()&7)<<4;
+        const tx=tile.getX()<<7, ty=tile.getY()<<7, empty=builtins.get("Void");
+        for (let i=0;i<16;i++) for (let j=0;j<16;j++) {
+            const u=ox+i,v=oy+j;
+            if (tile.getBitLayerValue(empty,u,v)) continue;
+            const strength=Math.max(minimum,tile.getLayerValue(layer,u,v));
+            if (strength<=0) continue;
+            if (strength>15) throw new RangeError("ArrayIndexOutOfBoundsException: "+strength);
+            const x=tx|u,y=ty|v,h=tile.getIntHeight(u,v);
+            let top=h-d.getTopLayerDepth(x,y,h);
+            if (steep) top=Math.min(top,d.getIntHeightAt(x-1,y,2147483647),d.getIntHeightAt(x+1,y,2147483647),
+                d.getIntHeightAt(x,y-1,2147483647),d.getIntHeightAt(x,y+1,2147483647));
+            visit(i,j,x,y,h,top,strength);
+        }
+    }
+    const deepOres=new Map(["coal","copper","lapis","iron","gold","redstone","diamond","emerald"]
+        .map(key=>["minecraft:"+key+"_ore",Material["DEEPSLATE_"+key.toUpperCase()+"_ORE"]]));
+    function initResources(exporter) {
+        const {dimension:d,platform}=exporter;
+        const settings=exporter.settings ??= Resources.ResourcesExporterSettings.defaultSettings(
+            platform,d.getAnchor(),d.getMinHeight(),d.getMaxHeight());
+        const materials=Array.from(settings.getMaterials()).filter(m=>settings.getChance(m)>0);
+        const seed=BigInt(d.getSeed());
+        exporter.materials=materials;
+        exporter.field=resourceField(materials.map(m=>({
+            name:m.name,seed:BigInt.asIntN(64,seed+BigInt(settings.getSeedOffset(m))),
+            min:settings.getMinLevel(m),max:settings.getMaxLevel(m),chance:settings.getChance(m)
+        })));
+    }
+    Resources.prototype.render=function(tile,chunk,minHeightField) {
+        const limits=coverLimits(this), nether=this.dimension.getAnchor().dim===1;
+        columns(this,tile,chunk,this.settings.getMinimumLevel(),(i,j,x,y,h,top,strength)=>{
+            const min=minHeightField==null ? limits.bed : Math.floor(minHeightField.getHeight(x,y));
+            const hits=this.field(x,y,min,Math.min(top,limits.max-1),strength);
+            for (let k=0;k<hits.length;k+=2) {
+                const z=hits[k], material=this.materials[hits[k+1]], existing=chunk.getMaterial(i,z,j);
+                const deep=existing.name==="minecraft:deepslate" && deepOres.get(material.name);
+                chunk.setMaterial(i,z,j,deep || (nether && material.name==="minecraft:gold_ore" ? Material.NETHER_GOLD_ORE : material));
+            }
+        });
+    };
+    function initPockets(exporter) {
+        const l=exporter.layer;
+        exporter.offset=BigInt((l.getMaterial() ?? l.getTerrain()).hashCode());
+        exporter.frequency=l.getFrequency();
+        exporter.scale=l.getScale();
+    }
+    Pockets.prototype.render=function(tile,chunk,minHeightField) {
+        const {layer,dimension:d,platform}=this, seed=BigInt(d.getSeed());
+        const material=layer.getMaterial(),terrain=layer.getTerrain();
+        if (this.seed!==seed) {
+            this.field=pocketField(BigInt.asIntN(64,seed+this.offset),this.frequency,this.scale);
+            this.seed=seed;
+        }
+        // Pockets always leave the bottom block untouched, including on
+        // bottomless dimensions. A minimum-height field can only raise it.
+        const bottom=Math.max(coverLimits(this).min+1,layer.getMinLevel()), ceiling=layer.getMaxLevel();
+        columns(this,tile,chunk,0,(i,j,x,y,h,top,strength)=>{
+            const min=minHeightField==null ? bottom : Math.max(bottom,Math.floor(minHeightField.getHeight(x,y)));
+            for (const z of this.field(x,y,min,Math.min(top,ceiling),strength))
+                chunk.setMaterial(i,z,j,material ? material.getMaterial(seed,x,y,z) : terrain.getMaterial(platform,seed,x,y,z,h));
+        });
+    };
+    Pockets.createPreview=function(layer,width,height,scheme,subsurface,platform) {
+        const Image=types.get("java.awt.image.BufferedImage"), grey=arguments.length===3;
+        const image=new Image(width,height,grey ? Image.TYPE_BYTE_GRAY : Image.TYPE_INT_RGB);
+        let pixels;
+        if (grey) {
+            pixels=pocketBackground(layer.getFrequency(),layer.getScale(),width,height);
+        } else {
+            const sample=pocketField(0n,layer.getFrequency(),layer.getScale());
+            const material=layer.getMaterial(),terrain=layer.getTerrain();
+            pixels=new Int32Array(width*height);
+            for (let x=0;x<width;x++) {
+                // Java uses biasedThresholds[8], which corresponds to intensity 9.
+                const hits=sample(x,0,0,height-1,9);
+                let cursor=hits.length-1;
+                for (let z=0;z<height;z++) {
+                    const inside=hits[cursor]===z;
+                    if (inside) cursor--;
+                    const block=inside && material ? material.getMaterial(0n,x,0,z)
+                        : (inside ? terrain : subsurface).getMaterial(platform,0n,x,0,z,height-1);
+                    pixels[(height-1-z)*width+x]=scheme.getColour(block);
+                }
+            }
+        }
+        image.setRGB(0,0,width,height,pixels,0,width);
+        return image;
+    };
+    for (const type of [Resources,Pockets,Cover]) {
+        for (const suffix of ["",","+root+"HeightMap"])
+            type.prototype["render("+root+"Tile,org.pepsoft.minecraft.Chunk"+suffix+")"]=type.prototype.render;
+    }
+    const previewArgs=layers+"pockets.UndergroundPocketsLayer,int,int";
+    for (const suffix of ["",","+root+"ColourScheme,"+root+"Terrain,"+root+"Platform"])
+        Pockets["createPreview("+previewArgs+suffix+")"]=Pockets.createPreview;
 };

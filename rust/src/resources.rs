@@ -23,11 +23,45 @@ pub(crate) struct Settings {
 struct Deposit {
     normal: MaterialId,
     deep: MaterialId,
+    field: ResourceField,
+}
+
+/// Immutable per-material part of ResourcesExporter. Both entry points use
+/// the settings' iteration order, stopping at the first matching field.
+#[derive(Clone)]
+pub struct ResourceField {
     min: i32,
     max: i32,
     scale: f32,
     noise: PerlinNoise,
     threshold: [f32; 16],
+}
+impl ResourceField {
+    pub fn new(name: &str, seed: i64, min: i32, max: i32, chance: i32) -> Self {
+        Self {
+            min,
+            max,
+            scale: if matches!(name.trim_start_matches("minecraft:"), "dirt" | "gravel") {
+                16.411
+            } else {
+                4.099
+            },
+            noise: PerlinNoise::new(seed),
+            threshold: std::array::from_fn(|j| {
+                level_for_promillage(chance.wrapping_mul(j as i32) as f32 / 8.)
+            }),
+        }
+    }
+    #[inline]
+    pub fn contains(&self, x: i32, y: i32, z: i32, intensity: usize) -> bool {
+        let Some(&threshold) = self.threshold.get(intensity) else {
+            return false;
+        };
+        threshold <= 0.5
+            && z >= self.min
+            && z <= self.max
+            && self.noise.scaled(x, y, z, self.scale, self.scale) >= threshold
+    }
 }
 #[derive(Clone)]
 pub struct ResourcesExporter {
@@ -412,17 +446,13 @@ impl ResourcesExporter {
             deposits.push(Deposit {
                 normal,
                 deep,
-                min: row.min,
-                max: row.max,
-                scale: if matches!(name, "dirt" | "gravel") {
-                    16.411
-                } else {
-                    4.099
-                },
-                noise: PerlinNoise::new(d.seed().wrapping_add(row.offset)),
-                threshold: std::array::from_fn(|j| {
-                    level_for_promillage(row.chance.wrapping_mul(j as i32) as f32 / 8.)
-                }),
+                field: ResourceField::new(
+                    name,
+                    d.seed().wrapping_add(row.offset),
+                    row.min,
+                    row.max,
+                    row.chance,
+                ),
             });
         }
         Ok(Some(Self {
@@ -484,14 +514,7 @@ impl FirstPassLayerExporter for ResourcesExporter {
                 let min = bottoms[(x + 16 * z) as usize].max(chunk.min);
                 for y in (min..=top).rev() {
                     for deposit in &self.deposits {
-                        if deposit.threshold[intensity] > 0.5 || y < deposit.min || y > deposit.max
-                        {
-                            continue;
-                        }
-                        let scale = deposit.scale;
-                        if deposit.noise.scaled(wx, wy, y, scale, scale)
-                            >= deposit.threshold[intensity]
-                        {
+                        if deposit.field.contains(wx, wy, y, intensity) {
                             let block = &mut column[(y - chunk.min) as usize];
                             let replacement =
                                 palette.stored(if palette.properties(*block).deepslate {

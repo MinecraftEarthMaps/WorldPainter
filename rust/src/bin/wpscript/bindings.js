@@ -82,6 +82,8 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         }
         return terrainIcons.get(key);
     }
+    const terrainHash=__terrainHash;
+    delete globalThis.__terrainHash;
     const terrainValues = call("terrainCatalog").trimEnd().split("\n").map((line,ordinal) => {
         const [key,label,biome,pick,description] = line.split("\t");
         const index = key.startsWith("CUSTOM_") ? Number(key.slice(7))-1 : -1;
@@ -140,7 +142,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             return scheme.getColour(sample(platform,seed,x,y,z,height,integer));
         }
         return Object.freeze({
-            name: () => key, ordinal: () => ordinal, toString: () => label,
+            name: () => key, ordinal: () => ordinal, hashCode:()=>terrainHash(ordinal), toString: () => label,
             getMaterial:sample, getColour:colour, getSurfaceObject,
             getDescription:()=>description, getIcon, getScaledIcon,
             "getMaterial(org.pepsoft.worldpainter.Platform,long,int,int,int,int)":(...args)=>sample(...args,true),
@@ -1231,6 +1233,11 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         }
         return left.length-right.length;
     }
+    function javaStringHash(text) {
+        let hash=0;
+        for (let i=0;i<text.length;i++) hash=(Math.imul(31,hash)+text.charCodeAt(i))|0;
+        return hash;
+    }
     class Layer {
         getClass() { return this.constructor; }
         getName() { return this.name; }
@@ -1243,12 +1250,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         isExportableToFile() { return this.exportable ?? true; }
         toString() { return this.name; }
         equals(other) { return other instanceof Layer && other.getId()===this.getId(); }
-        hashCode() {
-            const id=this.getId();
-            let hash=0;
-            for (let i=0;i<id.length;i++) hash=(Math.imul(31,hash)+id.charCodeAt(i))|0;
-            return hash;
-        }
+        hashCode() { return javaStringHash(this.getId()); }
         compareTo(other) {
             const a=this.getExportIndex?.(), b=other.getExportIndex?.();
             if (a!=null || b!=null) return a==null ? 1 : b==null ? -1 : Math.sign(a-b);
@@ -3119,8 +3121,16 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             index|=0;
             if (index<0) throw new RangeError("Negative material index "+index);
             const block=index>>4, data=index&15, key=block+":"+data;
-            if (!numberedMaterials.has(key))
-                numberedMaterials.set(key,stateMaterial(call("legacyMaterial",block,data)));
+            if (!numberedMaterials.has(key)) {
+                let material=stateMaterial(call("legacyMaterial",block,data));
+                // Several legacy IDs can have the same modern identity.
+                // Numeric lookup must still return the original numbered block.
+                if (index<4096 && material.index!=null && material.index!==index) {
+                    material=new Material(material.name,material.properties);
+                    Object.defineProperties(material,{blockType:{value:block},data:{value:data}});
+                }
+                numberedMaterials.set(key,material);
+            }
             return numberedMaterials.get(key);
         }
         static get(name, properties, ...rest) {
@@ -3167,6 +3177,13 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         }
         isNotNamedOneOf(...names) { return !this.isNamedOneOf(...names); }
         equals(other) { return this === other; }
+        hashCode() {
+            let properties=0;
+            for (const [key,value] of Object.entries(this.properties))
+                properties=(properties+(javaStringHash(key)^javaStringHash(value)))|0;
+            const legacy=this.blockType===-1 ? 1 : this.blockType*17+this.data;
+            return (Math.imul(legacy,4099)+Math.imul(javaStringHash(this.name),37)+properties)|0;
+        }
         toString() {
             if (this.label != null) return this.label;
             const parts = Object.entries(this.properties).filter(([,v]) => v !== "false" && v !== "0")
@@ -3177,7 +3194,15 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     }
     for (const row of call("materialCatalog").trimEnd().split("\n")) {
         const [key,name,props,id,data,colour,label,legacyLabel] = row.split("\t");
-        const material = Material.get(name,parseProperties(props));
+        let material = Material.get(name,parseProperties(props));
+        if (Object.hasOwn(material,"blockType") && (material.blockType!==Number(id) || material.data!==Number(data))) {
+            // Java populates ALL_MATERIALS in ascending block/data order.
+            // The catalogue is alphabetical, so select the highest ID explicitly.
+            const previous=material;
+            material=new Material(name,previous.properties);
+            if ((Number(id)*16+Number(data))>(previous.blockType*16+previous.data))
+                materialCache.set(JSON.stringify([name,previous.properties]),material);
+        }
         Object.assign(material,{blockType:Number(id),data:Number(data),colour:Number(colour),label,legacyLabel});
         Material[key] = material;
         if (material.blockType >= 0) numberedMaterials.set(id+":"+data,material);
@@ -3519,6 +3544,9 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         }
     }
     fields(CaveSettings,["waterLevel","minimumLevel","maximumLevel","floodWithLava","leaveWater","surfaceBreaking"]);
+    function resourceMaterial(row) {
+        return row.legacy==null ? stateMaterial(row.state) : Material.getByCombinedIndex(row.legacy);
+    }
     class ResourceSettings extends ExporterSettings {
         constructor(data) { super("Resources",data); }
         isApplyEverywhere() { return this.data.minimum>0; }
@@ -3529,18 +3557,20 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             return new ResourceSettings({...this.data, rows:this.data.rows.map(row => ({...row}))});
         }
         getMaterials() {
+            if (this.keys) return this.keys;
             const settings=this;
             class Keys extends HashSet {
                 remove(material) {
                     if (!super.remove(material)) return false;
-                    settings.data.rows=settings.data.rows.filter(r=>stateMaterial(r.state)!==material);
+                    settings.data.rows=settings.data.rows.filter(r=>resourceMaterial(r)!==material);
                     settings.changed();
                     return true;
                 }
                 clear() { super.clear(); settings.data.rows=[]; settings.changed(); }
             }
-            const keys=new Keys(this.data.rows.map(r=>stateMaterial(r.state)));
+            const keys=new Keys(this.data.rows.map(resourceMaterial));
             keys.add=keys.addAll=()=>{throw new Error("UnsupportedOperationException");};
+            this.keys=keys;
             return keys;
         }
         setMinMaxHeight(oldMin,newMin,oldMax,newMax,transform) {
@@ -3560,7 +3590,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             this.changed();
         }
         row(material) {
-            const row = this.data.rows.find(r => stateMaterial(r.state)===material) ?? this.data.rows.find(r=>r.name===material.name);
+            const row = this.data.rows.find(r => resourceMaterial(r)===material);
             if (!row) throw new Error("Unknown resource material " + material.name);
             return row;
         }

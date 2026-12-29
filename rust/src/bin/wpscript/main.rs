@@ -28,6 +28,7 @@ mod nashorn;
 mod preview;
 mod save;
 mod script_paths;
+mod subsurface;
 mod volume;
 
 // Nashorn's Source distinguishes Reader input (ScriptingTool), File
@@ -237,6 +238,7 @@ fn run(args: Vec<String>, dir: String) -> Result<()> {
             }),
         )?;
         geometry::install(&globals)?;
+        subsurface::install(&globals)?;
         heights::install_noise(&globals, host.clone())?;
         let maps = host.clone();
         globals.set(

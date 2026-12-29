@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 #[derive(Deserialize)]
 struct Resource {
     state: String,
+    legacy: Option<u16>,
     min: i32,
     max: i32,
     chance: i32,
@@ -153,17 +154,30 @@ impl World2 {
                     let rows: Vec<Resource> = serde_json::from_value(value["rows"].clone())?;
                     let mut pairs = Vec::new();
                     for r in rows {
-                        let (name, properties) = r.state.split_once('[').unwrap_or((&r.state, ""));
-                        let properties = properties
-                            .trim_end_matches(']')
-                            .split(',')
-                            .filter_map(|pair| pair.split_once('='))
-                            .map(|(k, v)| (k.to_owned(), v.to_owned()))
-                            .collect();
-                        let key = s.material_node(&Material {
-                            name: name.into(),
-                            properties,
-                        });
+                        let key = if let Some(id) = r.legacy {
+                            // An identity-only Material would resolve to the canonical
+                            // number on read, potentially collapsing distinct map keys.
+                            s.object(
+                                "org.pepsoft.minecraft.Material",
+                                &[
+                                    ("blockType", Number((id >> 4).into())),
+                                    ("data", Number((id & 15).into())),
+                                ],
+                            )
+                        } else {
+                            let (name, properties) =
+                                r.state.split_once('[').unwrap_or((&r.state, ""));
+                            let properties = properties
+                                .trim_end_matches(']')
+                                .split(',')
+                                .filter_map(|pair| pair.split_once('='))
+                                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                                .collect();
+                            s.material_node(&Material {
+                                name: name.into(),
+                                properties,
+                            })
+                        };
                         let entry=s.object("org.pepsoft.worldpainter.layers.exporters.ResourcesExporter$ResourceSettings",&[
                             ("material",Ref(key)),("minLevel",Number(r.min.into())),("maxLevel",Number(r.max.into())),
                             ("chance",Number(r.chance.into())),("seedOffset",Number(r.offset.parse()?))]);
@@ -356,10 +370,28 @@ impl World2 {
 }
 
 pub(super) fn resource_data(minimum: u8, rows: Vec<resources::Settings>) -> Value {
-    let rows=rows.into_iter().map(|r|{
-        let state=if r.state.contains(':'){r.state}else{format!("minecraft:{}",r.state)};
-        let name=state.split('[').next().unwrap();
-        json!({"name":name,"state":state,"chance":r.chance,"offset":r.offset.to_string(),"min":r.min,"max":r.max})
-    }).collect::<Vec<_>>();
+    let rows = rows
+        .into_iter()
+        .map(|r| {
+            let state = if r.state.contains(':') {
+                r.state
+            } else {
+                format!("minecraft:{}", r.state)
+            };
+            let name = state.split('[').next().unwrap();
+            // Only carry an explicit legacy ID when named lookup would lose it.
+            let legacy = r.exact.filter(|&id| {
+                if crate::numbered::exact_identity(&state) == Some(id) {
+                    return false;
+                }
+                let numbered = crate::materials::legacy_state((id >> 4).into(), (id & 15).into());
+                numbered.trim_start_matches("minecraft:") == state.trim_start_matches("minecraft:")
+            });
+            json!({
+                "name": name, "state": state, "legacy": legacy, "chance": r.chance,
+                "offset": r.offset.to_string(), "min": r.min, "max": r.max
+            })
+        })
+        .collect::<Vec<_>>();
     json!({"minimum":minimum,"rows":rows})
 }
