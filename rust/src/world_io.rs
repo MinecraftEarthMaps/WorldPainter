@@ -245,6 +245,10 @@ fn read_dimension(
     };
     if anchor.role == "MASTER" {
         let theme = s.reference(s.reference(h, "tileFactory"), "theme");
+        let snow = s.reference(theme, "snowLayer");
+        if snow != Handle::default() {
+            layer(s, snow, layers)?;
+        }
         for (_, key) in s.entries(s.reference(theme, "layerMap"))? {
             layer(s, key, layers)?;
         }

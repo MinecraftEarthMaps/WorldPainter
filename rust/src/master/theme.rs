@@ -3,7 +3,11 @@
 use super::*;
 use crate::{object_stream::Node, random::Random, terrain::Terrain};
 
-pub(super) struct Theme {
+pub(super) enum Theme {
+    Simple(Simple),
+    Fancy(Box<fancy::Fancy>),
+}
+pub(super) struct Simple {
     min: i32,
     water: i32,
     beaches: bool,
@@ -21,6 +25,11 @@ impl Theme {
         pending: &mut BTreeSet<String>,
     ) -> Result<Self> {
         let s = &w.stream;
+        if s.class_name(h).is_some_and(|name| {
+            name.ends_with(".FancyTheme") || name.ends_with(".FancyPostGenerationTheme")
+        }) {
+            return Ok(Self::Fancy(Box::new(fancy::Fancy::load(w, h, seed)?)));
+        }
         let (min, max) = d.build_limits();
         let n = (max - min) as usize;
         let mut terrain = s
@@ -137,19 +146,30 @@ impl Theme {
             };
             levels.push((layer, values));
         }
-        Ok(Self {
+        Ok(Self::Simple(Simple {
             min,
             terrain,
             levels,
             water: s.int(h, "waterHeight", 62),
             beaches: s.int(h, "beaches", 0) != 0,
             noise: (s.int(h, "randomise", 0) != 0).then(|| PerlinNoise::new(seed)),
-        })
+        }))
     }
     pub fn contains(&self, l: Layer) -> bool {
-        self.levels.iter().any(|(key, _)| *key == l)
+        match self {
+            Self::Simple(theme) => theme.levels.iter().any(|(key, _)| *key == l),
+            Self::Fancy(theme) => theme.contains(l),
+        }
     }
     pub fn apply(&self, t: &mut Tile, u: usize, v: usize, rng: &mut Random) {
+        match self {
+            Self::Simple(theme) => theme.apply(t, u, v, rng),
+            Self::Fancy(theme) => theme.apply(t, u, v),
+        }
+    }
+}
+impl Simple {
+    fn apply(&self, t: &mut Tile, u: usize, v: usize, rng: &mut Random) {
         let max = self.min + self.terrain.len() as i32 - 1;
         let z = t.int_height(u, v).clamp(self.min, max);
         t.set_water_level(u, v, self.water);

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! ScalingHelper and FlatteningDimension for WorldPainter's 1:16 master dimension.
+mod fancy;
 mod theme;
 use crate::{
     anvil::Result,
