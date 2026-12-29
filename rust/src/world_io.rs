@@ -37,6 +37,13 @@ pub struct World2 {
     pub stream: Stream,
 }
 impl Stream {
+    pub(crate) fn roof_type(&self, h: Handle) -> Option<&str> {
+        if self.int(h, "wpVersion", 0) < 5 && self.int(h, "darkLevel", 0) != 0 {
+            Some("BEDROCK")
+        } else {
+            self.string_field(h, "roofType")
+        }
+    }
     pub(crate) fn string_field(&self, h: Handle, name: &str) -> Option<&str> {
         self.text(self.reference(h, name))
     }
@@ -137,7 +144,13 @@ pub(crate) fn layer(s: &Stream, h: Handle, layers: &mut Layers) -> Result<Layer>
     Ok(key)
 }
 
-fn read_tile(s: &Stream, h: Handle, d: &mut Dimension, layers: &mut Layers) -> Result<()> {
+fn read_tile(
+    s: &Stream,
+    h: Handle,
+    dimension: Handle,
+    d: &mut Dimension,
+    layers: &mut Layers,
+) -> Result<()> {
     let (min, max) = d.build_limits();
     let x = s.int(h, "x", 0);
     let y = s.int(h, "y", 0);
@@ -187,7 +200,15 @@ fn read_tile(s: &Stream, h: Handle, d: &mut Dimension, layers: &mut Layers) -> R
         let Node::PrimitiveArray(b'B', data) = s.node(value) else {
             return Err("expected layer bytes".into());
         };
-        tile.load_layer(layer(s, key, layers)?, data.clone())?;
+        let l = layer(s, key, layers)?;
+        if l == BIOME
+            && s.int(dimension, "wpVersion", 0) < 1
+            && s.int(dimension, "biomesConverted", 0) == 0
+        {
+            tile.load_layer(l, data.iter().flat_map(|&b| [b & 15, b >> 4]).collect())?;
+        } else {
+            tile.load_layer(l, data.clone())?;
+        }
     }
     for (key, value) in s.entries(s.reference(h, "bitLayerData"))? {
         let mut data = s.array(value, "bits", b'J')?.to_vec();
@@ -205,11 +226,22 @@ fn read_dimension(
     layers: &mut Layers,
 ) -> Result<(Anchor, ProjectDimension)> {
     let a = s.reference(h, "anchor");
-    let anchor = Anchor {
-        dim: s.int(a, "dim", s.int(h, "dim", 0)),
-        role: s.string_field(a, "role").unwrap_or("DETAIL").into(),
-        invert: s.int(a, "invert", 0) != 0,
-        id: s.int(a, "id", 0),
+    let version = s.int(h, "wpVersion", 0);
+    let legacy = s.int(h, "dim", 0);
+    let anchor = if version < 6 && a == Handle::default() {
+        Anchor {
+            dim: if legacy < 0 { !legacy } else { legacy },
+            role: "DETAIL".into(),
+            invert: legacy < 0,
+            id: 0,
+        }
+    } else {
+        Anchor {
+            dim: s.int(a, "dim", legacy),
+            role: s.string_field(a, "role").unwrap_or("DETAIL").into(),
+            invert: s.int(a, "invert", 0) != 0,
+            id: s.int(a, "id", 0),
+        }
     };
     if anchor.role == "MASTER" {
         let theme = s.reference(s.reference(h, "tileFactory"), "theme");
@@ -224,7 +256,10 @@ fn read_dimension(
         _ => return Err("unknown realm".into()),
     };
     let min = s.int(h, "minHeight", 0);
-    let max = s.int(h, "maxHeight", 128);
+    let max = match s.int(h, "maxHeight", 128) {
+        0 if version < 1 => 128,
+        n => n,
+    };
     if !(1..=65536).contains(&(i64::from(max) - i64::from(min))) {
         return Err("invalid dimension height".into());
     }
@@ -233,6 +268,10 @@ fn read_dimension(
     d.border = crate::border::Border::load(s, h)?;
     d.top_layer.minimum = s.int(h, "topLayerMinDepth", 3);
     d.top_layer.variation = s.int(h, "topLayerVariation", 4);
+    if version < 1 && d.top_layer.minimum == 0 {
+        d.top_layer.minimum = 3;
+        d.top_layer.variation = 4;
+    }
     d.top_layer.cover_steep_terrain = s.int(h, "coverSteepTerrain", 1) != 0;
     d.bottomless = s.int(h, "bottomless", 0) != 0;
     d.populate = s.int(h, "populate", 0) != 0;
@@ -255,7 +294,7 @@ fn read_dimension(
         );
     }
     for (_, tile) in s.entries(s.reference(h, "tiles"))? {
-        read_tile(s, tile, &mut d, layers)?;
+        read_tile(s, tile, h, &mut d, layers)?;
     }
     Ok((
         anchor,
@@ -382,7 +421,7 @@ impl World2 {
                 {
                     return Err("duplicate region tile".into());
                 }
-                read_tile(&s, tile, &mut d.dimension, &mut layers)?;
+                read_tile(&s, tile, h, &mut d.dimension, &mut layers)?;
             }
             for (terrain, material) in s.custom_terrains(source) {
                 d.dimension
@@ -395,6 +434,21 @@ impl World2 {
         if dimensions.is_empty() {
             return Err("world has no dimensions".into());
         }
+        let version = s.int(source, "wpVersion", 0);
+        if version < 1 {
+            let surface = Anchor {
+                dim: 0,
+                role: "DETAIL".into(),
+                id: 0,
+                invert: false,
+            };
+            if let Some(project) = dimensions.get_mut(&surface) {
+                migrate_biomes(&s, source, &mut project.dimension)?;
+            }
+        }
+        if version < 13 {
+            migrate_floating_floors(&s, &mut dimensions)?;
+        }
         crate::combined::register_children(&s, &mut layers)?;
         Ok(Self {
             name,
@@ -405,4 +459,63 @@ impl World2 {
             stream: s,
         })
     }
+}
+
+// World2.readObject. In the old custom biome mode an absent tile buffer was
+// zero-filled. Preserve it only when at least one tile had stored biome data.
+fn migrate_biomes(s: &Stream, w: Handle, d: &mut Dimension) -> Result<()> {
+    let algorithm = s.int(w, "biomeAlgorithm", 0);
+    if algorithm == 7 || !d.has_layer(BIOME) {
+        return Ok(());
+    }
+    let custom = (algorithm == 6 || s.int(w, "customBiomes", 0) != 0)
+        && (algorithm == -1 || s.int(w, "allowMerging", 0) != 0);
+    let coords = d.tiles().map(|t| (t.x, t.y)).collect::<Vec<_>>();
+    for (x, y) in coords {
+        let t = d.ensure_tile(x, y);
+        if !custom {
+            t.clear_layer(BIOME);
+        } else if !t.layers().any(|l| l == BIOME) {
+            t.load_layer(BIOME, vec![0; AREA])?;
+        }
+    }
+    Ok(())
+}
+
+// Before World2 version 13 floating and cave floors shared the same role.
+// The owning detail dimension's TunnelLayer disambiguates the floor id.
+fn migrate_floating_floors(
+    s: &Stream,
+    dims: &mut BTreeMap<Anchor, ProjectDimension>,
+) -> Result<()> {
+    let mut moves = Vec::new();
+    for anchor in dims.keys().filter(|a| a.role == "CAVE_FLOOR") {
+        let parent = Anchor {
+            role: "DETAIL".into(),
+            id: 0,
+            ..anchor.clone()
+        };
+        let Some(detail) = dims.get(&parent) else {
+            continue;
+        };
+        if s.list(s.reference(detail.source, "customLayers"))?
+            .into_iter()
+            .any(|l| {
+                s.class_name(l) == Some("org.pepsoft.worldpainter.layers.tunnel.TunnelLayer")
+                    && s.string_field(l, "mode") == Some("FLOATING")
+                    && s.number(s.reference(l, "floorDimensionId"), "value")
+                        == Some(anchor.id as i64)
+            })
+        {
+            moves.push(anchor.clone());
+        }
+    }
+    for mut a in moves {
+        let floor = dims.remove(&a).unwrap();
+        a.role = "FLOATING_FLOOR".into();
+        if dims.insert(a, floor).is_some() {
+            return Err("duplicate floating floor".into());
+        }
+    }
+    Ok(())
 }

@@ -42,11 +42,15 @@ impl Border {
             _ => return Err("unknown border type".into()),
         };
         let size = if kind.is_some() && !endless {
-            s.int(h, "borderSize", 2).max(0)
+            match s.int(h, "borderSize", 2) {
+                0 if s.int(h, "wpVersion", 0) < 1 => 2,
+                n => n.max(0),
+            }
         } else {
             0
         };
         let wall = match s.string_field(h, "wallType") {
+            _ if s.int(h, "wpVersion", 0) < 5 && s.int(h, "bedrockWall", 0) != 0 => Some("bedrock"),
             Some("BEDROCK") => Some("bedrock"),
             Some("BARIER" | "BARRIER") => Some("barrier"),
             _ => None,

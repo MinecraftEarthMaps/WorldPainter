@@ -130,7 +130,7 @@ impl World2 {
                 if let Some(flat) = project.dimension.border.endless_dimension(
                     key,
                     &project.dimension,
-                    s.string_field(project.source, "roofType"),
+                    s.roof_type(project.source),
                 ) {
                     dims.insert(key.to_owned(), flat);
                     continue;
@@ -250,7 +250,7 @@ impl World2 {
         for layer in self.first_layers(d, h, &mut palette, options.skips(Step::Resources))? {
             factory.add_exporter(layer);
         }
-        factory.roof = match s.string_field(h, "roofType") {
+        factory.roof = match s.roof_type(h) {
             Some("BEDROCK") => Some(palette.intern("bedrock")?),
             Some("BARIER") => Some(palette.intern("barrier")?),
             _ => None,
