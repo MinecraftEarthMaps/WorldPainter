@@ -125,7 +125,7 @@ pub struct WorldPainterChunkFactory<'a> {
     pub supports_population: bool,
     pub max_height: i32,
     cane: PerlinNoise,
-    exporters: Vec<Box<dyn FirstPassLayerExporter + 'a>>,
+    pub(crate) exporters: Vec<Box<dyn FirstPassLayerExporter + 'a>>,
 }
 
 pub fn sugar_cane_field(noise: &PerlinNoise, x: i32, y: i32) -> bool {

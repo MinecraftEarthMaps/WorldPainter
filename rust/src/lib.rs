@@ -43,6 +43,7 @@ pub mod anvil;
 pub mod random;
 
 pub mod block_properties;
+pub mod border;
 pub mod ceiling;
 pub mod chunk_factory;
 pub mod combined;

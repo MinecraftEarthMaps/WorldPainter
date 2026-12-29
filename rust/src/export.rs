@@ -7,7 +7,7 @@ use crate::{
     materials::NamedPalette,
 };
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     path::Path,
 };
 
@@ -90,18 +90,28 @@ pub struct ExportStats {
 }
 
 pub fn regions(d: &Dimension, selection: Option<&HashSet<Coordinates>>) -> Vec<Coordinates> {
-    region_order(d, None, selection)
+    let edges = crate::border::Edges::new(d, selection.is_none());
+    region_order(d, None, selection, &edges, &edges.walls(d))
 }
 fn region_order(
     d: &Dimension,
     ceiling: Option<&Dimension>,
     selection: Option<&HashSet<Coordinates>>,
+    edges: &crate::border::Edges,
+    walls: &BTreeSet<Coordinates>,
 ) -> Vec<Coordinates> {
     let mut regions = d
         .tiles()
         .chain(ceiling.into_iter().flat_map(|c| c.tiles()))
         .filter(|t| selection.is_none_or(|s| s.contains(&(t.x, t.y))))
         .map(|t| (t.x >> 2, t.y >> 2))
+        .chain(
+            edges
+                .tiles
+                .iter()
+                .chain(walls)
+                .map(|&(x, y)| (x >> 2, y >> 2)),
+        )
         .collect::<HashSet<_>>()
         .into_iter()
         .collect::<Vec<_>>();
@@ -157,7 +167,9 @@ pub fn export_with_ceiling(
         margin = margin.max(c.layers.iter().map(|l| l.margin()).max().unwrap_or(1));
     }
     let upper = ceiling.as_ref().map(|c| c.factory.dimension);
-    for (rx, rz) in region_order(factory.dimension, upper, selection) {
+    let edges = crate::border::Edges::new(factory.dimension, selection.is_none());
+    let walls = edges.walls(factory.dimension);
+    for (rx, rz) in region_order(factory.dimension, upper, selection, &edges, &walls) {
         let mut region = Region {
             coords: (rx, rz),
             chunks: BTreeMap::new(),
@@ -177,12 +189,21 @@ pub fn export_with_ceiling(
         let z0 = oz.saturating_sub(margin);
         let x1 = (ox + 31).saturating_add(margin);
         let z1 = (oz + 31).saturating_add(margin);
-        for tile in std::iter::once(factory.dimension)
+        let extra = |set: &BTreeSet<Coordinates>| {
+            set.range((x0 >> 3, i32::MIN)..=(x1 >> 3, i32::MAX))
+                .copied()
+                .filter(|&(_, y)| (z0 >> 3..=z1 >> 3).contains(&y))
+                .collect::<Vec<_>>()
+        };
+        for (a, b) in std::iter::once(factory.dimension)
             .chain(upper)
             .flat_map(|d| d.tiles_in([x0 >> 3, z0 >> 3], [x1 >> 3, z1 >> 3]))
+            .map(|t| (t.x, t.y))
+            .chain(extra(&edges.tiles))
+            .chain(extra(&walls))
         {
-            let (tx, tz) = (tile.x * 8, tile.y * 8);
-            if selection.is_some_and(|s| !s.contains(&(tile.x, tile.y))) {
+            let (tx, tz) = (a * 8, b * 8);
+            if selection.is_some_and(|s| !s.contains(&(a, b))) {
                 continue;
             }
             for x in x0.max(tx)..=x1.min(tx + 7) {
@@ -194,7 +215,11 @@ pub fn export_with_ceiling(
         candidates.sort_unstable();
         candidates.dedup();
         for &(x, z) in &candidates {
-            if let Some(chunk) = factory.create_chunk(x, z, palette)? {
+            let chunk = match factory.create_chunk(x, z, palette)? {
+                Some(c) => Some(c),
+                None => edges.create(factory, x, z, palette)?,
+            };
+            if let Some(chunk) = chunk {
                 if region.owns(x, z) {
                     stats.chunks += 1;
                     stats.land_area += u64::from(chunk.land_area);

@@ -52,6 +52,7 @@ impl TopLayer {
 #[derive(Clone)]
 pub struct Dimension {
     pub realm: Realm,
+    pub border: crate::border::Border,
     pub top_layer: TopLayer,
     pub bottomless: bool,
     pub populate: bool,
@@ -68,6 +69,7 @@ impl Dimension {
         assert!((1..=65536).contains(&(i64::from(max) - i64::from(min))));
         Self {
             realm,
+            border: Default::default(),
             seed,
             min,
             max,

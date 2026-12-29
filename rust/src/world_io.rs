@@ -220,6 +220,7 @@ fn read_dimension(
     }
     let seed = s.number(h, "seed").unwrap_or(0);
     let mut d = Dimension::new(realm, seed, min, max);
+    d.border = crate::border::Border::load(s, h)?;
     d.top_layer.minimum = s.int(h, "topLayerMinDepth", 3);
     d.top_layer.variation = s.int(h, "topLayerVariation", 4);
     d.top_layer.cover_steep_terrain = s.int(h, "coverSteepTerrain", 1) != 0;

@@ -6,7 +6,7 @@ use crate::{
     export::{export_with_ceiling, ExportStats},
     materials::NamedPalette,
     mc118::AnvilWriter,
-    object_stream::{Field, Handle},
+    object_stream::Field,
     world_io::{ProjectDimension, World2},
 };
 use fastnbt::{nbt, Value};
@@ -238,10 +238,8 @@ impl World2 {
                 } else {
                     None
                 };
-            for field in ["border", "wallType"] {
-                if s.reference(h, field) != Handle::default() {
-                    pending.insert(format!("dimension {} {field}", a.dim));
-                }
+            if surface.border.endless {
+                pending.insert(format!("dimension {} endless border generator", a.dim));
             }
             for (id, (_, key)) in &self.layers {
                 if !matches!(
