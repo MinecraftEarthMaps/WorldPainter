@@ -398,15 +398,8 @@ impl World2 {
         let mut second_pass =
             self.feature_layers(d, h, &mut palette, options.skips(Step::Caves))?;
         if !options.skips(Step::Caves) {
-            let (first, tunnels) = crate::tunnel::load(
-                self,
-                anchor,
-                d,
-                &mut palette,
-                pending,
-                used,
-                options.skips(Step::Resources),
-            )?;
+            let (first, tunnels) =
+                crate::tunnel::load(self, anchor, d, &mut palette, pending, used, options)?;
             for layer in first {
                 factory.add_exporter(layer);
             }

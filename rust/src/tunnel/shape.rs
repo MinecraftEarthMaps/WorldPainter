@@ -104,7 +104,7 @@ pub(super) struct Shape {
     roof: Level,
     edge: Edge,
     floating: bool,
-    pub custom: Option<Dimension>,
+    pub custom: Option<Arc<Dimension>>,
     pub top_relative: bool,
     pub sub_relative: bool,
 }
@@ -123,7 +123,7 @@ impl Shape {
         d: &Dimension,
         layer: Layer,
         h: Handle,
-        custom: Option<&ProjectDimension>,
+        custom: Option<(Handle, Arc<Dimension>)>,
         floating: bool,
     ) -> Result<Self> {
         let s = &w.stream;
@@ -154,7 +154,7 @@ impl Shape {
                 }
             }
         };
-        let src = custom.map(|c| c.source).unwrap_or_default();
+        let src = custom.as_ref().map(|c| c.0).unwrap_or_default();
         Ok(Self {
             layer,
             index: s.number(s.reference(h, "index"), "value").map(|v| v as i32),
@@ -163,7 +163,7 @@ impl Shape {
             roof,
             edge,
             floating,
-            custom: custom.map(|c| c.dimension.clone()),
+            custom: custom.map(|c| c.1),
             top_relative: s.string_field(src, "topLayerAnchor") == Some("TERRAIN"),
             sub_relative: s.string_field(src, "subsurfaceLayerAnchor") == Some("TERRAIN"),
         })

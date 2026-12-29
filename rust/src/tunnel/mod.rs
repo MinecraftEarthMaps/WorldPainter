@@ -16,10 +16,13 @@ use crate::{
     object_stream::{Handle, Stream},
     random::Random,
     tile::{Layer, Tile, BIOME, FLOOD_WITH_LAVA, VOID},
-    world_io::{Anchor, ProjectDimension, World2},
+    world_io::{Anchor, World2},
 };
 use shape::{Column, Shape};
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashSet},
+    sync::Arc,
+};
 type First = Vec<Box<dyn FirstPassLayerExporter>>;
 type Second = Vec<Box<dyn SecondPassLayerExporter>>;
 struct Tunnel {
@@ -57,14 +60,16 @@ pub(crate) fn load(
     p: &mut NamedPalette,
     pending: &mut BTreeSet<String>,
     used: &mut BTreeSet<Anchor>,
-    skip_resources: bool,
+    options: &crate::export_settings::WorldExportSettings,
 ) -> Result<(First, Second)> {
     Loader {
         w,
         p,
         pending,
         used,
-        skip_resources,
+        skip_resources: options.skips(crate::export_settings::Step::Resources),
+        selection: (!options.tiles.is_empty()).then_some(&options.tiles),
+        floors: BTreeMap::new(),
         active: BTreeSet::new(),
     }
     .layers(anchor, d)
@@ -76,6 +81,8 @@ struct Loader<'a> {
     pending: &'a mut BTreeSet<String>,
     used: &'a mut BTreeSet<Anchor>,
     skip_resources: bool,
+    selection: Option<&'a HashSet<crate::export::Coordinates>>,
+    floors: BTreeMap<Anchor, Arc<Dimension>>,
     active: BTreeSet<Anchor>,
 }
 impl Loader<'_> {
@@ -134,16 +141,23 @@ impl Loader<'_> {
             };
             let decorations =
                 decoration::Decorations::load(w, d, h, custom.is_some(), self.p, self.pending)?;
-            let shape = Arc::new(Shape::load(
-                w,
-                d,
-                layer,
-                h,
-                custom.map(|(_, floor)| floor),
-                floating,
-            )?);
+            // setupDimensionForExport expands each floor once. Sibling layers
+            // must share the same probabilistic masks and terrain choices.
+            let prepared = if let Some((key, project)) = custom {
+                let floor = match self.floors.entry(key.clone()) {
+                    std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                    std::collections::btree_map::Entry::Vacant(entry) => entry.insert(Arc::new(
+                        w.expand_selected(&project.dimension, self.selection)?
+                            .into_owned(),
+                    )),
+                };
+                Some((project.source, Arc::clone(floor)))
+            } else {
+                None
+            };
+            let shape = Arc::new(Shape::load(w, d, layer, h, prepared, floating)?);
             let (mut floor_first, features) = if let Some((floor_anchor, project)) = custom {
-                let floor = &project.dimension;
+                let floor = shape.custom.as_deref().expect("prepared floor");
                 let mut first =
                     w.first_layers(floor, project.source, self.p, self.skip_resources)?;
                 let mut second = w.feature_layers(floor, project.source, self.p, false)?;
