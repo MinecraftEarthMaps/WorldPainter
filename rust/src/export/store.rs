@@ -11,14 +11,29 @@ use std::{
     io::{Read, Seek, SeekFrom, Write},
 };
 
-// Palette indices are local to the active dimension. Lighting is generated
-// from the final blocks, after deferred objects and their frost are applied.
+// NBT compounds require string keys. Store signed section numbers explicitly.
+#[derive(Serialize, Deserialize)]
+struct LightSection {
+    level: i32,
+    values: ByteArray,
+}
+
+fn sections(map: std::collections::HashMap<i32, ByteArray>) -> Vec<LightSection> {
+    map.into_iter()
+        .map(|(level, values)| LightSection { level, values })
+        .collect()
+}
+
+// Palette indices are local to the active dimension.
 #[derive(Serialize, Deserialize)]
 struct Record {
     min: i32,
     max: i32,
     blocks: ByteArray,
     heights: IntArray,
+    sky: Vec<LightSection>,
+    light: Vec<LightSection>,
+    light_on: i8,
     biomes: ByteArray,
     columns: ByteArray,
     populated: i8,
@@ -49,6 +64,9 @@ impl Record {
             min: c.min,
             max: c.max,
             blocks: ByteArray::new(blocks),
+            sky: sections(c.nbt.sky_light),
+            light: sections(c.nbt.block_light),
+            light_on: c.nbt.light_on as i8,
             heights: IntArray::new(c.heights.to_vec()),
             biomes: ByteArray::new(c.biomes.into_iter().flatten().map(|b| b as i8).collect()),
             columns: ByteArray::new(columns),
@@ -99,6 +117,13 @@ impl Record {
             water_area: self.water.try_into()?,
             nbt: crate::mc118::ChunkData {
                 column_ids,
+                sky_light: self.sky.into_iter().map(|s| (s.level, s.values)).collect(),
+                block_light: self
+                    .light
+                    .into_iter()
+                    .map(|s| (s.level, s.values))
+                    .collect(),
+                light_on: self.light_on != 0,
                 entities: self.entities,
                 block_entities: self.tiles,
                 fluid_ticks: self.ticks,
