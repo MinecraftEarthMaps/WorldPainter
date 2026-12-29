@@ -69,7 +69,9 @@ impl Stream {
                 }
                 [0, 2, 1].map(|i| self.int(xyz[i], "value", 0))
             }
-            "Bo2Object" | "Bo3Object" => self.point(self.reference(h, "dimensions")),
+            "Bo2Object" | "Bo3Object" | "MinecraftWorldObject" => {
+                self.point(self.reference(h, "dimensions"))
+            }
             _ => return Err(format!("unsupported WPObject class {class}").into()),
         };
         if size.iter().any(|&n| n <= 0) {
@@ -200,6 +202,28 @@ impl Object {
                         (data[i] & 15) as i64,
                     )?;
                     object.blocks.push(dense(i, id));
+                }
+            }
+            "MinecraftWorldObject" => {
+                // Blocks are nested [x][y][z]. Explicit air is part of the
+                // mask, only null entries exclude a block from placement.
+                object.offset = s.point(s.reference(h, "offset"));
+                let axis = |handle, length| match s.node(handle) {
+                    Node::Objects(values) if values.len() == length => Ok(values.as_slice()),
+                    _ => Err("invalid MinecraftWorldObject dimensions"),
+                };
+                for (x, &slice) in axis(s.reference(h, "blocks"), width)?.iter().enumerate() {
+                    for (y, &column) in axis(slice, length)?.iter().enumerate() {
+                        for (z, &entry) in axis(column, height)?.iter().enumerate() {
+                            if entry != Handle::default() {
+                                object.blocks.push(Block {
+                                    pos: [x as i32, y as i32, z as i32],
+                                    material: s.object_material(p, entry)?,
+                                    choices: Vec::new(),
+                                });
+                            }
+                        }
+                    }
                 }
             }
             "GenericObject" => {
