@@ -41,7 +41,8 @@ fn read(r: &Region, pos: Pos, sky: bool) -> u8 {
 }
 
 fn write(r: &mut Region, pos: Pos, sky: bool, value: u8) -> bool {
-    if read(r, pos, sky) == value {
+    let old = read(r, pos, sky);
+    if old == value {
         return false;
     }
     let (x, y, z) = pos;
@@ -52,17 +53,11 @@ fn write(r: &mut Region, pos: Pos, sky: bool, value: u8) -> bool {
         &mut c.nbt.block_light
     };
     let level = z >> 4;
-    if sky && !map.contains_key(&level) {
-        // Adding a higher section would implicitly darken every skipped
-        // section below it. Preserve those fully sunlit sections explicitly.
-        let start = map.keys().max().map_or(c.min >> 4, |k| k + 1);
-        for k in start..=level {
-            map.insert(k, ByteArray::new(vec![-1; 2048]));
-        }
-    }
+    // MC115 and MC118 initialise only the touched section to its previous
+    // implicit light. Gaps below a new highest skylight section become dark.
     let bytes = map
         .entry(level)
-        .or_insert_with(|| ByteArray::new(vec![0; 2048]));
+        .or_insert_with(|| ByteArray::new(vec![if sky && old == 15 { -1 } else { 0 }; 2048]));
     let (i, shift) = nibble(pos);
     bytes[i] = ((bytes[i] as u8 & !(15 << shift)) | (value << shift)) as i8;
     true
