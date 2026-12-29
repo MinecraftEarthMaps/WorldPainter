@@ -206,6 +206,9 @@ impl Object {
         // instance. Other air states can be part of the placement mask.
         let air = p.materials().air;
         let ignore_air = object.read_attributes(s, h, p)?;
+        // Scripts can modify Bo3Object's transient tile entity clones.
+        let has_tile_clones =
+            class == "Bo3Object" && s.reference(h, "tileEntities") != Handle::default();
         let version = s.int(h, "version", 0);
         if class == "Bo2Object" {
             object.migrate_bo2(s, h, version)?;
@@ -335,11 +338,11 @@ impl Object {
                                 s.int(alt, "chance", 0),
                             ));
                             let tile = s.reference(alt, "tileEntity");
-                            if tile != Handle::default() && seen.insert(tile) {
+                            if !has_tile_clones && tile != Handle::default() && seen.insert(tile) {
                                 object.tile_entity(s, tile, origin)?;
                             }
                         }
-                        if alternatives == Handle::default() {
+                        if !has_tile_clones && alternatives == Handle::default() {
                             object.tile_entity(s, s.reference(spec, "tileEntity"), origin)?;
                         }
                         let m = s.reference(spec, "material");

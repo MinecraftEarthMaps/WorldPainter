@@ -324,24 +324,46 @@ impl World2 {
 
 impl Stream {
     pub(super) fn object_entities(&mut self, obj: &GenericObject) -> (Handle, Handle) {
+        // Entity.fromNBT recognises legacy mob IDs. TileEntity.fromNBT also
+        // accepts the namespaced IDs and the older capitalised Id key.
+        let id = |tag: &fastnbt::Value, tile: bool| {
+            let fastnbt::Value::Compound(fields) = tag else {
+                return None;
+            };
+            match fields
+                .get("id")
+                .or_else(|| if tile { fields.get("Id") } else { None })
+            {
+                Some(fastnbt::Value::String(id)) => Some(id.clone()),
+                _ => None,
+            }
+        };
         let mut entities = Vec::new();
         for (pos, tag) in &obj.entities {
+            let class = match id(tag, false).as_deref() {
+                Some("Painting") => "org.pepsoft.minecraft.Painting",
+                Some("Villager") => "org.pepsoft.minecraft.Villager",
+                Some("Player") => "org.pepsoft.minecraft.Player",
+                _ => "org.pepsoft.minecraft.Entity",
+            };
             let tag = self.jnbt_node("", tag);
             let rel = self.append_node(Node::PrimitiveArray(
                 b'D',
                 pos.iter().flat_map(|v| v.to_be_bytes()).collect(),
                 Handle::default(),
             ));
-            entities.push(self.object(
-                "org.pepsoft.minecraft.Entity",
-                &[("tag", Ref(tag)), ("relPos", Ref(rel))],
-            ));
+            entities.push(self.object(class, &[("tag", Ref(tag)), ("relPos", Ref(rel))]));
         }
         let entities = self.append_node(Node::Objects(entities, Handle::default()));
         let mut tiles = Vec::new();
         for tag in &obj.tile_entities {
+            let class = match id(tag, true).as_deref() {
+                Some("Chest" | "minecraft:chest") => "org.pepsoft.minecraft.Chest",
+                Some("Sign" | "minecraft:sign") => "org.pepsoft.minecraft.Sign",
+                _ => "org.pepsoft.minecraft.TileEntity",
+            };
             let tag = self.jnbt_node("", tag);
-            tiles.push(self.object("org.pepsoft.minecraft.TileEntity", &[("tag", Ref(tag))]));
+            tiles.push(self.object(class, &[("tag", Ref(tag))]));
         }
         let tiles = self.append_node(Node::Objects(tiles, Handle::default()));
         (entities, tiles)

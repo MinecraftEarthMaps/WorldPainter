@@ -41,7 +41,7 @@ class WorldSchemas {
                     + "objects.GenericObject platforms.JavaExportSettings platforms.JavaExportSettings$FloatMode").split(" ")) {
                 emit(WP + name, Class.forName(WP + name));
             }
-            for (String name : "Material Material$Identity TileEntity Entity MapGenerator MapGenerator$1 SeededGenerator CustomGenerator SuperflatGenerator SuperflatPreset SuperflatPreset$Layer SuperflatPreset$Structure".split(" ")) {
+            for (String name : "Material Material$Identity TileEntity Entity Painting Mob Villager Player Chest Sign MapGenerator MapGenerator$1 SeededGenerator CustomGenerator SuperflatGenerator SuperflatPreset SuperflatPreset$Layer SuperflatPreset$Structure".split(" ")) {
                 var c = Class.forName("org.pepsoft.minecraft." + name);
                 emit(c.getName(),c);
             }

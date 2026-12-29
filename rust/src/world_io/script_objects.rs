@@ -2,6 +2,7 @@
 //! Bo2Layer and its script-visible object graph. Preserve the original
 //! WPObject class, entity tags and unknown attributes when copying models.
 mod bo;
+mod entities;
 mod nbt;
 use super::{script_combined::CustomSettings, scripted::GenericObject, *};
 use crate::{
@@ -154,6 +155,10 @@ pub struct Info {
 #[serde(rename_all = "camelCase")]
 pub enum Edit {
     Name(String),
+    Entities {
+        tile: bool,
+        items: Vec<entities::Entity>,
+    },
     File(Option<String>),
     Offset(Option<[i32; 3]>),
     Attribute(String, Option<i32>),
@@ -164,6 +169,7 @@ pub enum Edit {
 impl Edit {
     fn apply(&self, s: &mut Stream, h: Handle) -> Result<()> {
         let (key, value) = match self {
+            Self::Entities { tile, items } => return entities::replace(s, h, *tile, items),
             Self::Name(name) => {
                 let name = s.text_node(name);
                 return s.set_field(h, "name", Ref(name));
@@ -502,6 +508,16 @@ impl ScriptModel {
             metadata.tile_entities = tiles.clone();
         }
         let (entities, tiles) = s.object_entities(&metadata);
+        let entities = if metadata.entities.is_empty() {
+            Handle::default()
+        } else {
+            entities
+        };
+        let tiles = if metadata.tile_entities.is_empty() {
+            Handle::default()
+        } else {
+            tiles
+        };
         let name = s.text_node(name);
         let [x, y, z] = ["Width", "Length", "Height"].map(|k| match c.get(k) {
             Some(V::Short(v)) => i32::from(*v),

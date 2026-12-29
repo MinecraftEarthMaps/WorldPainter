@@ -230,12 +230,17 @@ impl Graph {
             let k = key.strip_prefix(&format!("{name}#")).unwrap_or(&key);
             self.s.set_field(h, k, value)?;
         }
-        if name == "org.jnbt.ListTag" && self.s.reference(h, "type") == Handle::default() {
-            let item = self.s.elements(self.s.reference(h, "value")).next();
-            let ty = item
-                .and_then(|v| self.s.class_name(v))
-                .unwrap_or("org.jnbt.ByteTag");
-            self.s.set_field(h, "type", Ref(self.get(ty)?))?;
+        if name == "org.jnbt.ListTag" {
+            let ty = self.s.reference(h, "type");
+            if let Some(class) = self.s.text(ty) {
+                self.s.set_field(h, "type", Ref(self.get(class)?))?;
+            } else if ty == Handle::default() {
+                let item = self.s.elements(self.s.reference(h, "value")).next();
+                let ty = item
+                    .and_then(|v| self.s.class_name(v))
+                    .unwrap_or("org.jnbt.ByteTag");
+                self.s.set_field(h, "type", Ref(self.get(ty)?))?;
+            }
         }
         if name == "org.pepsoft.worldpainter.MixedMaterial" {
             if default_scale {

@@ -687,6 +687,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         }
     }
     function syncWorld(world) {
+        entities.sync();
         worldBiomeSync.get(world)?.();
         worldGeneratorSync.get(world)?.();
         syncCombined(worlds.get(world));
@@ -2541,7 +2542,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         static from(index,info) {
             const type = info.className === Structure.getName() ? Structure :
                 info.className === Schem.getName() ? Schem : Model;
-            const model = Object.assign(Object.create(type.prototype),{index,name:info.name,size:info.size});
+            const model = Object.assign(Object.create(type.prototype),{index,name:info.name,size:info.size,modelClass:info.className});
             const attrs = model.attrs = new ModelAttributes(model);
             for (const [key,value] of Object.entries(info.attributes)) {
                 const full = "WPObject."+key;
@@ -2560,6 +2561,8 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         getAllObjects() { return readOnlyList([this]); }
         getObject() { return this; }
         setSeed() {}
+        getEntities() { return entities.get(this,false); }
+        getTileEntities() { return entities.get(this,true); }
         prepareForExport() {}
         guessConnectBlocks() {
             if (call("guessModelConnections",this.index)) this.setAttribute(WPObject.ATTRIBUTE_CONNECT_BLOCKS,true);
@@ -2612,7 +2615,9 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
             else Map.prototype.set.call(this.attrs,key.key,value);
         }
         clone() {
+            entities.sync(this);
             const copy = Object.assign(Object.create(Object.getPrototypeOf(this)),this,{index:call("cloneModel",this.index)});
+            entities.cloned(this,copy);
             copy.attrs = new ModelAttributes(copy);
             for (const [k,v] of this.attrs) Map.prototype.set.call(copy.attrs,k,v);
             return copy;
@@ -3095,7 +3100,10 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     delete globalThis.__generatorBindings;
     Configuration.DEFAULT_PLATFORM=DefaultPlugin.JAVA_ANVIL_26_1;
     activeConfiguration=Configuration.load() ?? new Configuration();
+    const entities=__entityBindings(call,HashMap,ArrayList,readOnlyList);
+    delete globalThis.__entityBindings;
     const types = new Map([
+        ...entities.classes,
         ["org.pepsoft.minecraft.Constants",platformBindings.minecraft],
         ["org.pepsoft.worldpainter.GameType", GameType],
         ["org.pepsoft.worldpainter.World2", {BorderSettings,Warning:generators.Warning,DEFAULT_OCEAN_SEED:27594263n}],

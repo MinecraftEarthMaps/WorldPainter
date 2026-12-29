@@ -624,7 +624,8 @@ impl Host {
                 self.models.push(std::rc::Rc::new(RefCell::new(m)));
                 Ok(json!([self.models.len() - 1, info]))
             }
-            "schemPalette"
+            "modelEntities"
+            | "schemPalette"
             | "sparseModelPositions"
             | "cloneModel"
             | "editModel"
@@ -637,6 +638,7 @@ impl Host {
                     .ok_or("unknown model")?
                     .borrow_mut();
                 match op {
+                    "modelEntities" => Ok(json!(m.entities(a[2] == true)?)),
                     "schemPalette" => Ok(json!(m.schem_palette()?)),
                     "sparseModelPositions" => Ok(json!(m.sparse_positions()?)),
                     "guessModelConnections" => Ok(json!(m.guess_connections()?)),
@@ -699,6 +701,7 @@ impl Host {
                 }
             }
             "plantCatalog" => Ok(json!(include_str!("plants.tsv"))),
+            "randomUUID" => Ok(json!(uuid::Uuid::new_v4().to_string())),
             "newLayerId" => Ok(json!(format!(
                 "{}.{:x}",
                 string(&a[1])?,

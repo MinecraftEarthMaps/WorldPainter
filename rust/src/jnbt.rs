@@ -88,7 +88,8 @@ impl Stream {
                 Some("ListTag") => {
                     let items = self.list(value)?;
                     if items.is_empty() {
-                        let kind = match self.class_name(self.reference(h, "type")) {
+                        let class = self.reference(h, "type");
+                        let kind = match self.class_name(class).or_else(|| self.text(class)) {
                             Some("org.jnbt.ByteTag") => Tag::Byte,
                             Some("org.jnbt.ShortTag") => Tag::Short,
                             Some("org.jnbt.IntTag") => Tag::Int,
