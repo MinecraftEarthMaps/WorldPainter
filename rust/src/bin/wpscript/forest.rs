@@ -1,0 +1,253 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Native ForestFloor.apply binding. Build actual WP layers so the usual
+//! exporters handle overlap, placement rules, rotations and region fixups.
+use super::bitmap::Bitmap;
+use std::path::Path;
+use wp_slope::{
+    anvil::Result,
+    terrain::Terrain as T,
+    world_io::{
+        scripted::{GenericObject, Material, ObjectLayer, PlantSettings, Plants},
+        Anchor, World2,
+    },
+};
+
+pub fn names() -> impl Iterator<Item = &'static str> {
+    include_str!("plants.txt").split_whitespace()
+}
+
+fn flora(name: &str, weights: &[(&str, i16)]) -> Result<Plants> {
+    let mut settings: Vec<_> = names().map(|_| None).collect();
+    for &(species, occurrence) in weights {
+        let index = names().position(|v| v == species).ok_or("unknown plant")?;
+        settings[index] = Some(PlantSettings {
+            occurrence,
+            growth_from: 1,
+            growth_to: 1,
+        });
+    }
+    Ok(Plants {
+        name: name.into(),
+        only_on_valid_blocks: true,
+        generate_farmland: false,
+        export_index: Some(1001),
+        settings,
+    })
+}
+
+fn detail(variant: i32) -> GenericObject {
+    let mut blocks = vec![None; 100];
+    for z in 0i32..5 {
+        for x in 0i32..5 {
+            for y in 0i32..4 {
+                let (dx, dz) = (x - 2, z - 2);
+                let material = if variant < 3 {
+                    let radius = if variant == 0 { 1.15 } else { 1.7 };
+                    let dist = (dx * dx) as f64
+                        + (dz * dz) as f64 * if variant == 2 { 0.7 } else { 1. }
+                        + (y as f64 * 1.35).powi(2);
+                    if dist > radius * radius {
+                        continue;
+                    }
+                    Material::minecraft(if (x + z + variant) % 3 == 0 {
+                        "stone"
+                    } else {
+                        "mossy_cobblestone"
+                    })
+                } else {
+                    let species = if variant == 4 { "spruce" } else { "oak" };
+                    if dx == 0 && dz == 0 && y <= 1 {
+                        let mut wood = Material::minecraft(&format!("{species}_wood"));
+                        wood.properties.insert("axis".into(), "y".into());
+                        wood
+                    } else if y >= 1
+                        && dx * dx + dz * dz + (y - 2).pow(2) <= if variant == 5 { 5 } else { 3 }
+                    {
+                        let mut leaves = Material::minecraft(&format!("{species}_leaves"));
+                        let distance = dx.abs() + dz.abs() + (y - 1).abs();
+                        leaves.properties = [
+                            ("distance".into(), distance.to_string()),
+                            ("persistent".into(), "false".into()),
+                            ("waterlogged".into(), "false".into()),
+                        ]
+                        .into();
+                        leaves
+                    } else {
+                        continue;
+                    }
+                };
+                blocks[(x + 5 * z + 25 * y) as usize] = Some(material);
+            }
+        }
+    }
+    GenericObject {
+        name: format!(
+            "MCEM woodland {} {variant}",
+            if variant < 3 { "rock" } else { "shrub" }
+        ),
+        size: [5, 5, 4],
+        offset: [-2, -2, -1],
+        blocks,
+        attributes: [
+            ("randomRotation", 1),
+            ("needsFoundation", 1),
+            ("extendFoundation", 1),
+            ("spawnInWater", 0),
+            ("spawnOnWater", 0),
+            ("undergroundMode", 2),
+            ("leafDecay", 1),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.into(), v))
+        .collect(),
+    }
+}
+
+pub fn apply(world: &mut World2, anchor: &Anchor, dir: &str, [sx, sy]: [i32; 2]) -> Result<()> {
+    let load = |name: &str| {
+        Bitmap::load(
+            Path::new(dir).join(name).to_str().ok_or("invalid path")?,
+            None,
+        )
+    };
+    let plants = load("forest_plants.tif")?;
+    let ground = load("forest_ground.tif")?;
+    let props = load("forest_props.tif")?;
+    if [&ground, &props]
+        .iter()
+        .any(|b| (b.width, b.height) != (plants.width, plants.height))
+    {
+        return Err("Forest floor raster dimensions disagree".into());
+    }
+    let palettes = [
+        flora(
+            "MCEM forest floor dry",
+            &[
+                ("GRASS", 67),
+                ("FERN", 20),
+                ("TALL_GRASS", 3),
+                ("LARGE_FERN", 1),
+                ("MUSHROOM_BROWN", 2),
+                ("MUSHROOM_RED", 1),
+                ("DANDELION", 1),
+            ],
+        )?,
+        flora(
+            "MCEM forest floor moist",
+            &[
+                ("GRASS", 35),
+                ("FERN", 35),
+                ("TALL_GRASS", 3),
+                ("LARGE_FERN", 3),
+                ("MUSHROOM_BROWN", 2),
+                ("MUSHROOM_RED", 1),
+                ("MOSS_CARPET", 19),
+                ("SWEET_BERRY_BUSH", 1),
+                ("SAPLING_AZALEA", 1),
+            ],
+        )?,
+        flora(
+            "MCEM regional floor wet conifer",
+            &[
+                ("FERN", 32),
+                ("LARGE_FERN", 3),
+                ("MOSS_CARPET", 40),
+                ("GRASS", 10),
+                ("LEAF_LITTER", 10),
+                ("MUSHROOM_BROWN", 3),
+                ("MUSHROOM_RED", 1),
+                ("SWEET_BERRY_BUSH", 1),
+            ],
+        )?,
+        flora(
+            "MCEM regional floor broadleaf litter",
+            &[
+                ("LEAF_LITTER", 65),
+                ("FERN", 12),
+                ("GRASS", 9),
+                ("TALL_GRASS", 1),
+                ("MUSHROOM_BROWN", 2),
+                ("MOSS_CARPET", 11),
+            ],
+        )?,
+        flora(
+            "MCEM regional floor tropical shade",
+            &[
+                ("FERN", 35),
+                ("LARGE_FERN", 8),
+                ("MOSS_CARPET", 32),
+                ("LEAF_LITTER", 20),
+                ("MUSHROOM_BROWN", 3),
+                ("MUSHROOM_RED", 2),
+            ],
+        )?,
+        flora(
+            "MCEM regional floor pale garden",
+            &[("PALE_MOSS_CARPET", 88), ("EYEBLOSSOM", 12)],
+        )?,
+    ];
+    let flora = palettes
+        .iter()
+        .map(|p| world.plant_layer(p, None))
+        .collect::<Result<Vec<_>>>()?;
+    let soils = [
+        "coarse_dirt",
+        "podzol",
+        "moss_block",
+        "pale_moss_block",
+        "rooted_dirt",
+    ]
+    .into_iter()
+    .map(|name| world.surface_cover(&format!("MCEM woodland {name}"), &Material::minecraft(name)))
+    .collect::<Result<Vec<_>>>()?;
+    let objects = (0..6).map(detail).collect::<Vec<_>>();
+    let details = world.object_layer(
+        &ObjectLayer {
+            name: "MCEM woodland details".into(),
+            density: 900,
+            grid_x: 1,
+            grid_y: 1,
+            random_displacement: 0,
+            export_index: Some(90000),
+        },
+        &objects,
+    )?;
+    let d = &mut world
+        .dimensions
+        .get_mut(anchor)
+        .ok_or("missing dimension")?
+        .dimension;
+    for y in 0..i32::try_from(plants.height)? {
+        for x in 0..i32::try_from(plants.width)? {
+            let [p, g, r] = [&plants, &ground, &props].map(|b| b.sample(x, y) as usize);
+            if p | g | r == 0 {
+                continue;
+            }
+            let (wx, wy) = (sx.wrapping_add(x), sy.wrapping_add(y));
+            let Some((tile, u, v)) = d.at_mut(wx, wy) else {
+                continue;
+            };
+            if tile.water_level(u, v) > tile.int_height(u, v)
+                || !matches!(
+                    T(tile.terrain(u, v)),
+                    T::GRASS | T::BARE_GRASS | T::DIRT | T::PODZOL
+                )
+            {
+                continue;
+            }
+            if g > 0 {
+                tile.set_value(*soils.get(g - 1).ok_or("invalid forest soil")?, u, v, 1);
+            }
+            if r > 15 {
+                return Err("invalid forest detail intensity".into());
+            }
+            if r > 0 {
+                tile.set_value(details, u, v, r as u8);
+            }
+            if p > 0 {
+                tile.set_value(*flora.get(p - 1).ok_or("invalid forest flora")?, u, v, 1);
+            }
+        }
+    }
+    Ok(())
+}

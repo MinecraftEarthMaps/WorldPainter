@@ -11,6 +11,7 @@ use wp_slope::anvil::Result;
 mod assets;
 mod bitmap;
 mod finish;
+mod forest;
 mod host;
 mod mapping;
 

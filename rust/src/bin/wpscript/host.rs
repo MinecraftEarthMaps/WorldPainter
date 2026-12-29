@@ -45,6 +45,22 @@ impl Host {
         let a: Value = serde_json::from_str(request)?;
         let op = string(&a[0])?;
         match op {
+            "plantNames" => Ok(json!(super::forest::names().collect::<Vec<_>>())),
+            "plantLayer" => {
+                let config = serde_json::from_value(a[2].clone())?;
+                let i = if a[1].is_null() {
+                    self.layers.push(super::assets::LayerAsset::plants(config));
+                    self.layers.len() - 1
+                } else {
+                    let i = index(&a[1])?;
+                    self.layers
+                        .get_mut(i)
+                        .ok_or("unknown plant layer")?
+                        .update_plants(&mut self.worlds, config)?;
+                    i
+                };
+                Ok(json!(i))
+            }
             "getLayer" => {
                 let world = if a[1].is_null() {
                     None
@@ -82,6 +98,14 @@ impl Host {
                     json!({"index":self.terrains.len(),"name":s.text(s.reference(h,"name"))});
                 self.terrains.push(bytes);
                 Ok(result)
+            }
+            "installSimple" => {
+                let w = self.worlds.get_mut(index(&a[1])?).ok_or("unknown world")?;
+                Ok(json!(w.install_simple_terrain(
+                    string(&a[2])?,
+                    &serde_json::from_value(a[3].clone())?,
+                    serde_json::from_value(a[4].clone())?
+                )?))
             }
             "installTerrain" => {
                 let w = self.worlds.get_mut(index(&a[1])?).ok_or("unknown world")?;
@@ -275,6 +299,15 @@ impl Host {
                     invert: id < 0,
                     id: 0,
                 };
+                if a[3] == "forestFloor" {
+                    super::forest::apply(
+                        world,
+                        &anchor,
+                        string(&a[4])?,
+                        serde_json::from_value(a[5].clone())?,
+                    )?;
+                    return Ok(Value::Null);
+                }
                 if a[3] == "finish" {
                     super::finish::finish(
                         world,

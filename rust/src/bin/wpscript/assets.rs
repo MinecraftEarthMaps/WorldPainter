@@ -5,7 +5,9 @@ use serde_json::{json, Value};
 use std::{collections::HashMap, fs};
 use wp_slope::{anvil::Result, object_stream::Stream, tile::Layer, world_io::World2};
 
+use wp_slope::world_io::scripted::Plants;
 enum Source {
+    Plants(Plants),
     Builtin(Layer),
     Project(usize, Layer),
     File(Vec<u8>),
@@ -17,6 +19,24 @@ pub struct LayerAsset {
     width: Option<i32>,
 }
 impl LayerAsset {
+    pub fn plants(config: Plants) -> Self {
+        Self {
+            source: Source::Plants(config),
+            bound: HashMap::new(),
+            thickness: None,
+            width: None,
+        }
+    }
+    pub fn update_plants(&mut self, worlds: &mut [World2], config: Plants) -> Result<()> {
+        if !matches!(self.source, Source::Plants(_)) {
+            return Err("expected a plant layer".into());
+        }
+        for (&i, &key) in &self.bound {
+            worlds[i].plant_layer(&config, Some(key))?;
+        }
+        self.source = Source::Plants(config);
+        Ok(())
+    }
     pub fn load(
         worlds: &[World2],
         world: Option<usize>,
@@ -67,6 +87,7 @@ impl LayerAsset {
             return Ok(l);
         }
         let layer = match &self.source {
+            Source::Plants(config) => world.plant_layer(config, None)?,
             Source::Builtin(l) => *l,
             Source::Project(i, l) if *i == id => *l,
             Source::Project(..) => return Err("layer belongs to another world".into()),

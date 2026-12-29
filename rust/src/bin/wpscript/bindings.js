@@ -45,6 +45,7 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
         if (!invoke("exists")) return null;
         return {
             finish,
+            forestFloor: (dir,x,y) => invoke("forestFloor", String(dir), [x,y]),
             setWaterLevelAt: (x,y,z) => invoke("setWaterLevelAt", Number(x), Number(y), Number(z)),
             getWaterLevelAt: (x,y) => invoke("getWaterLevelAt", Number(x), Number(y)),
             getSeed: () => BigInt(invoke("getSeed")),
@@ -166,7 +167,9 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
             return material;
         }),
         installCustomTerrain: terrain => operation("installCustomTerrain", ["inSlot","toWorld"], o =>
-            call("installTerrain", worlds.get(o.toWorld), terrain.index, Number(o.inSlot ?? 0))),
+            terrain.material
+                ? call("installSimple", worlds.get(o.toWorld), terrain.name, terrain.material, Number(o.inSlot ?? 0))
+                : call("installTerrain", worlds.get(o.toWorld), terrain.index, Number(o.inSlot ?? 0))),
         commandLine: true, checkGoCalled,
         getVersion: () => __version,
         get version() { return __version; },
@@ -246,7 +249,64 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
         setInstance: config => call("selectConfig", config.index)
     };
     const System = {getenv: key => call("getenv", key), gc: () => __gc()};
+    class Color {
+        constructor(r,g,b) { this.rgb = g == null ? r : (r << 16) | (g << 8) | b; }
+    }
+    const Material = {
+        get(name, properties, ...rest) {
+            if (typeof properties === "string") {
+                const pairs = [properties, ...rest];
+                properties = {};
+                for (let i=0; i<pairs.length; i+=2) properties[pairs[i]] = String(pairs[i+1]);
+            }
+            return {name, properties: properties ?? {}, getName: () => name};
+        }
+    };
+    Material["get(java.lang.String,java.util.Map)"] = Material.get;
+    const MixedMaterial = {create(name, material) {
+        return {name, material, getName: () => name};
+    }};
+    // Plants.ALL_PLANTS indices are persisted in PlantLayer.settings.
+    const plantNames = call("plantNames");
+    const Plants = {ALL_PLANTS: plantNames.map(name => ({name}))};
+    plantNames.forEach((name, i) => { Plants[name] = Plants.ALL_PLANTS[i]; });
+    class PlantSettings {
+        constructor() { this.occurrence = this.growthFrom = this.growthTo = 0; }
+    }
+    PlantSettings.class = {getDeclaredField(name) {
+        if (!["occurrence","growthFrom","growthTo"].includes(name)) throw new Error("Unknown plant field " + name);
+        return {setAccessible() {}, setShort(o,n) { o[name] = n << 16 >> 16; }, setInt(o,n) { o[name] = n | 0; }};
+    }};
+    class PlantLayer {
+        constructor(name,description,paint) {
+            this.config = {name, description, paint, onlyOnValidBlocks:true, generateFarmland:true, settings:[]};
+            this.sync();
+        }
+        sync() { this.index = call("plantLayer", this.index, this.config); }
+        getName() { return this.config.name; }
+        getDataSize() { return DataSize.BIT; }
+        setOnlyOnValidBlocks(value) { this.config.onlyOnValidBlocks = value; this.sync(); }
+        isOnlyOnValidBlocks() { return this.config.onlyOnValidBlocks; }
+        setGenerateFarmland(value) { this.config.generateFarmland = value; this.sync(); }
+        isGenerateFarmland() { return this.config.generateFarmland; }
+        setExportIndex(value) { this.config.exportIndex = value; this.sync(); }
+        getExportIndex() { return this.config.exportIndex ?? null; }
+        setSettings(i,value) {
+            if (i < 0 || i >= plantNames.length) throw new RangeError("Invalid plant index");
+            this.config.settings[i] = value;
+            this.sync();
+        }
+        getSettings(i) { return this.config.settings[i] ?? null; }
+    }
     const types = new Map([
+        ["org.mcearthmaps.ForestFloor", {apply(d, ...args) { d.forestFloor(...args); }}],
+        ["java.awt.Color", Color],
+        ["java.util.Arrays", {asList: items => items}],
+        ["org.pepsoft.minecraft.Material", Material],
+        ["org.pepsoft.worldpainter.MixedMaterial", MixedMaterial],
+        ["org.pepsoft.worldpainter.layers.plants.Plants", Plants],
+        ["org.pepsoft.worldpainter.layers.plants.PlantLayer", PlantLayer],
+        ["org.pepsoft.worldpainter.layers.plants.PlantLayer$PlantSettings", PlantSettings],
         ["java.io.File", File],
         ["java.nio.file.Files", {readString: path => call("readString", path)}],
         ["java.lang.System", System],

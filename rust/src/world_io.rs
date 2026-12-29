@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! WorldIO.load, World2 dimension anchors and Tile's persistent buffers.
 pub mod import;
+pub mod scripted;
 use crate::{
     anvil::Result,
     dimension::{Dimension, Realm},

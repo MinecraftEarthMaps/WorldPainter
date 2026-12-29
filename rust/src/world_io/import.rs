@@ -248,6 +248,17 @@ impl World2 {
     /// InstallCustomTerrainOp accepts one-based slots, or the first unused slot.
     pub fn install_terrain(&mut self, data: &[u8], slot: i32) -> Result<i32> {
         let s = &mut self.stream;
+        let h = *s
+            .read_part(GzDecoder::new(data))?
+            .first()
+            .ok_or("empty terrain file")?;
+        if s.class_name(h) != Some("org.pepsoft.worldpainter.MixedMaterial") {
+            return Err("invalid custom terrain".into());
+        }
+        self.install_material(h, slot)
+    }
+    pub(super) fn install_material(&mut self, h: Handle, slot: i32) -> Result<i32> {
+        let s = &mut self.stream;
         let array = s.reference(self.source, "mixedMaterials");
         let mut slots = s.elements(array).collect::<Vec<_>>();
         if array == Handle::default() && s.int(self.source, "wpVersion", 0) < 1 {
@@ -266,13 +277,6 @@ impl World2 {
         };
         let terrain = Terrain::from_enum_name(&format!("CUSTOM_{}", idx + 1))
             .ok_or("Invalid terrain slot")?;
-        let h = *s
-            .read_part(GzDecoder::new(data))?
-            .first()
-            .ok_or("empty terrain file")?;
-        if s.class_name(h) != Some("org.pepsoft.worldpainter.MixedMaterial") {
-            return Err("invalid custom terrain".into());
-        }
         slots[idx] = h;
         let array = s.append_node(Node::Objects(slots));
         s.set_field(self.source, "mixedMaterials", Ref(array))?;
