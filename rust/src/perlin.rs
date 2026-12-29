@@ -85,6 +85,15 @@ impl PerlinNoise {
     pub fn sample(&self, x: i32, z: i32, y: i32) -> f32 {
         self.scaled(x, z, y, SCALE, SCALE)
     }
+    /// STONE_MIX checks three independent fields at the same coordinates.
+    /// Keep Java's first matching field and skip the remaining gradients.
+    pub(crate) fn first_above(fields: &[Self], x: i32, y: i32, z: i32, threshold: f32) -> usize {
+        let (cell, offset) = Self::cube_coordinates([x, y, z].map(|v| v as f32 / SCALE));
+        fields
+            .iter()
+            .position(|field| normalized_cube(field.sample_cube(cell, offset)) > threshold)
+            .unwrap_or(fields.len())
+    }
     pub fn scaled(&self, x: i32, z: i32, y: i32, horizontal: f32, vertical: f32) -> f32 {
         let [a, b, c] = [
             x as f32 / horizontal,
@@ -94,11 +103,15 @@ impl PerlinNoise {
         self.at(a, b, c)
     }
     pub fn at(&self, a: f32, b: f32, c: f32) -> f32 {
-        normalized_cube(Self::sample_cube(
-            self,
-            [a, b, c].map(|v| v.floor() as i32 & 255),
-            [a, b, c].map(|v| v - v.floor()),
-        ))
+        let (cell, offset) = Self::cube_coordinates([a, b, c]);
+        normalized_cube(self.sample_cube(cell, offset))
+    }
+    #[inline]
+    fn cube_coordinates(point: [f32; 3]) -> ([i32; 3], [f32; 3]) {
+        (
+            point.map(|v| v.floor() as i32 & 255),
+            point.map(|v| v - v.floor()),
+        )
     }
     pub(crate) fn at_double(&self, a: f64, b: f64, c: f64) -> f32 {
         normalized_cube(self.raw_cube(a, b, c))

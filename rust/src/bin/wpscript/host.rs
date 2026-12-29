@@ -585,21 +585,19 @@ impl Host {
             "sampleTerrain" => {
                 use wp_slope::chunk_factory::{Sample, TerrainPalette};
                 let seed: i64 = string(&a[1])?.parse()?;
-                let (ordinal, x, y, z, surface): (u8, i32, i32, f32, i32) =
+                let (ordinal, x, y, z, surface): (u8, i32, i32, f64, i32) =
                     serde_json::from_value(a[2].clone())?;
                 let palette = self
                     .sample_palette
                     .get_or_insert_with(|| wp_slope::materials::NamedPalette::new(seed));
-                let material = palette.material_at_seed(
-                    seed,
-                    Sample {
-                        terrain: wp_slope::terrain::Terrain(ordinal),
-                        x,
-                        y,
-                        z,
-                        surface,
-                    },
-                )?;
+                let terrain = wp_slope::terrain::Terrain(ordinal);
+                // The binding dispatches custom terrain separately and rounds
+                // the float overload to int for every built-in except MESA.
+                let material = if terrain == wp_slope::terrain::Terrain::MESA {
+                    palette.material_at_seed(seed, Sample { terrain, x, y, z: z as f32, surface })?
+                } else {
+                    palette.material_at_integer(seed, terrain, x, y, z as i32, surface)?
+                };
                 Ok(json!(palette.state(material)))
             }
             "setCustomBiome" => {

@@ -33,12 +33,17 @@ pub struct TerrainColumn {
     pub offset: i32,
 }
 
+/// Keep the Java overload until the sample reaches the terrain implementation.
+pub enum TerrainLevel {
+    Integer(i32),
+    Float(f32),
+}
+
 pub enum ColumnBlock {
     Fluid,
     Terrain {
-        level: f32,
+        level: TerrainLevel,
         surface: i32,
-        precise: bool,
         double_slab: bool,
     },
 }
@@ -65,9 +70,12 @@ impl TerrainColumn {
             } else {
                 let precise = top && z == surface && offset == 0;
                 ColumnBlock::Terrain {
-                    level: if precise { height } else { (z + offset) as f32 },
-                    surface: surface + offset,
-                    precise,
+                    level: if precise {
+                        TerrainLevel::Float(height)
+                    } else {
+                        TerrainLevel::Integer(z.wrapping_add(offset))
+                    },
+                    surface: surface.wrapping_add(offset),
                     double_slab: top && z == surface && water <= surface && height > surface as f32,
                 }
             };
@@ -100,6 +108,26 @@ pub trait TerrainPalette {
     /// Floors and the parent dimension share block IDs but can have different terrain seeds.
     fn material_at_seed(&mut self, _seed: i64, point: Sample) -> Result<MaterialId> {
         self.material(point)
+    }
+    fn material_at_integer(
+        &mut self,
+        seed: i64,
+        terrain: Terrain,
+        x: i32,
+        y: i32,
+        z: i32,
+        surface: i32,
+    ) -> Result<MaterialId> {
+        self.material_at_seed(
+            seed,
+            Sample {
+                terrain,
+                x,
+                y,
+                z: z as f32,
+                surface,
+            },
+        )
     }
     fn solid(&self, id: MaterialId) -> bool;
     fn supports_cane(&self, id: MaterialId) -> bool;
@@ -528,17 +556,26 @@ impl<'a> WorldPainterChunkFactory<'a> {
                         level,
                         surface,
                         double_slab,
-                        ..
                     } => {
-                        let id = palette.material_at_seed(
-                            d.seed(),
-                            Sample {
-                                terrain: source,
-                                z: level,
+                        let id = match level {
+                            TerrainLevel::Integer(level) => palette.material_at_integer(
+                                d.seed(),
+                                source,
+                                x,
+                                y,
+                                level,
                                 surface,
-                                ..point
-                            },
-                        )?;
+                            )?,
+                            TerrainLevel::Float(level) => palette.material_at_seed(
+                                d.seed(),
+                                Sample {
+                                    terrain: source,
+                                    z: level,
+                                    surface,
+                                    ..point
+                                },
+                            )?,
+                        };
                         if double_slab {
                             palette.double_slab(id)?
                         } else {

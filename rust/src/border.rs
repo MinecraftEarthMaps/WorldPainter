@@ -2,7 +2,7 @@
 //! AbstractWorldExporter border scheduling, BorderChunkFactory and WallChunk.
 use crate::{
     anvil::Result,
-    chunk_factory::{Chunk, Sample, TerrainPalette, WorldPainterChunkFactory},
+    chunk_factory::{Chunk, TerrainPalette, WorldPainterChunkFactory},
     dimension::{Dimension, Realm},
     export::Coordinates,
     materials::NamedPalette,
@@ -340,20 +340,13 @@ impl Edges {
                             BorderBlock::Bedrock => ids.bedrock,
                             BorderBlock::Fluid => fluid,
                             BorderBlock::Subsurface | BorderBlock::Beaches => {
-                                let id = p.material_at_seed(
-                                    d.seed(),
-                                    Sample {
-                                        terrain: if matches!(block, BorderBlock::Subsurface) {
-                                            d.subsurface
-                                        } else {
-                                            Terrain::BEACHES
-                                        },
-                                        x: wx,
-                                        y: wz,
-                                        z: y as f32,
-                                        surface,
-                                    },
-                                )?;
+                                let terrain = if matches!(block, BorderBlock::Subsurface) {
+                                    d.subsurface
+                                } else {
+                                    Terrain::BEACHES
+                                };
+                                let id =
+                                    p.material_at_integer(d.seed(), terrain, wx, wz, y, surface)?;
                                 p.stored(id)
                             }
                         };

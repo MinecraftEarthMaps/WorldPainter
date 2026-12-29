@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use rquickjs::{function::Func, BigInt, Function, Object, Result};
-use wp_slope::chunk_factory::{ColumnBlock, TerrainColumn};
+use wp_slope::chunk_factory::{ColumnBlock, TerrainColumn, TerrainLevel};
 
 pub fn install(globals: &Object<'_>) -> Result<()> {
     globals.set(
@@ -37,9 +37,15 @@ fn render(api: Object<'_>, top: bool, write: Function<'_>) -> Result<()> {
             ColumnBlock::Terrain {
                 level,
                 surface,
-                precise,
                 double_slab,
-            } => write.call::<_, ()>((z, level, surface, precise, double_slab))?,
+            } => match level {
+                TerrainLevel::Integer(i) => {
+                    write.call::<_, ()>((z, i, surface, false, double_slab))?
+                }
+                TerrainLevel::Float(f) => {
+                    write.call::<_, ()>((z, f, surface, true, double_slab))?
+                }
+            },
         }
     }
     Ok(())

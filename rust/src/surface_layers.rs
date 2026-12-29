@@ -3,7 +3,7 @@
 use std::result::Result as ResultOf;
 use crate::{
     anvil::Result,
-    chunk_factory::{MaterialId, Sample, TerrainPalette},
+    chunk_factory::{MaterialId, TerrainPalette},
     dimension::Dimension,
     export::{Region, SecondPassLayerExporter, Stage},
     materials::NamedPalette,
@@ -309,16 +309,7 @@ impl SecondPassLayerExporter for Cliff {
                     }
                     r.set_block(a, b, z, air);
                     if replace && r.block(a, b, z - 1).is_some_and(|i| p.solid(i)) {
-                        let id = p.material_at_seed(
-                            d.seed(),
-                            Sample {
-                                terrain,
-                                x: a,
-                                y: b,
-                                z: (z - 1) as f32,
-                                surface: z - 1,
-                            },
-                        )?;
+                        let id = p.material_at_integer(d.seed(), terrain, a, b, z - 1, z - 1)?;
                         r.set_block(a, b, z - 1, p.stored(id));
                     }
                     Ok(())

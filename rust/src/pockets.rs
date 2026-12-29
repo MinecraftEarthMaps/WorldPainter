@@ -2,7 +2,7 @@
 //! UndergroundPocketsLayerExporter.
 use crate::{
     anvil::Result,
-    chunk_factory::{Chunk, FirstPassLayerExporter, Sample, TerrainPalette},
+    chunk_factory::{Chunk, FirstPassLayerExporter, TerrainPalette},
     dimension::Dimension,
     materials::NamedPalette,
     mixed_material::MixedMaterial,
@@ -236,16 +236,9 @@ impl FirstPassLayerExporter for Pockets {
                 for z in self.field.column(x, y, min, max, value) {
                     let block = match &mut self.source {
                         Source::Mixed(m) => m.sample(x, y, z as f32),
-                        Source::Terrain(terrain) => p.material_at_seed(
-                            d.seed(),
-                            Sample {
-                                terrain: *terrain,
-                                x,
-                                y,
-                                z: z as f32,
-                                surface,
-                            },
-                        )?,
+                        Source::Terrain(terrain) => {
+                            p.material_at_integer(d.seed(), *terrain, x, y, z, surface)?
+                        }
                     };
                     if z < c.write_limit() {
                         c.nbt.replace_block(

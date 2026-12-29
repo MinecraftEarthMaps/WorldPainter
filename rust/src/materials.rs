@@ -77,7 +77,12 @@ pub struct NamedPalette {
     basic: Materials,
     noise: HashMap<i64, PerlinNoise>,
     mesa: HashMap<i64, [&'static str; 64]>,
-    custom: HashMap<Terrain, crate::mixed_material::MixedMaterial>,
+    // Material IDs are palette-local, indexed here by terrain ordinal. Fill
+    // entries on first use to preserve the order of block state allocation.
+    fixed_ids: Box<[[Option<MaterialId>; 2]; 256]>,
+    stone_ids: [[Option<MaterialId>; 4]; 2],
+    stone_fields: Option<Box<(i64, [PerlinNoise; 3])>>,
+    custom: Vec<Option<Box<crate::mixed_material::MixedMaterial>>>,
 }
 
 const MESA: [&str; 8] = [
@@ -166,7 +171,10 @@ impl NamedPalette {
             },
             noise: HashMap::new(),
             mesa: HashMap::new(),
-            custom: HashMap::new(),
+            fixed_ids: Box::new([[None; 2]; 256]),
+            stone_ids: [[None; 4]; 2],
+            stone_fields: None,
+            custom: Vec::new(),
         }
     }
     pub fn for_platform(version: i32) -> Self {
@@ -390,6 +398,13 @@ impl NamedPalette {
     pub fn name(&self, id: MaterialId) -> &str {
         self.state(id).split('[').next().unwrap()
     }
+    fn set_custom(&mut self, terrain: Terrain, mix: crate::mixed_material::MixedMaterial) {
+        let index = terrain.0 as usize;
+        if index >= self.custom.len() {
+            self.custom.resize_with(index + 1, || None);
+        }
+        self.custom[index] = Some(Box::new(mix));
+    }
     /// GetTerrainOp reads a standalone, gzip-compressed MixedMaterial.
     /// Java scripts install it into a custom slot before painting the tiles.
     pub fn install_terrain(&mut self, slot: u8, input: impl std::io::Read) -> Result<Terrain> {
@@ -401,7 +416,7 @@ impl NamedPalette {
             return Err("terrain file does not contain a MixedMaterial".into());
         }
         let material = crate::mixed_material::MixedMaterial::load(&stream, root, self.seed, self)?;
-        self.custom.insert(terrain, material);
+        self.set_custom(terrain, material);
         Ok(terrain)
     }
 
@@ -420,7 +435,7 @@ impl NamedPalette {
         } else {
             crate::mixed_material::MixedMaterial::load(&world.stream, h, self.seed, self)?
         };
-        self.custom.insert(terrain, material);
+        self.set_custom(terrain, material);
         Ok(())
     }
     pub fn load_custom(&mut self, world: &crate::world_io::World2) -> Result<()> {
@@ -430,7 +445,7 @@ impl NamedPalette {
         if !world.repaired_terrains.is_empty() {
             let magenta = self.legacy_material(35, 2)?;
             for &(_, terrain) in &world.repaired_terrains {
-                self.custom.insert(
+                self.set_custom(
                     terrain,
                     crate::mixed_material::MixedMaterial::simple(magenta),
                 );
@@ -443,22 +458,34 @@ impl NamedPalette {
             .entry(seed.wrapping_add(offset))
             .or_insert_with_key(|&key| PerlinNoise::new(key))
     }
-    fn stone(&mut self, seed: i64, x: i32, y: i32, z: i32) -> &'static str {
-        let upper = self.terrain_state.upper_stone(seed, z);
-        let variety = STONE_OFFSETS
-            .iter()
-            .position(|&offset| self.field(seed, offset).sample(x, y, z) > 0.22964191)
-            .unwrap_or(3);
-        if upper {
-            ["granite", "diorite", "andesite", "stone"][variety]
-        } else {
+    fn stone(&mut self, seed: i64, x: i32, y: i32, z: i32) -> Result<MaterialId> {
+        const STATES: [[&str; 4]; 2] = [
             [
                 "tuff",
                 "deepslate[axis=x]",
                 "deepslate[axis=z]",
                 "deepslate[axis=y]",
-            ][variety]
+            ],
+            ["granite", "diorite", "andesite", "stone"],
+        ];
+        // Always advance the shared transition RNG before choosing a variety.
+        let band = usize::from(self.terrain_state.upper_stone(seed, z));
+        let init = || STONE_OFFSETS.map(|offset| PerlinNoise::new(seed.wrapping_add(offset)));
+        let (current, fields) = self
+            .stone_fields
+            .get_or_insert_with(|| Box::new((seed, init())))
+            .as_mut();
+        if *current != seed {
+            *current = seed;
+            *fields = init();
         }
+        let variety = PerlinNoise::first_above(fields, x, y, z, 0.22964191);
+        if let Some(id) = self.stone_ids[band][variety] {
+            return Ok(id);
+        }
+        let id = self.intern(STATES[band][variety])?;
+        self.stone_ids[band][variety] = Some(id);
+        Ok(id)
     }
     fn mesa(&mut self, seed: i64, p: Sample) -> &'static str {
         let n = self.field(seed, 110335839);
@@ -622,6 +649,76 @@ pub enum SurfaceObject {
     Fire,
 }
 
+impl NamedPalette {
+    fn sample_terrain(&mut self, seed: i64, p: Sample, integer: Option<i32>) -> Result<MaterialId> {
+        let (x, y) = (p.x, p.y);
+        let z = integer.unwrap_or_else(|| crate::tile::round_height(p.z));
+        if let Some(Some(mix)) = self.custom.get_mut(p.terrain.0 as usize) {
+            let above = match integer {
+                Some(level) => level.wrapping_sub(p.surface) > 0,
+                None => p.z - p.surface as f32 >= 0.5,
+            };
+            return Ok(if above {
+                self.basic.air
+            } else {
+                mix.sample_at_seed(seed, x, y, p.z)
+            });
+        }
+        // Java dispatches to overrides before applying the base terrain's
+        // height check. ROCK repeats that check, SNOW deliberately omits it.
+        let dz = z.wrapping_sub(p.surface);
+        let state = match p.terrain {
+            Terrain::ROCK if dz > 0 => return Ok(self.basic.air),
+            Terrain::ROCK | Terrain::SNOW => {
+                if self.field(seed, 188434540).scaled(x, y, z, 4.099, 4.099) > 0. {
+                    "stone"
+                } else {
+                    "cobblestone"
+                }
+            }
+            Terrain::STONE_MIX => return self.stone(seed, x, y, z),
+            Terrain::BEACHES | Terrain::BARE_BEACHES => self.beaches(seed, x, y, z),
+            Terrain::MESA => self.mesa(seed, p),
+            // Unlike flood water and the WATER/LAVA terrains, the older
+            // Terrain.RESOURCES and NETHERLIKE fields return the active IDs.
+            Terrain::RESOURCES => match self.resources(seed, x, y, z) {
+                "water[level=0]" => return self.legacy_material(8, 0),
+                "lava[level=0]" => return self.legacy_material(10, 0),
+                state => state,
+            },
+            Terrain::NETHERLIKE => {
+                if f64::from(self.field(seed, 57861047).sample(x, y, z)) > 0.4 {
+                    "glowstone"
+                } else if f64::from(self.field(seed, 81867522).sample(x, y, z)) > 0.4 {
+                    "soul_sand"
+                } else if f64::from(self.field(seed, 189831882).sample(x, y, z)) > 0.4 {
+                    return self.legacy_material(10, 0);
+                } else {
+                    "netherrack"
+                }
+            }
+            Terrain::GRASS_PATH if dz != 0 => "grass_block[snowy=false]",
+            _ if dz > 0 => return Ok(self.basic.air),
+            Terrain::GRASS_PATH if self.legacy_path => "grass_path",
+            Terrain::GRASS_PATH => "dirt_path",
+            terrain => {
+                let index = terrain.0 as usize;
+                let depth = usize::from(dz < 0);
+                if let Some(id) = self.fixed_ids[index][depth] {
+                    return Ok(id);
+                }
+                let layers = terrain
+                    .fixed_layers()
+                    .ok_or_else(|| format!("Unconfigured terrain ordinal {}", terrain.0))?;
+                let id = self.intern(layers[depth])?;
+                self.fixed_ids[index][depth] = Some(id);
+                return Ok(id);
+            }
+        };
+        self.intern(state)
+    }
+}
+
 impl TerrainPalette for NamedPalette {
     fn stored(&self, id: MaterialId) -> MaterialId {
         self.storage[id as usize]
@@ -650,65 +747,37 @@ impl TerrainPalette for NamedPalette {
         self.basic
     }
     fn pattern_height(&self, t: Terrain) -> Option<i32> {
-        self.custom.get(&t).and_then(|p| p.pattern_height())
+        self.custom.get(t.0 as usize)?.as_ref()?.pattern_height()
     }
     fn material(&mut self, p: Sample) -> Result<MaterialId> {
         self.material_at_seed(self.seed, p)
     }
-    fn material_at_seed(&mut self, seed: i64, p: Sample) -> Result<MaterialId> {
-        let (x, y, z) = (p.x, p.y, crate::tile::round_height(p.z));
-        if let Some(mix) = self.custom.get_mut(&p.terrain) {
-            return Ok(if p.z - p.surface as f32 >= 0.5 {
-                self.basic.air
-            } else {
-                mix.sample_at_seed(seed, x, y, p.z)
-            });
-        }
-        // Java dispatches to overrides before applying the base terrain's
-        // height check. ROCK repeats that check, SNOW deliberately omits it.
-        let dz = z.wrapping_sub(p.surface);
-        let state = match p.terrain {
-            Terrain::ROCK if dz > 0 => return Ok(self.basic.air),
-            Terrain::ROCK | Terrain::SNOW => {
-                if self.field(seed, 188434540).scaled(x, y, z, 4.099, 4.099) > 0. {
-                    "stone"
-                } else {
-                    "cobblestone"
-                }
-            }
-            Terrain::STONE_MIX => self.stone(seed, x, y, z),
-            Terrain::BEACHES | Terrain::BARE_BEACHES => self.beaches(seed, x, y, z),
-            Terrain::MESA => self.mesa(seed, p),
-            // Unlike flood water and the WATER/LAVA terrains, the older
-            // Terrain.RESOURCES and NETHERLIKE fields return the active IDs.
-            Terrain::RESOURCES => match self.resources(seed, x, y, z) {
-                "water[level=0]" => return self.legacy_material(8, 0),
-                "lava[level=0]" => return self.legacy_material(10, 0),
-                state => state,
+    /// Terrain.getMaterial(..., int z, int height) compares Java ints before
+    /// converting the height to float for noise, even beyond 2^24 blocks.
+    fn material_at_integer(
+        &mut self,
+        seed: i64,
+        terrain: Terrain,
+        x: i32,
+        y: i32,
+        z: i32,
+        surface: i32,
+    ) -> Result<MaterialId> {
+        self.sample_terrain(
+            seed,
+            Sample {
+                terrain,
+                x,
+                y,
+                z: z as f32,
+                surface,
             },
-            Terrain::NETHERLIKE => {
-                if f64::from(self.field(seed, 57861047).sample(x, y, z)) > 0.4 {
-                    "glowstone"
-                } else if f64::from(self.field(seed, 81867522).sample(x, y, z)) > 0.4 {
-                    "soul_sand"
-                } else if f64::from(self.field(seed, 189831882).sample(x, y, z)) > 0.4 {
-                    return self.legacy_material(10, 0);
-                } else {
-                    "netherrack"
-                }
-            }
-            Terrain::GRASS_PATH if dz != 0 => "grass_block[snowy=false]",
-            _ if dz > 0 => return Ok(self.basic.air),
-            Terrain::GRASS_PATH if self.legacy_path => "grass_path",
-            Terrain::GRASS_PATH => "dirt_path",
-            terrain => {
-                let layers = terrain
-                    .fixed_layers()
-                    .ok_or_else(|| format!("Unconfigured terrain ordinal {}", terrain.0))?;
-                layers[usize::from(dz < 0)]
-            }
-        };
-        self.intern(state)
+            Some(z),
+        )
+    }
+
+    fn material_at_seed(&mut self, seed: i64, p: Sample) -> Result<MaterialId> {
+        self.sample_terrain(seed, p, None)
     }
     fn solid(&self, id: MaterialId) -> bool {
         !self.properties(id).very_insubstantial
