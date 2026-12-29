@@ -75,22 +75,6 @@ fn defaults(d: &Dimension, version: i32, legacy: bool) -> Result<Vec<Settings>> 
                 "copper_ore" if version < 2724 => 0,
                 _ => chance,
             };
-            let (chance, max) = if legacy {
-                // Dimension.readObject restores the original Resources terrain
-                // as STONE plus a global Resources layer on old projects.
-                match state {
-                    "gold_ore" | "lapis_ore" => (1, 32),
-                    "iron_ore" => (5, 48),
-                    "coal_ore" | "dirt" | "gravel" => (9, i32::MAX),
-                    "diamond_ore" => (1, 16),
-                    "redstone_ore[lit=false]" => (6, 16),
-                    "water[level=0]" => (1, i32::MAX),
-                    "lava[level=0]" => (1, 80),
-                    _ => (chance, max),
-                }
-            } else {
-                (chance, max)
-            };
             Settings {
                 state: state.into(),
                 min,
@@ -100,6 +84,30 @@ fn defaults(d: &Dimension, version: i32, legacy: bool) -> Result<Vec<Settings>> 
             }
         })
         .collect())
+}
+// WorldIO.migrate and Dimension.readObject restore the pre-layer
+// Resources terrain by changing only chance and maximum height. Existing
+// minimum heights and seed offsets belong to the saved resource settings.
+fn restore_terrain(rows: &mut [Settings], original_world: bool) {
+    for row in rows {
+        let name = row
+            .state
+            .trim_start_matches("minecraft:")
+            .split('[')
+            .next()
+            .unwrap();
+        (row.chance, row.max) = match name {
+            "gold_ore" | "lapis_ore" => (1, 32),
+            "iron_ore" => (5, 48),
+            "coal_ore" | "dirt" | "gravel" => (9, i32::MAX),
+            "diamond_ore" => (1, 16),
+            "redstone_ore" => (6, 16),
+            "water" => (1, i32::MAX),
+            "lava" => (1, 80),
+            "emerald_ore" if original_world => (0, 32),
+            _ => continue,
+        };
+    }
 }
 fn saved(s: &Stream, h: Handle) -> Result<Vec<Settings>> {
     let mut rows = Vec::new();
@@ -209,10 +217,29 @@ impl ResourcesExporter {
             .find(|(k, _)| s.class_name(*k) == Some("org.pepsoft.worldpainter.layers.Resources"))
             .map(|(_, v)| v)
             .unwrap_or_default();
-        let (minimum, rows) = if s.int(source, "wpVersion", 0) < 1
-            && s.string_field(source, "subsurfaceMaterial") == Some("RESOURCES")
-        {
-            (8, defaults(d, 1343, true)?)
+        let resources = s.string_field(source, "subsurfaceMaterial") == Some("RESOURCES");
+        let (minimum, rows) = if s.legacy_world(source) {
+            // WorldIO copies the old world's layer settings on top of a new
+            // MCRegion dimension before restoring its resource distribution.
+            let minimum = if resources {
+                s.int(settings, "minimumLevel", 8).clamp(0, 15) as u8
+            } else {
+                0
+            };
+            if minimum == 0 && !d.has_layer(RESOURCES) {
+                return Ok(None);
+            }
+            let mut rows = if settings == Handle::default() {
+                defaults(d, 0, true)?
+            } else {
+                saved(s, settings)?
+            };
+            restore_terrain(&mut rows, true);
+            (minimum, rows)
+        } else if s.int(source, "wpVersion", 0) < 1 && resources {
+            let mut rows = defaults(d, 1343, true)?;
+            restore_terrain(&mut rows, false);
+            (8, rows)
         } else if settings == Handle::default() {
             if !d.has_layer(RESOURCES) {
                 return Ok(None);
