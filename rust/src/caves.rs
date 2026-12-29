@@ -32,11 +32,18 @@ impl Carver {
         h: Handle,
         d: &Dimension,
         version: i32,
+        scope: crate::world_export::LayerScope,
     ) -> Result<Vec<Box<dyn SecondPassLayerExporter>>> {
         let modern = version >= 2724;
         let settings = s.entries(s.reference(h, "layerSettings"))?;
         let mut out: Vec<Box<dyn SecondPassLayerExporter>> = Vec::new();
         if let Some(tunnels) = tunnels::Tunnels::load(s, &settings, d, modern)? {
+            if scope.feature_count(d, crate::tile::CAVES, tunnels.required_layer().is_none()) == 2 {
+                // Each exporter maintains its own set of excavated blocks.
+                if let Some(other) = tunnels::Tunnels::load(s, &settings, d, modern)? {
+                    out.push(Box::new(other));
+                }
+            }
             out.push(Box::new(tunnels));
         }
         for (layer, name, field) in [
@@ -57,23 +64,25 @@ impl Carver {
                 0 => max - 1,
                 n => n.min(max - 1),
             };
-            out.push(Box::new(Self {
-                layer,
-                minimum: s.int(setting, "minimumLevel", i32::MIN),
-                maximum,
-                everywhere,
-                water: s.int(setting, "waterLevel", i32::MIN).max(min - 1),
-                lava: s.int(setting, "floodWithLava", 0) != 0,
-                glass: s.int(setting, "glassCeiling", 0) != 0,
-                breaking: s.int(setting, "surfaceBreaking", 0) != 0,
-                leave_water: s.int(setting, "leaveWater", 1) != 0,
-                decorations: decoration::Decorations::load(s, setting, d.seed(), modern)?,
-                noise: [37, 41, 43, 47, 49, 51]
-                    .into_iter()
-                    .take(if layer == CAVERNS { 1 } else { 6 })
-                    .map(|offset| PerlinNoise::new(d.seed().wrapping_add(offset)))
-                    .collect(),
-            }));
+            for _ in 0..scope.feature_count(d, layer, everywhere > 0) {
+                out.push(Box::new(Self {
+                    layer,
+                    minimum: s.int(setting, "minimumLevel", i32::MIN),
+                    maximum,
+                    everywhere,
+                    water: s.int(setting, "waterLevel", i32::MIN).max(min - 1),
+                    lava: s.int(setting, "floodWithLava", 0) != 0,
+                    glass: s.int(setting, "glassCeiling", 0) != 0,
+                    breaking: s.int(setting, "surfaceBreaking", 0) != 0,
+                    leave_water: s.int(setting, "leaveWater", 1) != 0,
+                    decorations: decoration::Decorations::load(s, setting, d.seed(), modern)?,
+                    noise: [37, 41, 43, 47, 49, 51]
+                        .into_iter()
+                        .take(if layer == CAVERNS { 1 } else { 6 })
+                        .map(|offset| PerlinNoise::new(d.seed().wrapping_add(offset)))
+                        .collect(),
+                }));
+            }
         }
         Ok(out)
     }

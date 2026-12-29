@@ -405,6 +405,7 @@ impl World2 {
                 h,
                 d,
                 self.export_version()?,
+                scope,
             )?);
         }
         second_pass.extend(crate::surface_layers::load(self, h, d)?);
