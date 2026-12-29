@@ -74,7 +74,7 @@ impl World2 {
 
         let platform = s
             .string_field(s.reference(self.source, "platform"), "id")
-            .ok_or("missing platform")?;
+            .unwrap_or("org.pepsoft.mcregion");
         let defaults = match platform {
             "org.pepsoft.anvil.1.13" | "org.pepsoft.anvil.1.17" => (0, 256),
             _ => (-64, 320),

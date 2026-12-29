@@ -290,7 +290,15 @@ pub(crate) fn level_settings(
     let kind = if border.is_some() {
         "FLAT"
     } else {
-        s.string_field(generator, "type").unwrap_or("DEFAULT")
+        s.string_field(generator, "type")
+            .or_else(|| s.string_field(w.source, "generator"))
+            .unwrap_or_else(|| {
+                if s.string_field(w.source, "generatorName") == Some("FLAT") {
+                    "FLAT"
+                } else {
+                    "DEFAULT"
+                }
+            })
     };
     let seed = if border.is_some() {
         surface.minecraft_seed
@@ -305,6 +313,10 @@ pub(crate) fn level_settings(
         Value::Byte(s.int(w.source, "mapFeatures", 1) as i8),
     );
     let (name, version) = match kind {
+        "DEFAULT" | "NETHER" | "END" if platform_version == 0 => ("DEFAULT", None),
+        "LARGE_BIOMES" | "AMPLIFIED" if platform_version == 0 => {
+            return Err("unsupported MCRegion generator".into())
+        }
         "DEFAULT" | "NETHER" | "END" => ("default", Some(1)),
         "LARGE_BIOMES" => ("largeBiomes", Some(0)),
         "AMPLIFIED" => ("amplified", Some(0)),
@@ -326,7 +338,14 @@ pub(crate) fn level_settings(
                 options
             };
             data.insert("generatorOptions".into(), options);
-            ("flat", None)
+            (
+                if platform_version == 0 {
+                    "FLAT"
+                } else {
+                    "flat"
+                },
+                None,
+            )
         }
         "CUSTOM" => {
             if settings != Handle::default() {
@@ -334,6 +353,7 @@ pub(crate) fn level_settings(
             }
             (
                 s.string_field(generator, "name")
+                    .or_else(|| s.string_field(w.source, "generatorName"))
                     .ok_or("missing custom generator name")?,
                 None,
             )

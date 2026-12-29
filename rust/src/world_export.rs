@@ -27,10 +27,21 @@ pub struct ExportReport {
 impl World2 {
     fn export_version(&self) -> Result<i32> {
         let s = &self.stream;
+        if s.int(self.source, "wpVersion", 0) < 6
+            && s.reference(self.source, "platform") == crate::object_stream::Handle::default()
+        {
+            return Ok(match s.int(self.source, "version", 0) {
+                0x4abc => 0,
+                0x4abd => 1343,
+                _ if s.int(self.source, "maxheight", 128) == 256 => 1343,
+                _ => 0,
+            });
+        }
         let platform = s
             .string_field(s.reference(self.source, "platform"), "id")
             .unwrap_or("unknown");
         Ok(match platform {
+            "org.pepsoft.mcregion" => 0,
             "org.pepsoft.anvil" => 1343,
             // DefaultPlugin retains the original 1.13 id for the 1.15-1.16 platform.
             "org.pepsoft.anvil.1.13" => 2230,
@@ -82,7 +93,14 @@ impl World2 {
             "MapHeight".into(),
             Value::Int(surface.dimension.build_limits().1),
         );
-        let mode = s.string_field(w, "gameTypeObj").unwrap_or("SURVIVAL");
+        let mode =
+            s.string_field(w, "gameTypeObj")
+                .unwrap_or_else(|| match s.int(w, "gameType", 0) {
+                    1 => "CREATIVE",
+                    2 => "ADVENTURE",
+                    3 => "HARDCORE",
+                    _ => "SURVIVAL",
+                });
         let hard = mode == "HARDCORE";
         let game = match mode {
             "CREATIVE" => 1,
@@ -128,7 +146,12 @@ impl World2 {
             Value::Long(s.number(border, "sizeLerpTime").unwrap_or(0)),
         );
         let seed = surface.minecraft_seed;
-        if surface.dimension.build_limits().1 == 256 {
+        if version == 0 {
+            data.remove("Version");
+            data.remove("DataVersion");
+            data.insert("version".into(), Value::Int(0x4abc));
+        }
+        if surface.dimension.build_limits().1 == if version == 0 { 128 } else { 256 } {
             data.remove("MapHeight");
         }
         if version <= 2230 {
@@ -318,6 +341,12 @@ impl World2 {
         fs::create_dir(path)?;
         let lock = path.join("session.lock");
         fs::write(&lock, (time.as_millis() as i64).to_be_bytes())?;
+        if version == 0 {
+            crate::numbered::height_files(
+                path,
+                self.detail(0).unwrap().dimension.build_limits().1,
+            )?;
+        }
         self.write_data_packs(
             path,
             self.detail(0).unwrap().dimension.build_limits(),
@@ -445,7 +474,13 @@ impl World2 {
                     post.apply(region, p)?;
                     properties.calculate(region, p)?;
                     if version <= 1343 {
-                        crate::numbered::write_region(&dir, region, p, time.as_secs() as u32)
+                        crate::numbered::write_region(
+                            &dir,
+                            region,
+                            p,
+                            time.as_secs() as u32,
+                            version == 0,
+                        )
                     } else if version <= 2724 {
                         crate::mc115::write_region(&dir, region, p, time.as_secs() as u32)
                     } else {

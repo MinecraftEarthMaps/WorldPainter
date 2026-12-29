@@ -61,8 +61,18 @@ fn level_settings(name: &str, [x, y, z]: [i32; 3], ms: i64, mcem_seed: Option<i6
 /// Write only present chunks. The encoder returns zlib-compressed NBT at absolute chunk coordinates.
 pub fn sparse_region(
     dir: &Path,
+    coords: [i32; 2],
+    seconds: u32,
+    encode: impl FnMut(i32, i32) -> Result<Option<Vec<u8>>>,
+) -> Result<()> {
+    region_file(dir, coords, seconds, false, encode)
+}
+
+pub(crate) fn region_file(
+    dir: &Path,
     [rx, rz]: [i32; 2],
     seconds: u32,
+    mcregion: bool,
     mut encode: impl FnMut(i32, i32) -> Result<Option<Vec<u8>>>,
 ) -> Result<()> {
     let ox = rx.checked_mul(32).ok_or("region overflow")?;
@@ -74,7 +84,8 @@ pub fn sparse_region(
         for x in ox..=ox + 31 {
             let Some(bytes) = encode(x, z)? else { continue };
             if file.is_none() {
-                let mut out = BufWriter::new(File::create(dir.join(format!("r.{rx}.{rz}.mca")))?);
+                let ext = if mcregion { "mcr" } else { "mca" };
+                let mut out = BufWriter::new(File::create(dir.join(format!("r.{rx}.{rz}.{ext}")))?);
                 out.write_all(&header)?;
                 file = Some(out);
             }

@@ -151,11 +151,84 @@ pub(crate) fn write_region(
     region: &Region,
     p: &NamedPalette,
     seconds: u32,
+    mcregion: bool,
 ) -> Result<()> {
     let terrain = dir.join("region");
     std::fs::create_dir_all(&terrain)?;
     let ids = (0..p.state_count())
         .map(|id| numeric(p.state(id as u16)))
         .collect::<Vec<_>>();
-    region.write(&terrain, seconds, |c| compressed(anvil_chunk(c, &ids, p)?))
+    if mcregion {
+        let (x, z) = region.coords;
+        crate::anvil::region_file(&terrain, [x, z], seconds, true, |x, z| {
+            region
+                .chunks
+                .get(&(x, z))
+                .map(|c| compressed(region_chunk(c, &ids, p)?))
+                .transpose()
+        })
+    } else {
+        region.write(&terrain, seconds, |c| compressed(anvil_chunk(c, &ids, p)?))
+    }
+}
+
+// MCRegionChunk stores y contiguous, followed by z and x. The light buffers
+// in ChunkData use Anvil order, so transpose the nibbles with the blocks.
+fn region_chunk(c: &Chunk, ids: &[Option<u16>], p: &NamedPalette) -> Result<Value> {
+    if c.min != 0 || !(32..=2048).contains(&c.max) || !(c.max as u32).is_power_of_two() {
+        return Err("invalid MCRegion build height".into());
+    }
+    let height = c.max as usize;
+    let mut blocks = vec![0i8; 256 * height];
+    let mut data = vec![0i8; 128 * height];
+    let mut sky = vec![0i8; 128 * height];
+    let mut block = vec![0i8; 128 * height];
+    for y in 0..c.max / 16 {
+        let (sun, emission) = light(c, y);
+        for (i, col) in c.columns.iter().enumerate() {
+            let base = ((i % 16) * 16 + i / 16) * height + y as usize * 16;
+            for j in 0..16 {
+                let state = col[y as usize * 16 + j];
+                let n = ids[state as usize]
+                    .ok_or_else(|| format!("no numeric block ID for {}", p.state(state)))?;
+                if n >> 4 > 255 {
+                    return Err(format!("MCRegion block ID {} exceeds eight bits", n >> 4).into());
+                }
+                blocks[base + j] = (n >> 4) as i8;
+                put(&mut data, base + j, n);
+                let idx = j * 128 + i / 2;
+                let shift = (i % 2) * 4;
+                if c.nbt.light_on || !c.nbt.sky_light.is_empty() {
+                    put(&mut sky, base + j, (sun[idx] as u8 >> shift) as u16);
+                }
+                put(&mut block, base + j, (emission[idx] as u8 >> shift) as u16);
+            }
+        }
+    }
+    let heights = ByteArray::new(c.heights.iter().map(|&h| h.clamp(0, 255) as i8).collect());
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_millis() as i64;
+    Ok(
+        nbt!({"Level":{"xPos":c.x,"zPos":c.z,"Blocks":ByteArray::new(blocks),"Data":ByteArray::new(data),
+        "SkyLight":ByteArray::new(sky),"BlockLight":ByteArray::new(block),"HeightMap":heights,
+        "Entities":(&c.nbt.entities),"TileEntities":(&c.nbt.block_entities),
+        "LastUpdate":ms,"TerrainPopulated":(c.terrain_populated as i8)}}),
+    )
+}
+
+pub(crate) fn height_files(path: &Path, max: i32) -> Result<()> {
+    if max == 128 {
+        return Ok(());
+    }
+    if !(32..=2048).contains(&max) || !(max as u32).is_power_of_two() {
+        return Err("invalid MCRegion build height".into());
+    }
+    let exp = max.ilog2();
+    std::fs::write(
+        path.join("maxheight.txt"),
+        format!("#DynamicHeight Save Format 2\nheight={exp}\n"),
+    )?;
+    std::fs::write(path.join("Height.txt"),format!("#HeightMod 1.5\nheight={exp}\nversion=1\nmidheight={max}.0\nwaterlevel={}.0\ngenheight={max}.0\n",max/2-2))?;
+    Ok(())
 }
