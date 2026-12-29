@@ -1,0 +1,55 @@
+{
+  "tiff_sha256": "2b52a82ea3252b5199f5fe154d3cbf5cc8b7a2a844a669cdd585547db1379f12",
+  "chunks_per_pair": 1024,
+  "runs": [
+    {
+      "java": {
+        "seconds": 18.521150593998755,
+        "rss_kib": 756140
+      },
+      "rust": {
+        "seconds": 1.000479598000311,
+        "rss_kib": 315460
+      },
+      "differences": {
+        "java_tree_blocks": 321378,
+        "rust_tree_blocks": 315339,
+        "tree_positions_shared": 315090,
+        "differences_involving_trees": 7141,
+        "states_different": 47332,
+        "non_air_union": 40613781,
+        "biomes_different": 0,
+        "biomes": 1572864
+      }
+    },
+    {
+      "rust": {
+        "seconds": 1.0584290469996631,
+        "rss_kib": 315496
+      },
+      "java": {
+        "seconds": 18.188898813999913,
+        "rss_kib": 755556
+      },
+      "differences": {
+        "java_tree_blocks": 321378,
+        "rust_tree_blocks": 315339,
+        "tree_positions_shared": 315090,
+        "differences_involving_trees": 7141,
+        "states_different": 47332,
+        "non_air_union": 40613781,
+        "biomes_different": 0,
+        "biomes": 1572864
+      }
+    }
+  ],
+  "java": {
+    "seconds": 18.355024703999334,
+    "rss_kib": 755848.0
+  },
+  "rust": {
+    "seconds": 1.029454322499987,
+    "rss_kib": 315478.0
+  },
+  "speedup": 17.829858307287417
+}

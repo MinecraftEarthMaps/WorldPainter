@@ -1,0 +1,88 @@
+{
+  "bundled": {
+    "runs": [
+      {
+        "java": 16.111038630999246,
+        "java_export": 11.086,
+        "rust": 6.532191383999816,
+        "rust_export": 1.1657813839992741,
+        "differences": {
+          "java_tree_blocks": 658255,
+          "rust_tree_blocks": 657873,
+          "tree_positions_shared": 623639,
+          "differences_involving_trees": 91665,
+          "states_different": 136299,
+          "non_air_union": 41014832,
+          "biomes_different": 0,
+          "biomes": 1572864
+        }
+      },
+      {
+        "java": 16.2142702809997,
+        "java_export": 10.784,
+        "rust": 6.126330249000603,
+        "rust_export": 1.1330647730010242,
+        "differences": {
+          "java_tree_blocks": 658255,
+          "rust_tree_blocks": 657873,
+          "tree_positions_shared": 623639,
+          "differences_involving_trees": 91665,
+          "states_different": 136299,
+          "non_air_union": 41014832,
+          "biomes_different": 0,
+          "biomes": 1572864
+        }
+      }
+    ],
+    "median_seconds": {
+      "java": 16.162654455999473,
+      "rust": 6.329260816500209,
+      "java_export": 10.935,
+      "rust_export": 1.1494230785001491,
+      "speedup": 2.5536401365960266
+    }
+  },
+  "custom": {
+    "runs": [
+      {
+        "java": 16.051436363999528,
+        "java_export": 10.781,
+        "rust": 6.19981966800151,
+        "rust_export": 1.101840749000985,
+        "differences": {
+          "java_tree_blocks": 321378,
+          "rust_tree_blocks": 315339,
+          "tree_positions_shared": 315090,
+          "differences_involving_trees": 7141,
+          "states_different": 47332,
+          "non_air_union": 40613781,
+          "biomes_different": 0,
+          "biomes": 1572864
+        }
+      },
+      {
+        "java": 14.835139491000518,
+        "java_export": 9.754,
+        "rust": 6.05437721799899,
+        "rust_export": 1.001473865000662,
+        "differences": {
+          "java_tree_blocks": 321378,
+          "rust_tree_blocks": 315339,
+          "tree_positions_shared": 315090,
+          "differences_involving_trees": 7141,
+          "states_different": 47332,
+          "non_air_union": 40613781,
+          "biomes_different": 0,
+          "biomes": 1572864
+        }
+      }
+    ],
+    "median_seconds": {
+      "java": 15.443287927500023,
+      "rust": 6.12709844300025,
+      "java_export": 10.2675,
+      "rust_export": 1.0516573070008235,
+      "speedup": 2.5204896038748683
+    }
+  }
+}
