@@ -63,7 +63,7 @@ fn write(r: &mut Region, pos: Pos, sky: bool, value: u8) -> bool {
     true
 }
 
-pub(super) fn distance(p: &NamedPalette, id: MaterialId) -> Option<u8> {
+fn distance(p: &NamedPalette, id: MaterialId) -> Option<u8> {
     p.state(id)
         .split(['[', ',', ']'])
         .find_map(|s| s.strip_prefix("distance=")?.parse().ok())
@@ -102,6 +102,7 @@ impl BlockPropertiesCalculator {
         if end <= low {
             return Ok(());
         }
+        let mut variants = LeafVariants::default();
         let mut heights = BTreeMap::new();
         for (&key, c) in r.chunks.range((x0, i32::MIN)..=(x1, i32::MAX)) {
             if !(y0..=y1).contains(&key.1) {
@@ -133,11 +134,12 @@ impl BlockPropertiesCalculator {
                     let mut above = read(r, (x, y, start + 1), true);
                     for z in (low..=start).rev() {
                         let pos = (x, y, z);
-                        let id = r.block(x, y, z).unwrap();
-                        let props = p.properties(id);
-                        if self.distance && props.leaf && distance(p, id).is_some() {
-                            r.set_block(x, y, z, p.without_property(id, "distance")?);
+                        let mut id = r.block(x, y, z).unwrap();
+                        if self.distance && p.properties(id).leaf {
+                            id = variants.get(p, id, UNSET_LEAF)?;
+                            r.set_block(x, y, z, id);
                         }
+                        let props = p.properties(id);
                         if self.sky {
                             let loss = self.opacity(props);
                             if above != 15 || loss != 0 {
@@ -162,7 +164,7 @@ impl BlockPropertiesCalculator {
                         for z in (from..=to.min(limit)).rev() {
                             let pos = (x, y, z);
                             let id = r.block(x, y, z).unwrap();
-                            let props = p.properties(id);
+                            let mut props = p.properties(id);
                             let mut changed = false;
                             if self.distance && props.leaf {
                                 let old = distance(p, id).unwrap_or(8);
@@ -178,12 +180,9 @@ impl BlockPropertiesCalculator {
                                     d = d.min(candidate);
                                 }
                                 if d != old {
-                                    r.set_block(
-                                        x,
-                                        y,
-                                        z,
-                                        p.with_property(id, "distance", &d.to_string())?,
-                                    );
+                                    let updated = variants.get(p, id, d)?;
+                                    r.set_block(x, y, z, updated);
+                                    props = p.properties(updated);
                                     changed = true;
                                 }
                             }
@@ -242,7 +241,7 @@ impl BlockPropertiesCalculator {
                         if self.remove
                             && props.leaf
                             && distance(p, id).is_some_and(|v| v > 6)
-                            && !p.state(id).contains("persistent=true")
+                            && !persistent(p, id)
                         {
                             r.set_block(x, y, z, p.materials().air);
                             if self.sky && read(r, pos, true) < 15 {
