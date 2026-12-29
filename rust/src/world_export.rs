@@ -41,6 +41,16 @@ pub(crate) enum LayerScope {
 }
 
 impl LayerScope {
+    // Only AbstractWorldExporter filters excluded custom layers. Floor
+    // exporters enumerate the dimension or tile layers directly.
+    pub(crate) fn includes_custom(
+        self,
+        s: &crate::object_stream::Stream,
+        h: crate::object_stream::Handle,
+    ) -> bool {
+        self != Self::Main || s.exports_custom_layer(h)
+    }
+
     pub(crate) fn feature_count(
         self,
         d: &crate::dimension::Dimension,
@@ -373,6 +383,7 @@ impl World2 {
         h: crate::object_stream::Handle,
         palette: &mut NamedPalette,
         skip_resources: bool,
+        pending: &mut BTreeSet<String>,
         scope: LayerScope,
     ) -> Result<Vec<Box<dyn crate::chunk_factory::FirstPassLayerExporter>>> {
         let s = &self.stream;
@@ -393,11 +404,11 @@ impl World2 {
                 }
                 out.push(Box::new(resources));
             }
-            for pockets in crate::pockets::Pockets::load(self, d, palette)? {
+            for pockets in crate::pockets::Pockets::load(self, d, palette, scope, pending)? {
                 out.push(Box::new(pockets));
             }
         }
-        for cover in crate::ground_cover::GroundCover::load(self, d, palette)? {
+        for cover in crate::ground_cover::GroundCover::load_in(self, d, palette, scope)? {
             out.push(Box::new(cover));
         }
         out.sort_by(|a, b| a.order().compare(b.order()));
@@ -422,17 +433,18 @@ impl World2 {
                 scope,
             )?);
         }
-        second_pass.extend(crate::surface_layers::load(self, h, d)?);
+        second_pass.extend(crate::surface_layers::load(self, h, d, scope)?);
         second_pass.extend(crate::plants::PlantLayer::load(
             self,
             d,
             options.disable_block_rules,
+            scope,
         )?);
         if let Some(river) = crate::river::River::load(d, palette)? {
             second_pass.push(Box::new(river));
         }
-        second_pass.extend(crate::objects::layer::Bo2LayerExporter::load(
-            self, d, palette,
+        second_pass.extend(crate::objects::layer::Bo2LayerExporter::load_in(
+            self, d, palette, scope,
         )?);
         if let Some(frost) = crate::frost::FrostExporter::load(s, h, d)? {
             for _ in 0..scope.feature_count(d, crate::tile::FROST, frost.everywhere) {
@@ -473,6 +485,7 @@ impl World2 {
             h,
             &mut palette,
             options.skips(Step::Resources),
+            pending,
             LayerScope::Main,
         )? {
             factory.add_exporter(layer);
@@ -637,14 +650,6 @@ impl World2 {
                     None
                 };
             for (id, (_, key)) in &self.layers {
-                if !options.skips(Step::Resources)
-                    && s.class_name(*key)
-                        == Some("org.pepsoft.worldpainter.layers.pockets.UndergroundPocketsLayer")
-                    && s.exports_custom_layer(*key)
-                    && !crate::pockets::has_saved_seed(s, *key)
-                {
-                    pending.insert(format!("{id} uses a stable seed offset because the Java identity hash is not saved"));
-                }
                 if !matches!(
                     s.class_name(*key).and_then(|n| n.rsplit('.').next()),
                     Some(

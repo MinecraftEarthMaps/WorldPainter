@@ -28,6 +28,7 @@ pub(crate) fn load(
     w: &World2,
     h: Handle,
     d: &Dimension,
+    scope: crate::world_export::LayerScope,
 ) -> Result<Vec<Box<dyn SecondPassLayerExporter>>> {
     let mut out: Vec<Box<dyn SecondPassLayerExporter>> = Vec::new();
     let s = &w.stream;
@@ -54,7 +55,7 @@ pub(crate) fn load(
         .copied()
         .filter(|&(l, k)| {
             s.class_name(k) == Some("org.pepsoft.worldpainter.layers.CliffCarver")
-                && s.exports_custom_layer(k)
+                && scope.includes_custom(s, k)
                 && present(l)
         })
         .collect::<Vec<_>>();

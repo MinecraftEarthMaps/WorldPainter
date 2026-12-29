@@ -36,11 +36,11 @@ impl Stream {
 pub(crate) fn register_children(s: &Stream, layers: &mut Layers) -> Result<()> {
     let mut stack: Vec<_> = layers.values().map(|&(_, h)| h).collect();
     while let Some(parent) = stack.pop() {
-        if !s.exports_custom_layer(parent) {
-            continue;
-        }
+        // An excluded tunnel can still be painted on a custom floor.
         let children = match s.class_name(parent) {
-            Some(CLASS) => s.list(s.reference(parent, "layers"))?,
+            Some(CLASS) if s.exports_custom_layer(parent) => {
+                s.list(s.reference(parent, "layers"))?
+            }
             Some("org.pepsoft.worldpainter.layers.tunnel.TunnelLayer") => {
                 let mut children = Vec::new();
                 for roof in [false, true] {

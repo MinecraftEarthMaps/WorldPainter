@@ -34,11 +34,17 @@ fn material_hash(s: &Stream, mixed: Handle) -> Option<i32> {
     let value = s.number(id, "mostSigBits")? ^ s.number(id, "leastSigBits")?;
     Some((value ^ (value >> 32)) as i32)
 }
-pub(crate) fn has_saved_seed(s: &Stream, h: Handle) -> bool {
+fn has_saved_seed(s: &Stream, h: Handle) -> bool {
     material_hash(s, s.reference(h, "mixedMaterial")).is_some()
 }
 impl Pockets {
-    pub fn load(w: &World2, d: &Dimension, p: &mut NamedPalette) -> Result<Vec<Self>> {
+    pub fn load(
+        w: &World2,
+        d: &Dimension,
+        p: &mut NamedPalette,
+        scope: crate::world_export::LayerScope,
+        pending: &mut std::collections::BTreeSet<String>,
+    ) -> Result<Vec<Self>> {
         let s = &w.stream;
         let mut layers = w
             .layers
@@ -47,13 +53,19 @@ impl Pockets {
             .filter(|&(l, h)| {
                 s.class_name(h)
                     == Some("org.pepsoft.worldpainter.layers.pockets.UndergroundPocketsLayer")
-                    && s.exports_custom_layer(h)
+                    && scope.includes_custom(s, h)
                     && d.has_layer(l)
             })
             .collect::<Vec<_>>();
         layers.sort_by_key(|&(layer, _)| layer);
         let mut out = Vec::new();
         for (layer, h) in layers {
+            if !has_saved_seed(s, h) {
+                let id = s.layer_id(h)?;
+                pending.insert(format!(
+                    "{id} uses a stable seed offset because the Java identity hash is not saved"
+                ));
+            }
             let mixed = s.reference(h, "mixedMaterial");
             let legacy = s.reference(h, "material");
             // MixedMaterial.hashCode delegates to UUID.hashCode. Java enum identity

@@ -41,6 +41,14 @@ pub struct GroundCover {
 }
 impl GroundCover {
     pub fn load(w: &World2, d: &Dimension, p: &mut NamedPalette) -> Result<Vec<Self>> {
+        Self::load_in(w, d, p, crate::world_export::LayerScope::Main)
+    }
+    pub(crate) fn load_in(
+        w: &World2,
+        d: &Dimension,
+        p: &mut NamedPalette,
+        scope: crate::world_export::LayerScope,
+    ) -> Result<Vec<Self>> {
         let s = &w.stream;
         let mut layers: Vec<_> = w
             .layers
@@ -49,7 +57,7 @@ impl GroundCover {
             .filter(|&(l, h)| {
                 s.class_name(h)
                     == Some("org.pepsoft.worldpainter.layers.groundcover.GroundCoverLayer")
-                    && s.exports_custom_layer(h)
+                    && scope.includes_custom(s, h)
                     && d.has_layer(l)
             })
             .collect();

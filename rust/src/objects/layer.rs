@@ -38,6 +38,14 @@ impl Bo2LayerExporter {
         d: &Dimension,
         p: &mut NamedPalette,
     ) -> Result<Vec<Box<dyn SecondPassLayerExporter>>> {
+        Self::load_in(world, d, p, crate::world_export::LayerScope::Main)
+    }
+    pub(crate) fn load_in(
+        world: &World2,
+        d: &Dimension,
+        p: &mut NamedPalette,
+        scope: crate::world_export::LayerScope,
+    ) -> Result<Vec<Box<dyn SecondPassLayerExporter>>> {
         let s = &world.stream;
         let mut layers: Vec<_> = world
             .layers
@@ -45,7 +53,7 @@ impl Bo2LayerExporter {
             .copied()
             .filter(|&(l, h)| {
                 s.class_name(h) == Some("org.pepsoft.worldpainter.layers.Bo2Layer")
-                    && s.exports_custom_layer(h)
+                    && scope.includes_custom(s, h)
                     && d.has_layer(l)
             })
             .collect();

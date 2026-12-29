@@ -55,6 +55,7 @@ impl PlantLayer {
         w: &World2,
         d: &Dimension,
         disable_block_rules: bool,
+        scope: crate::world_export::LayerScope,
     ) -> Result<Vec<Box<dyn SecondPassLayerExporter>>> {
         let s = &w.stream;
         let mut layers = w
@@ -63,7 +64,7 @@ impl PlantLayer {
             .copied()
             .filter(|&(l, h)| {
                 s.class_name(h) == Some("org.pepsoft.worldpainter.layers.plants.PlantLayer")
-                    && s.exports_custom_layer(h)
+                    && scope.includes_custom(s, h)
                     && d.has_layer(l)
             })
             .collect::<Vec<_>>();

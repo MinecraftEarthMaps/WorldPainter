@@ -79,7 +79,7 @@ pub(crate) fn load(
         floors: BTreeMap::new(),
         active: BTreeSet::new(),
     }
-    .layers(anchor, d)
+    .layers(anchor, d, LayerScope::Main)
 }
 
 struct Loader<'a> {
@@ -93,7 +93,12 @@ struct Loader<'a> {
     active: BTreeSet<Anchor>,
 }
 impl Loader<'_> {
-    fn layers(&mut self, anchor: &Anchor, d: &Dimension) -> Result<(First, Second)> {
+    fn layers(
+        &mut self,
+        anchor: &Anchor,
+        d: &Dimension,
+        scope: LayerScope,
+    ) -> Result<(First, Second)> {
         // A floor may be reused by siblings, but cannot contain itself.
         if !self.active.insert(anchor.clone()) {
             return Err(format!("recursive tunnel floor dimension {anchor:?}").into());
@@ -107,7 +112,7 @@ impl Loader<'_> {
             .copied()
             .filter(|&(l, h)| {
                 s.class_name(h) == Some("org.pepsoft.worldpainter.layers.tunnel.TunnelLayer")
-                    && s.exports_custom_layer(h)
+                    && scope.includes_custom(s, h)
                     && d.has_layer(l)
             })
             .collect::<Vec<_>>();
@@ -195,16 +200,14 @@ impl Loader<'_> {
                 } else {
                     LayerScope::CaveFloor
                 };
-                let mut first = w.first_layers(
-                    floor,
-                    project.source,
-                    self.p,
-                    self.options.skips(crate::export_settings::Step::Resources),
-                    scope,
-                )?;
+                // World export step exclusions apply to the main layer set.
+                // TunnelLayerExporter and FloatingLayerExporter build their
+                // own lists without applying the Resources exclusion.
+                let mut first =
+                    w.first_layers(floor, project.source, self.p, false, self.pending, scope)?;
                 let mut second =
                     w.feature_layers(floor, project.source, self.p, self.options, scope)?;
-                let (nested_first, nested_second) = self.layers(floor_anchor, floor)?;
+                let (nested_first, nested_second) = self.layers(floor_anchor, floor, scope)?;
                 first.extend(nested_first);
                 second.extend(nested_second);
                 first.sort_by(|a, b| a.order().compare(b.order()));
