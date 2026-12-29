@@ -46,6 +46,7 @@ pub mod block_properties;
 pub mod chunk_factory;
 pub mod dimension;
 pub mod export;
+pub mod jnbt;
 pub mod lighting;
 pub mod materials;
 pub mod mc118;

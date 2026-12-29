@@ -43,7 +43,19 @@ impl Stream {
     pub(crate) fn int(&self, h: Handle, name: &str, default: i32) -> i32 {
         self.number(h, name).map_or(default, |n| n as i32)
     }
-    pub fn entries(&self, h: Handle) -> Result<Vec<(Handle, Handle)>> {
+    pub fn entries(&self, mut h: Handle) -> Result<Vec<(Handle, Handle)>> {
+        for _ in 0..32 {
+            if !matches!(
+                self.class_name(h),
+                Some(
+                    "java.util.Collections$UnmodifiableMap"
+                        | "java.util.Collections$SynchronizedMap"
+                )
+            ) {
+                break;
+            }
+            h = self.reference(h, "m");
+        }
         // Guava ImmutableMap.SerializedForm stores two parallel Object arrays.
         if let (Node::Objects(keys), Node::Objects(values)) = (
             self.node(self.reference(h, "keys")),
@@ -66,7 +78,7 @@ impl Stream {
             .map(|pair| (pair[0], pair[1]))
             .collect())
     }
-    fn array(&self, h: Handle, name: &str, code: u8) -> Result<&[u8]> {
+    pub(crate) fn array(&self, h: Handle, name: &str, code: u8) -> Result<&[u8]> {
         match self.node(self.reference(h, name)) {
             Node::PrimitiveArray(kind, bytes) if *kind == code => Ok(bytes),
             _ => Err(format!("missing or invalid array {name}").into()),
@@ -223,7 +235,7 @@ fn read_dimension(
     d.subsurface =
         Terrain::from_enum_name(sub).ok_or_else(|| format!("unknown subsurface material {sub}"))?;
     let mut custom_biomes = HashMap::new();
-    for b in s.elements(s.reference(h, "customBiomes")) {
+    for b in s.list(s.reference(h, "customBiomes"))? {
         custom_biomes.insert(
             s.int(b, "id", -1).try_into()?,
             s.string_field(b, "name")
