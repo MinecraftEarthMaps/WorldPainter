@@ -40,6 +40,28 @@ impl Noise {
             z as f32 / horizontal,
             y as f32 / vertical,
         ];
+        self.at(a, b, c)
+    }
+    // Layered mixed_desert_dirt_grass terrain. The four octaves use double
+    // coordinates, but MixedMaterial narrows each slope adjustment to float.
+    pub fn bare(&self, x: i32, z: i32, y: i32) -> u16 {
+        let mut noise = 0.;
+        for factor in [1., 2., 4., 8.] {
+            let coord =
+                |v: i32| (v as f64 / f64::from(65.537f32) / f64::from(1.4f32) * factor) as f32;
+            noise += f64::from(self.at(coord(x), coord(z), coord(y)));
+        }
+        let layer = (y as f64 + noise * 17.5) as f32;
+        let layer = (layer as f64 - 0.052407779283041196 * x as f64) as f32;
+        let layer = (layer as f64 - 0.1227845609029046 * z as f64) as f32;
+        match ((layer + 0.5).floor() as i32).rem_euclid(17) {
+            2..=5 => super::GRASS,
+            9..=11 => super::SANDSTONE,
+            12..=14 => super::SAND,
+            _ => super::DIRT,
+        }
+    }
+    fn at(&self, a: f32, b: f32, c: f32) -> f32 {
         let [i, j, k] = [a, b, c].map(|v| v.floor() as i32);
         let [x, y, z] = [a, b, c].map(|v| v - v.floor());
         let perm = |i: i32| self.0[(i & 255) as usize] as i32;

@@ -52,7 +52,7 @@ impl Map {
         }
         for (i, col) in self.columns.iter_mut().enumerate() {
             let h = self.heights[i];
-            if col[h] != GRASS || col[h + 1] != AIR {
+            if self.layered[i] || col[h] != GRASS || col[h + 1] != AIR {
                 continue;
             }
             let x = self.grid.x + (i % self.grid.w) as i32;
@@ -109,7 +109,8 @@ impl Map {
                         let i = (cz + dz) * grid.w + cx + dx;
                         let x = wx + dx as i32;
                         let z = wz + dz as i32;
-                        if self.heights[i] != sea
+                        if self.layered[i]
+                            || self.heights[i] != sea
                             || self.columns[i][sea] != GRASS
                             || !noise.cane(x, z)
                         {

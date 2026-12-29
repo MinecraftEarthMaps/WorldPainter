@@ -136,6 +136,18 @@ impl Map {
                 });
             }
         }
+        // Partial blocks that receive light take it from directly above.
+        for (i, col) in self.columns.iter().enumerate() {
+            let h = self.heights[i];
+            if trees::name(&self.palette[col[h] as usize]) == "minecraft:dirt_path" {
+                let above = sky[i][h + 1];
+                sky[i][h] = if above == 15 {
+                    15
+                } else {
+                    above.saturating_sub(1)
+                };
+            }
+        }
         sky
     }
 }
@@ -162,6 +174,7 @@ fn sky_and_lateral_spread() {
         palette: ["air", "bedrock", "dirt", "grass_block", "water"]
             .map(state)
             .to_vec(),
+        layered: vec![],
         habitat: vec![],
         biomes: vec![],
     };

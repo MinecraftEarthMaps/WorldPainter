@@ -10,7 +10,7 @@ from pathlib import Path
 here = Path(__file__).resolve().parent.parent
 
 
-def export(root, dest, native):
+def export(root, dest, native, *, measure=True):
     recipe = json.loads((root / "recipe.json").read_text())
     args = recipe["args"]
     args[1] = str(root / "inputs")
@@ -45,12 +45,18 @@ def export(root, dest, native):
             args[34],
             args[2],
             args[3],
+            "--water-level",
+            args[9],
         ]
+        if args[21] == "0":
+            cmd.append("--no-climate")
         if args[22] == "1":
             cmd.append("--city")
-    cmd = ["/usr/bin/time", "-f", "%M", "-o", str(dest / "rss"), *cmd]
+    if measure:
+        cmd = ["/usr/bin/time", "-f", "%M", "-o", str(dest / "rss"), *cmd]
     with (dest / "export.log").open("w") as log:
-        start = time.perf_counter()
+        if measure:
+            start = time.perf_counter()
         subprocess.run(
             cmd,
             cwd=here if native else recipe["cwd"],
@@ -59,11 +65,13 @@ def export(root, dest, native):
             stderr=subprocess.STDOUT,
             check=True,
         )
-        seconds = time.perf_counter() - start
+        if measure:
+            seconds = time.perf_counter() - start
     if not list(dest.rglob("r.*.mca")):
         raise ValueError("No region files")
-    print(dest, seconds, flush=True)
-    return seconds
+    if measure:
+        print(dest, seconds, flush=True)
+        return seconds
 
 
 if __name__ == "__main__":

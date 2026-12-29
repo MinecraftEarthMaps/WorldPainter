@@ -81,6 +81,10 @@ const GRAVEL: u16 = 7;
 const CLAY: u16 = 8;
 const SANDSTONE: u16 = 9;
 const COBBLE: u16 = 12;
+const TUFF: u16 = 14;
+const CYAN_TERRACOTTA: u16 = 15;
+const DEEPSLATE: u16 = 16;
+const DIRT_PATH: u16 = 17;
 type Column = [u16; H];
 
 fn raster(grid: Grid, path: &Path) -> Result<Vec<u16>> {
@@ -107,6 +111,7 @@ struct Map {
     columns: Vec<Column>,
     heights: Vec<usize>,
     habitat: Vec<u16>,
+    layered: Vec<bool>,
     biomes: Vec<u16>,
     palette: Vec<Value>,
 }
@@ -131,9 +136,10 @@ fn state(name: &str) -> Value {
 
 fn snowy(b: u16) -> u16 {
     match b {
-        1 | 252 => 12,
-        4 | 5 | 27 | 32 | 132 | 155 | 160 => 30,
-        6 | 29 => 250,
+        1 | 2 | 35 | 129 | 252 => 12,
+        4 | 5 | 21 | 23 | 27 | 32 | 132 | 155 | 160 | 168 => 30,
+        6 | 29 | 38 | 246 | 247 => 250,
+        37 | 131 | 163 => 253,
         7 => 11,
         16 => 26,
         _ => b,
@@ -143,14 +149,20 @@ fn biome(id: u16) -> Result<Value> {
     let name = match id {
         0 => "ocean",
         1 => "plains",
+        2 => "desert",
         3 => "windswept_hills",
         4 => "forest",
         5 => "taiga",
         6 => "swamp",
         7 => "river",
+        10 => "frozen_ocean",
         11 => "frozen_river",
         12 => "snowy_plains",
+        14 => "mushroom_fields",
         16 => "beach",
+        21 => "jungle",
+        23 => "sparse_jungle",
+        24 => "deep_ocean",
         25 => "stony_shore",
         26 => "snowy_beach",
         27 => "birch_forest",
@@ -158,12 +170,36 @@ fn biome(id: u16) -> Result<Value> {
         30 => "snowy_taiga",
         32 => "old_growth_pine_taiga",
         34 => "windswept_forest",
+        35 => "savanna",
+        36 => "savanna_plateau",
+        37 => "badlands",
+        38 => "wooded_badlands",
+        44 => "warm_ocean",
+        45 => "lukewarm_ocean",
         46 => "cold_ocean",
+        48 => "deep_lukewarm_ocean",
+        49 => "deep_cold_ocean",
+        50 => "deep_frozen_ocean",
+        129 => "sunflower_plains",
+        131 => "windswept_gravelly_hills",
         132 => "flower_forest",
         155 => "old_growth_birch_forest",
         160 => "old_growth_spruce_taiga",
+        163 => "windswept_savanna",
+        165 => "eroded_badlands",
+        168 => "bamboo_jungle",
+        174 => "dripstone_caves",
+        175 => "lush_caves",
+        245 => "pale_garden",
+        246 => "cherry_grove",
+        247 => "mangrove_swamp",
+        248 => "deep_dark",
+        249 => "frozen_peaks",
         250 => "grove",
+        251 => "jagged_peaks",
         252 => "meadow",
+        253 => "snowy_slopes",
+        254 => "stony_peaks",
         _ => return Err(format!("unsupported biome {id}").into()),
     };
     Ok(Value::String(format!("minecraft:{name}")))
@@ -185,32 +221,57 @@ fn prevalent(ids: impl Iterator<Item = u16>) -> u16 {
 }
 
 impl Map {
-    fn load(dir: &Path, x: i32, z: i32, sea: usize, city_details: bool) -> Result<Self> {
+    fn load(
+        dir: &Path,
+        x: i32,
+        z: i32,
+        sea: usize,
+        city_details: bool,
+        climate: bool,
+    ) -> Result<Self> {
         let dimensions = Decoder::new(BufReader::new(File::open(dir.join("dem_modified.tif"))?))?
             .dimensions()?;
         let grid = Grid::new(dimensions, x, z)?;
         let read = |name: &str| raster(grid, &dir.join(format!("{name}.tif")));
         let heights: Vec<_> = read("dem_modified")?.into_iter().map(usize::from).collect();
         let mut habitat = vec![1; grid.len()];
+        // Apply masks in the order used by the vanilla P3, P4 and P5 layers.
         for (mask, id) in [
-            ("forest", 4),
-            ("birch_forest", 27),
-            ("old_growth_birch_forest", 155),
-            ("dark_forest", 29),
-            ("meadow", 252),
-            ("plains", 1),
-            ("swamp", 6),
-            ("taiga", 5),
-            ("old_growth_pine_taiga", 32),
-            ("old_growth_spruce_taiga", 160),
-            ("windswept_hills", 3),
+            ("biomes/flowerforest_biome", 132),
+            ("biomes/forest_biome", 4),
+            ("biomes/mangrove_biome", 247),
+            ("biomes/lushcaves_biome", 175),
+            ("biomes/jungle_biome", 21),
+            ("biomes/sparse_jungle_biome", 23),
+            ("biomes/bamboo_jungle_biome", 168),
+            ("biomes/birch_forest_biome", 27),
+            ("biomes/old_growth_birch_forest_biome", 155),
+            ("biomes/dark_forest_biome", 29),
+            ("biomes/cherry_grove_biome", 246),
+            ("biomes/meadow_biome", 252),
+            ("meadow_osm_mask", 252),
+            ("biomes/plains_biome", 1),
+            ("biomes/swamp_biome", 6),
+            ("biomes/taiga_biome", 5),
+            ("biomes/savanna_biome", 35),
+            ("biomes/windswept_savanna_biome", 163),
+            ("biomes/sunflower_plains_biome", 129),
+            ("biomes/old_growth_pine_taiga_biome", 32),
+            ("biomes/old_growth_spruce_taiga_biome", 160),
+            ("biomes/snowy_taiga_biome", 30),
+            ("biomes/grove_biome", 250),
+            ("glacier_osm_mask", 249),
+            ("biomes/windswept_hills_biome", 3),
+            ("biomes/windswept_gravelly_hills_biome", 131),
+            ("biomes/desert_biome", 2),
+            ("wetland_osm_mask", 6),
+            ("wood_nonpolygons_osm_mask", 132),
+            ("wood_polygons_osm_mask", 132),
+            ("biomes/wooded_badlands", 38),
         ] {
-            for (b, m) in habitat
-                .iter_mut()
-                .zip(read(&format!("biomes/{mask}_biome"))?)
-            {
-                if m != 0 {
-                    *b = id
+            for (b, m) in habitat.iter_mut().zip(read(mask)?) {
+                if m == 1 {
+                    *b = id;
                 }
             }
         }
@@ -226,23 +287,28 @@ impl Map {
         let ocean = read("base_ocean_mask")?;
         let wet = read("bathymetry_mask")?;
         let temperature = read("sea_temperature_classes")?;
+        let coral = read("coral_reefs")?;
+        let ice = read("seaice_extent")?;
+        let deep = read("deep_ocean_mask")?;
         let river = read("landmask_waterpland_water1")?;
         let beaches = noise::Beaches::new();
         let basin = read("waterbasins_osm_mask")?;
         let scrub = read("scrub_soil")?;
+        let strata = noise::Noise::new(55904327);
         let rock_noise = noise::Noise::new(188434540);
         let bare_rock = read("biomes/bare_biome")?;
         let rock = read("barerock_osm_mask")?;
         let beach = read("beaches_osm_mask")?;
-        let meadow = read("meadow_osm_mask")?;
+
         let bare = read("biomes/bare_biome_shrub")?;
-        let wood = read("wood_polygons_osm_mask")?;
+
         let roads = optional("roads_osm_mask")?;
         let buildings = optional("buildings_mask_osm_mask")?;
         let finish = read("surface_finish")?;
         let profiles = read("water_profiles")?;
         let depth_noise = noise::Noise::new(180728193);
         let mut columns = vec![[AIR; H]; grid.len()];
+        let mut layered = vec![false; grid.len()];
         let mut biomes = Vec::with_capacity(grid.len());
         for (i, c) in columns.iter_mut().enumerate() {
             let h = heights[i];
@@ -250,12 +316,12 @@ impl Map {
                 return Err("terrain outside build range".into());
             }
             let b = &mut habitat[i];
+            let slope = grid.slope(&heights, i);
+            let desert_cliff = *b == 2 && slope >= 15_f32.to_radians().tan();
             for (mask, id) in [
-                (meadow[i], 252),
-                (wood[i], 132),
                 (
                     beach[i],
-                    if beach[i] != 0 && grid.slope(&heights, i) >= 18_f32.to_radians().tan() {
+                    if beach[i] != 0 && slope >= 18_f32.to_radians().tan() {
                         25
                     } else {
                         16
@@ -272,9 +338,21 @@ impl Map {
             if *b >= 255 {
                 return Err("invalid biome".into());
             }
-            biomes.push(if *b == 0 && temperature[i] == 1 {
-                46
-            } else if snow[i] != 0 {
+            biomes.push(if !climate {
+                *b
+            } else if *b == 0 {
+                match (coral[i], ice[i], temperature[i], deep[i] == 1) {
+                    (1, _, _, _) => 44,
+                    (_, 1, _, true) => 50,
+                    (_, 1, _, false) => 10,
+                    (_, _, 1, true) => 49,
+                    (_, _, 1, false) => 46,
+                    (_, _, 3, true) => 48,
+                    (_, _, 3, false) => 45,
+                    (_, _, _, true) => 24,
+                    _ => 0,
+                }
+            } else if snow[i] == 1 {
                 snowy(*b)
             } else {
                 *b
@@ -283,7 +361,12 @@ impl Map {
             c[1..=h].fill(DIRT);
             let mut top = match finish[i] {
                 0 if beach[i] != 0 => SAND,
-                0 if rock[i] != 0 || (bare_rock[i] != 0 && grid.slope(&heights, i) >= 1.) => COBBLE,
+                0 if desert_cliff => SANDSTONE,
+                0 if bare_rock[i] != 0 && slope >= 89_f32.to_radians().tan() => DIRT_PATH,
+                0 if bare_rock[i] != 0 && slope >= 75_f32.to_radians().tan() => DEEPSLATE,
+                0 if bare_rock[i] != 0 && slope >= 65_f32.to_radians().tan() => CYAN_TERRACOTTA,
+                0 if bare_rock[i] != 0 && slope >= 55_f32.to_radians().tan() => TUFF,
+                0 if rock[i] != 0 || (bare_rock[i] != 0 && slope >= 1.) => COBBLE,
                 0 if bare[i] != 0 || (wet[i] != 0 && h < sea) => DIRT,
                 0 => GRASS,
                 1..=3 | 10 => STONE,
@@ -309,13 +392,28 @@ impl Map {
                     3 + ((depth_noise.sample(x, z, h as i32 - 64) + 0.5) * 4.).round() as usize;
                 let mut bottom = h.saturating_sub(depth);
                 grid.neighbors(i, h, |p, _| bottom = bottom.min(heights[p]));
-                if top == COBBLE {
+                if top == DIRT_PATH {
+                    c[h] = top;
+                } else if top == COBBLE {
                     for (k, id) in c.iter_mut().enumerate().take(h + 1).skip(bottom + 1) {
                         *id = if rock_noise.tiny(x, z, k as i32 - 64) > 0. {
                             STONE
                         } else {
                             COBBLE
                         };
+                    }
+                } else if bare_rock[i] != 0
+                    && bare[i] == 0
+                    && !city
+                    && finish[i] == 0
+                    && scrub[i] == 0
+                    && beach[i] == 0
+                    && !desert_cliff
+                    && matches!(top, DIRT | GRASS)
+                {
+                    layered[i] = true;
+                    for (k, id) in c.iter_mut().enumerate().take(h + 1).skip(bottom + 1) {
+                        *id = strata.bare(x, z, k as i32 - 64)
                     }
                 } else if !city && river[i] != 0 && h <= sea && finish[i] == 0 && scrub[i] == 0 {
                     for (k, id) in c.iter_mut().enumerate().take(h + 1).skip(bottom + 1) {
@@ -359,6 +457,10 @@ impl Map {
             "quartz_bricks",
             "cobblestone",
             "coarse_dirt",
+            "tuff",
+            "cyan_terracotta",
+            "deepslate",
+            "dirt_path",
         ]
         .map(state)
         .to_vec();
@@ -368,6 +470,7 @@ impl Map {
             columns,
             heights,
             habitat,
+            layered,
             biomes,
             palette,
         })
@@ -412,10 +515,21 @@ impl Map {
                 ));
             }
         }
+        // MC118AnvilChunk leaves all-air sections above uniform plains implicit.
+        let count = if cells.iter().all(|&id| id == 1) {
+            cols.iter()
+                .filter_map(|c| c.iter().rposition(|&id| id != AIR))
+                .max()
+                .unwrap_or(0)
+                / 16
+                + 1
+        } else {
+            H / 16
+        };
         let biomes = packed(cells.repeat(4), 1, biome)?;
         let mut sections = Vec::new();
         let mut ticks = Vec::new();
-        for sy in 0..24 {
+        for sy in 0..count {
             let blocks = packed(
                 (0..4096).map(|j| cols[j % 256][sy * 16 + j / 256]),
                 4,
@@ -533,6 +647,7 @@ fn packed(
 }
 fn main() -> Result<()> {
     let mut args: Vec<_> = std::env::args().skip(1).collect();
+    let mut climate = true;
     let mut city = false;
     let mut level = 62i32;
     if args.len() >= 4 {
@@ -540,6 +655,7 @@ fn main() -> Result<()> {
         while let Some(arg) = flags.next() {
             match arg.as_str() {
                 "--city" => city = true,
+                "--no-climate" => climate = false,
                 "--water-level" => level = flags.next().ok_or("missing water level")?.parse()?,
                 _ => args.push(arg),
             }
@@ -551,7 +667,7 @@ fn main() -> Result<()> {
     let sea = (level + 64) as usize;
     if !matches!(args.len(), 4 | 6) {
         return Err(
-            "usage: mcem-native INPUTS WORLD TREE_ROOT SPECS [ORIGIN_X ORIGIN_Z] [--city] [--water-level Y]".into(),
+            "usage: mcem-native INPUTS WORLD TREE_ROOT SPECS [ORIGIN_X ORIGIN_Z] [--city] [--water-level Y] [--no-climate]".into(),
         );
     }
     let (x, z) = if args.len() == 6 {
@@ -559,7 +675,7 @@ fn main() -> Result<()> {
     } else {
         (0, 0)
     };
-    let mut map = Map::load(Path::new(&args[0]), x, z, sea, city)?;
+    let mut map = Map::load(Path::new(&args[0]), x, z, sea, city, climate)?;
     map.decorate(Path::new(&args[0]), sea)?;
     let sky = map.trees(Path::new(&args[0]), Path::new(&args[2]), &args[3])?;
     map.save(Path::new(&args[1]), &sky)

@@ -620,6 +620,7 @@ fn canopy_crosses_signed_region_boundary() {
     let mut map = Map {
         grid,
         columns: vec![col; grid.len()],
+        layered: vec![],
         habitat: vec![5; grid.len()],
         heights: vec![100; grid.len()],
         biomes: vec![30; grid.len()],

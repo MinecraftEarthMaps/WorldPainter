@@ -113,6 +113,8 @@ class NativeBackend(WorldPainterBackend):
             "--water-level",
             str(water_level),
         ]
+        if not project.world.climate_snow:
+            cmd.append("--no-climate")
         if project.world.city_details:
             cmd.append("--city")
         before = active_time(cancel)

@@ -16,7 +16,7 @@ cargo test --release --locked
 PYTHON="$PYTHON" bash mcem/no-jvm.sh "$CACHE" --custom
 ```
 
-Open the completed world under `saves/Sogndal`. The executable can also run directly on trusted MCEM inputs with `target/release/mcem-native INPUTS INTERMEDIATE_WORLD TREE_ROOT SPECS [ORIGIN_X ORIGIN_Z] [--city] [--water-level Y]`. SPECS is a semicolon-separated list of `biome|folder|density` entries. The optional custom_trees.json points to installed model directories. Intermediate chunks use DataVersion 2860 and level.dat uses 3837, matching the WorldPainter 1.20.5 platform. Use the project driver for the finished Minecraft 26.2 world.
+Open the completed world under `saves/Sogndal`. The executable can also run directly on trusted MCEM inputs with `target/release/mcem-native INPUTS INTERMEDIATE_WORLD TREE_ROOT SPECS [ORIGIN_X ORIGIN_Z] [--city] [--water-level Y] [--no-climate]`. SPECS is a semicolon-separated list of `biome|folder|density` entries. The optional custom_trees.json points to installed model directories. Intermediate chunks use DataVersion 2860 and level.dat uses 3837, matching the WorldPainter 1.20.5 platform. Use the project driver for the finished Minecraft 26.2 world.
 
 ## Scope
 
@@ -52,6 +52,17 @@ PYTHON="$PYTHON" bash mcem/no-jvm.sh "$CACHE" --custom --resolution 10 --batch-r
 ```
 
 Omit `--city` for bundled windows. For the 20 m comparison omit `--bounds`.
+
+## Vanilla climate and terrain regression
+
+Use a 20 m bundled capture to exercise biome masks that are empty in Sogndal. The check copies the input directory, disables trees, then paints biome strips with a snow line and overlapping coral, ice, temperature and ocean depth masks. It runs the Java reference and Rust without timing, with climate conversion enabled and disabled. It also exercises layered bare terrain, desert cliffs, and the omitted air sections above uniform plains. Use a fresh destination.
+
+```sh
+"$PYTHON" mcem/reference.py target/vanilla --capture --cache "$CACHE" --offline
+"$VERIFY" mcem/climate.py target/vanilla target/climate-regression
+```
+
+The synthetic masks test vanilla biome assignment. They do not exercise the entire project-specific object and terrain catalogue.
 
 ## Historical benchmark procedure
 

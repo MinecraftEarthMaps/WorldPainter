@@ -43,10 +43,23 @@ def world(root, bounds=(0, 0, 512, 512)):
             raise ValueError(f"Duplicate chunk {pos}")
         seen.add(pos)
         sections = sorted(c["sections"], key=lambda s: s["Y"])
-        if [s["Y"] for s in sections] != list(range(-4, 20)):
+        if not 1 <= len(sections) <= 24 or [s["Y"] for s in sections] != list(
+            range(-4, len(sections) - 4)
+        ):
             raise ValueError(f"Unexpected sections at {pos}")
+        if len(sections) < 24 and any(
+            list(s["biomes"]["palette"]) != ["minecraft:plains"] for s in sections
+        ):
+            raise ValueError(f"Missing sections in non-plains chunk {pos}")
         for s in sections:
             yield pos, s
+        # WorldPainter omits trailing all-air sections in plains chunks.
+        for y in range(len(sections) - 4, 20):
+            yield pos, {
+                "Y": y,
+                "block_states": {"palette": [{"Name": "minecraft:air"}]},
+                "biomes": {"palette": ["minecraft:plains"]},
+            }
     left, top, right, bottom = bounds
     expected = {
         (x, z)
@@ -154,7 +167,11 @@ if __name__ == "__main__":
     parser.add_argument("right")
     parser.add_argument("--bounds", nargs=4, type=int, default=(0, 0, 512, 512))
     parser.add_argument("--require-match", action="store_true")
-    parser.add_argument("--metadata", action="store_true", help="Also check intermediate save metadata, lights and fluid ticks")
+    parser.add_argument(
+        "--metadata",
+        action="store_true",
+        help="Also check intermediate save metadata, lights and fluid ticks",
+    )
     args = parser.parse_args()
     differences = compare_worlds(args.left, args.right, args.bounds)
     if args.metadata:
