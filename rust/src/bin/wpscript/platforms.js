@@ -54,11 +54,18 @@ globalThis.__platformBindings = function(call,enumType,GameType,Role,AttributeKe
     for (const key of Object.keys(Constants)) if (/^V_\d/.test(key)) Constants[key]=Version.parse(Constants[key]);
     const Generator=enumType(Object.keys(catalog.generators),name=>({getDisplayName:()=>catalog.generators[name]}));
     const Capability=enumType(catalog.capabilities);
-    const DefaultPlugin={
+    class DefaultPlugin {
+        getName() { return "Default"; }
+        getVersion() { return __version; }
+        getUUIDs() { return null; }
+        getMinimumWorldPainterVersion() { return null; }
+        init() {}
+    }
+    Object.assign(DefaultPlugin,{
         ATTRIBUTE_EXPORT_DATA_VERSION:new AttributeKey("org.pepsoft.exportDataVersion"),
         ATTRIBUTE_LATEST_DATA_VERSION:new AttributeKey("org.pepsoft.latestDataVersion"),
         ATTRIBUTE_MC_VERSION:new AttributeKey("org.pepsoft.minecraftVersion",Constants.V_1_12_2)
-    };
+    });
     class Platform {
         constructor(row) {
             const {symbol,attributes,...fields}=row;
@@ -123,5 +130,5 @@ globalThis.__platformBindings = function(call,enumType,GameType,Role,AttributeKe
                 "Platform$Capability":Capability,"plugins.PlatformManager":{getInstance:()=>manager}}))
             types.set("org.pepsoft.worldpainter."+name,type);
     }
-    return {register,platforms,Platform,DefaultPlugin,Capability,Constants,Generator,structures:catalog.structures,reservedBiomeIds:new Set(catalog.reservedBiomeIds)};
+    return {register,minecraft:catalog.minecraft,layers:catalog.layers,defaultLayers:catalog.defaultLayers,platforms,Platform,DefaultPlugin,Capability,Constants,Generator,structures:catalog.structures,reservedBiomeIds:new Set(catalog.reservedBiomeIds)};
 };

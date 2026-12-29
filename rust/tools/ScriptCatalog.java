@@ -27,10 +27,43 @@ class ScriptCatalog {
         }
         catalog.put("reservedBiomeIds",reserved);
         catalog.put("capabilities", Platform.Capability.values());
+        var layers = new LinkedHashMap<String,Object>();
+        for (String name : ("Biome GardenCategory Annotations Caves Caverns Chasms Frost Resources River FloodWithLava "
+                + "PineForest DeciduousForest SwampLand Jungle ReadOnly NotPresent Populate Void").split(" ")) {
+            var type = Class.forName("org.pepsoft.worldpainter.layers." + name);
+            var layer = (org.pepsoft.worldpainter.layers.Layer) type.getField("INSTANCE").get(null);
+            var row = new LinkedHashMap<String,Object>();
+            row.put("name", layer.getName());
+            row.put("description", layer.getDescription());
+            row.put("id", layer.getId());
+            row.put("priority", layer.getPriority());
+            row.put("mnemonic", layer.getMnemonic());
+            row.put("discrete", layer.discrete);
+            row.put("size", layer.getDataSize().name());
+            row.put("default", layer.getDefaultValue());
+            row.put("exportable", layer.isExportableToFile());
+            var fields = new TreeMap<String,Integer>();
+            for (var field : type.getFields()) {
+                if (Modifier.isStatic(field.getModifiers()) && Modifier.isFinal(field.getModifiers()) && field.getType() == int.class)
+                    fields.put(field.getName(), field.getInt(null));
+            }
+            if (!fields.isEmpty()) row.put("constants",fields);
+            layers.put(name, row);
+        }
+        catalog.put("layers", layers);
+        catalog.put("defaultLayers", new DefaultPlugin().getLayers().stream().map(l -> l.getClass().getSimpleName()).toList());
         var generators = new LinkedHashMap<String,String>();
         for (var generator : Generator.values()) generators.put(generator.name(), generator.getDisplayName());
         catalog.put("generators", generators);
         catalog.put("structures",org.pepsoft.minecraft.SuperflatPreset.Structure.values());
+        var minecraft = new TreeMap<String,Object>();
+        for (var field : org.pepsoft.minecraft.Constants.class.getFields()) {
+            if (!Modifier.isStatic(field.getModifiers()) || !Modifier.isFinal(field.getModifiers())) continue;
+            var type = field.getType();
+            if (type == int.class || type == String.class || type == String[].class)
+                minecraft.put(field.getName(), field.get(null));
+        }
+        catalog.put("minecraft",minecraft);
         var constants = new TreeMap<String,Object>();
         for (var field : org.pepsoft.worldpainter.Constants.class.getFields()) {
             if (!Modifier.isStatic(field.getModifiers()) || !Modifier.isFinal(field.getModifiers())) continue;

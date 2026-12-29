@@ -415,15 +415,63 @@ globalThis.print = (...args) => __print(args.join(" "));
     }
     const worlds = new WeakMap();
     const worldObjects = new Map();
-    // Java sets compare Points by their coordinates, even if the script
-    // constructs another Point when querying or removing a member.
+    function compareStrings(left,right) {
+        for (let i=0;i<Math.min(left.length,right.length);i++) {
+            const delta=left.charCodeAt(i)-right.charCodeAt(i);
+            if (delta) return delta;
+        }
+        return left.length-right.length;
+    }
+    class Layer {
+        getClass() { return this.constructor; }
+        getName() { return this.name; }
+        getId() { return this.id ?? this.name; }
+        getDescription() { return this.description ?? null; }
+        getPriority() { return this.priority; }
+        getMnemonic() { return this.mnemonic ?? "\0"; }
+        getDefaultValue() { return this.default ?? 0; }
+        getDataSize() { return LayerDataSize.valueOf(this.size); }
+        isExportableToFile() { return this.exportable ?? true; }
+        toString() { return this.name; }
+        equals(other) { return other instanceof Layer && other.getId()===this.getId(); }
+        hashCode() {
+            const id=this.getId();
+            let hash=0;
+            for (let i=0;i<id.length;i++) hash=(Math.imul(31,hash)+id.charCodeAt(i))|0;
+            return hash;
+        }
+        compareTo(other) {
+            const a=this.getExportIndex?.(), b=other.getExportIndex?.();
+            if (a!=null || b!=null) return a==null ? 1 : b==null ? -1 : Math.sign(a-b);
+            if (this.priority!==other.priority) return Math.sign(this.priority-other.priority);
+            if (this instanceof GroundCoverLayer && other instanceof GroundCoverLayer) {
+                const delta=(Math.abs(other.getThickness())-Math.abs(this.getThickness()))|0;
+                if (delta) return delta;
+            }
+            const left=this.getPalette?.(), right=other.getPalette?.();
+            if (left!=null && right==null) return -1;
+            if (left==null && right!=null) return 1;
+            if (left!=null && left!==right) return compareStrings(left,right);
+            return compareStrings(this.name,other.name);
+        }
+    }
+    Layer.DataSize=LayerDataSize;
+    class TreeLayer extends Layer {}
+    // Java collections compare layers by ID and points by coordinates.
+    // Prefix string keys as well so literal strings cannot alias objects.
+    function equalityKey(value) {
+        if (value instanceof Point) return "point:"+value.x+","+value.y;
+        if (value instanceof Layer) return "layer:"+value.getId();
+        if (typeof value==="string") return "string:"+value;
+        return value;
+    }
     class HashSet {
         constructor(items) {
             this.members = new Map();
             this.locked = false;
             if (items != null && typeof items !== "number") this.addAll(items);
         }
-        key(value) { return value instanceof Point ? "point:"+value.x+","+value.y : value; }
+        key(value) { return equalityKey(value); }
         writable() { if (this.locked) throw new Error("UnsupportedOperationException"); }
         contains(value) { return this.members.has(this.key(value)); }
         containsAll(values) { return Array.from(values).every(v => this.contains(v)); }
@@ -882,7 +930,7 @@ globalThis.print = (...args) => __print(args.join(" "));
     }
     for (const key of ["w","h","colour","red","green","blue","alpha","opacity"])
         PaintRenderer.prototype["get"+key[0].toUpperCase()+key.slice(1)]=function(){ return this[key]; };
-    class CustomLayer {
+    class CustomLayer extends Layer {
         getActions() { return null; }
         setMinMaxHeight() {}
         getRenderer() { return this.renderer ??= new PaintRenderer(this.getPaint(),this.getOpacity()); }
@@ -1183,22 +1231,10 @@ globalThis.print = (...args) => __print(args.join(" "));
     GroundCoverLayer.LayerAnchor = LayerAnchor;
     GroundCoverLayer.EdgeShape = EdgeShape;
     function wrapLayer(data) {
-        let layer = layerHandles.get(data.index);
-        if (layer instanceof PlantLayer || layer instanceof Bo2Layer || layer instanceof CustomLayer) return layer;
-        if (!layer) {
-            layer = {index:data.index};
-            layerHandles.set(data.index,layer);
-        }
-        const {value,...metadata} = data;
-        Object.assign(layer,metadata);
-        layer.getName = () => layer.name;
-        layer.getId = () => layer.id ?? layer.name;
-        layer.getDescription = () => layer.description ?? null;
-        layer.getPriority = () => layer.priority;
-        layer.getDefaultValue = () => layer.default ?? 0;
-        layer.getDataSize = () => LayerDataSize.valueOf(layer.size);
-        layer.toString = () => layer.name;
-        layer.equals = other => other?.getId?.() === layer.getId();
+        if (layerHandles.has(data.index)) return layerHandles.get(data.index);
+        const {value,...metadata}=data;
+        const layer=Object.assign(Object.create(Layer.prototype),{discrete:false},metadata);
+        layerHandles.set(data.index,layer);
         if (layer.custom) {
             Object.setPrototypeOf(layer,scalarTypes[layer.custom.kind].prototype);
             layer.config=layer.custom;
@@ -1666,6 +1702,7 @@ globalThis.print = (...args) => __print(args.join(" "));
         Material[key] = material;
         if (material.blockType >= 0) numberedMaterials.set(id+":"+data,material);
     }
+    Material.WOOLS=Array.from({length:16},(_,i)=>Material.get(35,i));
     for (const sig of ["java.lang.String,java.util.Map","int","int,int","java.lang.String,java.lang.Object[]"])
         Material["get("+sig+")"] = Material.get;
     class MaterialRow {
@@ -2053,6 +2090,27 @@ globalThis.print = (...args) => __print(args.join(" "));
     }
     class HashMap extends Map {
         constructor(source) { super(typeof source === "number" ? undefined : source); }
+        // Retain the original key in the map so iteration and entrySet()
+        // still return the Java object passed to the first put().
+        storedKey(key) {
+            return this.aliases?.get(equalityKey(key)) ?? key;
+        }
+        set(key,value) {
+            if (key instanceof Layer || key instanceof Point) {
+                this.aliases ??= new Map();
+                const token=equalityKey(key);
+                if (this.aliases.has(token)) key=this.aliases.get(token);
+                else this.aliases.set(token,key);
+            }
+            return super.set(key,value);
+        }
+        has(key) { return super.has(this.storedKey(key)); }
+        delete(key) {
+            const stored=this.storedKey(key);
+            this.aliases?.delete(equalityKey(key));
+            return super.delete(stored);
+        }
+        clear() { this.aliases?.clear(); super.clear(); }
         size() { return super.size; }
         isEmpty() { return super.size === 0; }
         containsKey(key) { return this.has(key); }
@@ -2067,8 +2125,14 @@ globalThis.print = (...args) => __print(args.join(" "));
         remove(key) { const old = this.get(key); this.delete(key); return old; }
         getOrDefault(key,value) { return this.has(key) ? this.get(key) : value; }
         putAll(other) { for (const [key,value] of other) this.set(key,value); }
-        get(key) { return super.get(key) ?? null; }
+        get(key) { return super.get(this.storedKey(key)) ?? null; }
         put(key,value) { const old = this.get(key); this.set(key,value); return old; }
+    }
+    class Properties extends HashMap {
+        setProperty(name,value) { return this.put(String(name),String(value)); }
+        getProperty(name,fallback=null) { return this.get(name) ?? fallback; }
+        stringPropertyNames() { return this.keySet(); }
+        clone() { return new Properties(this); }
     }
     function fixedMap(...pairs) {
         if (pairs.length % 2) throw new TypeError("Expected key/value pairs");
@@ -2680,7 +2744,6 @@ globalThis.print = (...args) => __print(args.join(" "));
         }
     }
     TileRenderer.LightOrigin = Object.fromEntries(["NORTHWEST","NORTHEAST","SOUTHEAST","SOUTHWEST","ABOVE"].map(k => [k,k]));
-    const populate = wrapLayer(call("getLayer", null, "Populate", null));
     const heightMaps = __heightMaps(call,NoiseSettings,File,BufferedImage);
     delete globalThis.__heightMaps;
     const platformBindings=__platformBindings(call,enumType,GameType,Role,AttributeKey,readOnlyList,fixedSet,fixedMap,File);
@@ -2691,6 +2754,7 @@ globalThis.print = (...args) => __print(args.join(" "));
     Configuration.DEFAULT_PLATFORM=DefaultPlugin.JAVA_ANVIL_26_1;
     activeConfiguration=Configuration.load() ?? new Configuration();
     const types = new Map([
+        ["org.pepsoft.minecraft.Constants",platformBindings.minecraft],
         ["org.pepsoft.worldpainter.GameType", GameType],
         ["org.pepsoft.worldpainter.World2", {BorderSettings,Warning:generators.Warning,DEFAULT_OCEAN_SEED:27594263n}],
         ["org.pepsoft.worldpainter.World2$BorderSettings", BorderSettings],
@@ -2714,7 +2778,10 @@ globalThis.print = (...args) => __print(args.join(" "));
         ["org.pepsoft.worldpainter.layers.exporters.ResourcesExporter$ResourcesExporterSettings", ResourceSettings],
         ["java.util.ArrayList", ArrayList],
         ["java.util.HashMap", HashMap],
+        ["java.util.Properties", Properties],
         ["java.util.LinkedHashMap", HashMap],
+        ["org.pepsoft.worldpainter.layers.Layer",Layer],
+        ["org.pepsoft.worldpainter.layers.TreeLayer",TreeLayer],
         ["org.pepsoft.worldpainter.layers.Layer$DataSize", LayerDataSize],
         ["org.pepsoft.worldpainter.layers.groundcover.GroundCoverLayer",GroundCoverLayer],
         ["org.pepsoft.worldpainter.layers.groundcover.GroundCoverLayer$LayerAnchor", LayerAnchor],
@@ -2771,7 +2838,6 @@ globalThis.print = (...args) => __print(args.join(" "));
         ["java.nio.file.Files", {readString: path => call("readString", path)}],
         ["java.lang.System", System],
         ["org.pepsoft.worldpainter.Configuration", Configuration],
-        ["org.pepsoft.worldpainter.layers.Populate", {INSTANCE: populate}],
         // The native exporter constructs its per-seed mesa palette synchronously.
         ["org.mcearthmaps.WorldPainterSupport", {treeSlopeFilter(directory, x, y) {
             const image = loadBitmap(directory + "/tree_slope_allowed.tif", null);
@@ -2786,14 +2852,33 @@ globalThis.print = (...args) => __print(args.join(" "));
             if (!d) throw new Error("Missing export dimension");
         }}]
     ]);
-    for (const [name,label] of Object.entries({
-        Resources:"Resources",Caves:"Caves",Caverns:"Caverns",Chasms:"Chasms",Frost:"Frost",Void:"Void",
-        Biome:"Biomes",Annotations:"Annotations",PineForest:"Pine",DeciduousForest:"Deciduous",
-        SwampLand:"Swamp",Jungle:"Jungle",River:"River",FloodWithLava:"Lava",ReadOnly:"Read Only",
-        NotPresent:"Not Present",GardenCategory:"Category"
-    })) {
-        types.set("org.pepsoft.worldpainter.layers."+name, {INSTANCE:wrapLayer(call("getLayer",null,label,null))});
+    const builtins=new Map();
+    for (const [name,{constants,...metadata}] of Object.entries(platformBindings.layers)) {
+        const base=["PineForest","DeciduousForest","SwampLand","Jungle"].includes(name)?TreeLayer:Layer;
+        const type=class extends base {};
+        Object.defineProperty(type,"name",{value:name});
+        const layer=wrapLayer({...call("getLayer",null,metadata.name,null),...metadata});
+        Object.setPrototypeOf(layer,type.prototype);
+        Object.assign(type,constants);
+        type.INSTANCE=layer;
+        builtins.set(name,layer);
+        types.set("org.pepsoft.worldpainter.layers."+name,type);
     }
+    const annotations=types.get("org.pepsoft.worldpainter.layers.Annotations");
+    function annotationIndex(value) {
+        const n=value|0;
+        if (n<1 || n>15) throw new RangeError("Annotation value outside 1..15");
+        return n<8 ? n-1 : n;
+    }
+    annotations.getColour=(value,scheme)=>scheme.getColour(Material.WOOLS[annotationIndex(value)]);
+    annotations.getColourName=value=>platformBindings.minecraft.COLOUR_NAMES[annotationIndex(value)];
+    const populate=builtins.get("Populate");
+    DefaultPlugin.prototype.getProperties=function() {
+        return new Properties([["name",this.getName()],["version",this.getVersion()]]);
+    };
+    DefaultPlugin.prototype.getLayers=function() {
+        return new ArrayList(platformBindings.defaultLayers.map(name=>builtins.get(name)));
+    };
     const exporterPackage="org.pepsoft.worldpainter.layers.exporters.";
     types.set(exporterPackage+"ExporterSettings",ExporterSettings);
     types.set(exporterPackage+"CaveSettings",CaveSettings);
@@ -2849,6 +2934,14 @@ globalThis.print = (...args) => __print(args.join(" "));
         return arrayTypes.get(name);
     }
     for (const [name,type] of types) {
+        if (type===Layer || type?.prototype instanceof Layer) {
+            Object.defineProperties(type,{
+                getName:{value:()=>name},
+                getSimpleName:{value:()=>name.slice(name.lastIndexOf(".")+1)},
+                isInstance:{value:value=>value instanceof type},
+                isAssignableFrom:{value:other=>type===other || other?.prototype instanceof type}
+            });
+        }
         if (typeof type === "function" && !Object.hasOwn(type,"class")) Object.defineProperty(type,"class",{value:type});
     }
     globalThis.java = {lang: {System, Integer, reflect: {Array: {
