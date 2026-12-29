@@ -201,6 +201,10 @@ impl World2 {
                     s.class_name(*key).and_then(|n| n.rsplit('.').next()),
                     Some(
                         "Resources"
+                            | "PineForest"
+                            | "DeciduousForest"
+                            | "SwampLand"
+                            | "Jungle"
                             | "Biome"
                             | "FloodWithLava"
                             | "NotPresent"
@@ -215,9 +219,14 @@ impl World2 {
             let writer = AnvilWriter {
                 custom_biomes: project.custom_biomes.clone(),
             };
-            let stats = export_regions(&mut factory, None, &mut palette, &mut [], |region, p| {
-                writer.write_region(&dir, region, p, time.as_secs() as u32)
-            })?;
+            let mut second_pass = crate::trees::TreesExporter::load(s, h, d)?;
+            let stats = export_regions(
+                &mut factory,
+                None,
+                &mut palette,
+                &mut second_pass,
+                |region, p| writer.write_region(&dir, region, p, time.as_secs() as u32),
+            )?;
             dimensions.insert(a.dim, stats);
         }
         let mut gz = GzEncoder::new(

@@ -89,6 +89,7 @@ fn layer(s: &Stream, h: Handle, layers: &mut Layers) -> Result<Layer> {
         .unwrap_or(class)
     {
         "Biome" => BIOME,
+        "GardenCategory" => GARDEN_CATEGORY,
         "Frost" => FROST,
         "Resources" => RESOURCES,
         "River" => RIVER,

@@ -54,5 +54,6 @@ pub mod perlin;
 pub mod resources;
 pub mod terrain;
 pub mod tile;
+pub mod trees;
 pub mod world_export;
 pub mod world_io;

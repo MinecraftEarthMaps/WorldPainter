@@ -57,6 +57,7 @@ impl Layer {
         }
     }
 }
+pub const GARDEN_CATEGORY: Layer = Layer::new("Category", DataSize::Nibble, 0);
 pub const BIOME: Layer = Layer::new("Biome", DataSize::Byte, 255);
 pub const RESOURCES: Layer = Layer::new("Resources", DataSize::Nibble, 0);
 pub const FROST: Layer = Layer::new("Frost", DataSize::Bit, 0);
