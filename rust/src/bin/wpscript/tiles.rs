@@ -139,6 +139,11 @@ impl Host {
                 }
                 mapping.insert(key, bound);
             }
+            let [source, dest] = self
+                .worlds
+                .get_disjoint_mut([owner, wi])
+                .map_err(|_| "missing tile world")?;
+            dest.import_tile_seeds(source, self.detached.get(id, owner)?.ensure_tile(x, y))?;
         }
         let mut tile = self
             .detached

@@ -32,12 +32,7 @@ impl Graph {
         }
         self.map(fields)
     }
-    fn tile(
-        &mut self,
-        t: &Tile,
-        layers: &BTreeMap<Layer, Handle>,
-        seeds: Handle,
-    ) -> Result<Handle> {
+    fn tile(&mut self, t: &Tile, layers: &BTreeMap<Layer, Handle>) -> Result<Handle> {
         let (min, max) = t.build_limits();
         let tall = max - min > 256;
         let (height, water) = t.elevation_bytes();
@@ -86,7 +81,7 @@ impl Graph {
                 ("maxHeight", Number(max.into())),
                 ("tall", Number(tall.into())),
                 ("terrain", Ref(terrain)),
-                ("seeds", Ref(seeds)),
+                ("seeds", Ref(t.seeds)),
                 (
                     if tall { "tallHeightMap" } else { "heightMap" },
                     Ref(height),
@@ -191,7 +186,6 @@ impl Graph {
         p: &ProjectDimension,
         spawn: Handle,
         layers: &BTreeMap<Layer, Handle>,
-        seeds: &HashMap<(i32, i32), Handle>,
     ) -> Result<Handle> {
         let h = p.source;
         let d = &p.dimension;
@@ -199,15 +193,15 @@ impl Graph {
         let mut tiles = Vec::new();
         let mut used = std::collections::BTreeSet::new();
         let (mut lx, mut hx, mut ly, mut hy) = (i32::MAX, i32::MIN, i32::MAX, i32::MIN);
-        for t in d.tiles() {
+        for (x, y) in d.ordered_tiles() {
+            let t = d.tile(x, y).ok_or("missing tile in dimension order")?;
             lx = lx.min(t.x);
             hx = hx.max(t.x);
             ly = ly.min(t.y);
             hy = hy.max(t.y);
             used.extend(t.layers());
             let position = self.point([t.x, t.y])?;
-            let seed = seeds.get(&(t.x, t.y)).copied().unwrap_or_default();
-            tiles.push((position, self.tile(t, layers, seed)?));
+            tiles.push((position, self.tile(t, layers)?));
         }
         let tiles = self.map(tiles)?;
         for (k, v) in [
@@ -345,21 +339,13 @@ impl World2 {
         let mut roots = vec![source];
         roots.extend(&dims);
         roots.extend(layers.values());
-        let mut seeds = HashMap::new();
-        for &h in &dims {
-            let mut local = HashMap::new();
-            for (_, t) in self.stream.entries(self.stream.reference(h, "tiles"))? {
-                let seed = self.stream.reference(t, "seeds");
-                if seed != Handle::default() {
-                    roots.push(seed);
-                    local.insert(
-                        (self.stream.int(t, "x", 0), self.stream.int(t, "y", 0)),
-                        seed,
-                    );
-                }
-            }
-            seeds.insert(h, local);
-        }
+        roots.extend(
+            self.dimensions
+                .values()
+                .flat_map(|p| p.dimension.tiles())
+                .map(|t| t.seeds)
+                .filter(|h| *h != Handle::default()),
+        );
         let mut graph = Graph::new(&self.stream, roots, &dims)?;
         if let Some(items) = history {
             graph.apply_history(source, items)?;
@@ -410,7 +396,7 @@ impl World2 {
         }
         let mut anchors = vec![];
         for p in self.dimensions.values() {
-            let anchor = graph.dimension(source, p, spawn, &layers, &seeds[&p.source])?;
+            let anchor = graph.dimension(source, p, spawn, &layers)?;
             anchors.push((anchor, p.source));
         }
         if graph.s.int(source, "wpVersion", 0) >= 10 {

@@ -1071,6 +1071,11 @@ impl Host {
             "absolute" => Ok(json!(std::path::absolute(string(&a[1])?)?)),
             "isFile" => Ok(json!(Path::new(string(&a[1])?).is_file())),
             "canonical" => Ok(json!(fs::canonicalize(string(&a[1])?)?)),
+            "createFile" => {
+                // Files.createFile must fail atomically if the path already exists.
+                File::create_new(string(&a[1])?)?;
+                Ok(Value::Null)
+            }
             "readString" => Ok(json!(fs::read_to_string(string(&a[1])?)?)),
             "flatConversion" => {
                 wp_slope::world_io::generator::flat_conversion(string(&a[1])?, &a[2])
@@ -1180,8 +1185,7 @@ impl Host {
                 Ok(json!({"index":wi,"name":world.name}))
             }
             "getWorld" => {
-                let mut world = World2::load_file(reader(string(&a[1])?)?)?;
-                world.restore_script_palettes()?;
+                let world = World2::load_script_file(reader(string(&a[1])?)?)?;
                 let result = json!({"index":self.worlds.len(),"name":world.name});
                 self.worlds.push(world);
                 Ok(result)
@@ -1584,9 +1588,8 @@ impl Host {
                         return Ok(Value::Array(values));
                     }
                     "getAllTerrains" => return Ok(super::dimension::terrain_set(d.tiles())),
-                    "tileCoords" => {
-                        return Ok(json!(d.tiles().map(|t| [t.x, t.y]).collect::<Vec<_>>()))
-                    }
+                    "tileCoords" => return Ok(json!(d.ordered_tiles())),
+                    "tileCount" => return Ok(json!(d.tile_count())),
                     "extent" => return Ok(super::dimension::extent(d)),
                     "ranges" => return Ok(super::dimension::ranges(d)),
                     "getCeilingHeight" => return Ok(json!(project.ceiling_height)),

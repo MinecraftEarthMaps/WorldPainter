@@ -99,6 +99,8 @@ pub struct Tile {
     pub y: i32,
     min: i32,
     max: i32,
+    // Garden seed objects belong to the tile, including while detached.
+    pub(crate) seeds: crate::object_stream::Handle,
     elevations: Elevations,
     terrain: Vec<u8>,
     layers: BTreeMap<Layer, Vec<u8>>,
@@ -129,6 +131,7 @@ impl Tile {
             y,
             min,
             max,
+            seeds: Default::default(),
             elevations,
             terrain: vec![0; AREA],
             layers: BTreeMap::new(),

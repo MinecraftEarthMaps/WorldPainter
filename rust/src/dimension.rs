@@ -91,6 +91,9 @@ pub struct Dimension {
     // Keep stream order for colliding java.awt.Point keys. The spatial
     // index is sorted for range scans and cannot recover it afterwards.
     tile_order: Arc<Vec<(i32, i32)>>,
+    // Once tiles have been removed, the Java hash table may be larger
+    // than one constructed directly from the surviving coordinates.
+    edited_order: Option<Box<crate::export::point_order::Table>>,
     // Region views enumerate only nearby tiles, but FlatteningDimension
     // permits coordinate queries anywhere in the original dimension.
     source: Option<Arc<Dimension>>,
@@ -114,6 +117,7 @@ impl Dimension {
             max,
             tiles: Arc::default(),
             tile_order: Arc::default(),
+            edited_order: None,
             source: None,
             top_layer: TopLayer::new(seed),
             bottomless: false,
@@ -148,9 +152,33 @@ impl Dimension {
     pub(crate) fn present(&self, x: i32, y: i32) -> bool {
         self.tiles.contains_key(&(x, y)) || self.master.as_ref().is_some_and(|m| m.present(x, y))
     }
-    pub(crate) fn ordered_tiles(&self) -> Vec<(i32, i32)> {
-        let mut keys = self.tile_order.as_ref().clone();
-        crate::export::point_order::sort(&mut keys);
+    // Deleting every tile of a batch one by one must not scan the entire
+    // insertion log each time. On reinsertion only the newest entry counts.
+    fn live_tile_order(&self) -> Vec<(i32, i32)> {
+        if self.tile_order.len() == self.tiles.len() {
+            return self.tile_order.as_ref().clone();
+        }
+        let mut seen = std::collections::HashSet::with_capacity(self.tiles.len());
+        let mut keys: Vec<_> = self
+            .tile_order
+            .iter()
+            .rev()
+            .copied()
+            .filter(|p| self.tiles.contains_key(p) && seen.insert(*p))
+            .collect();
+        keys.reverse();
+        keys
+    }
+    pub fn tile_count(&self) -> usize {
+        self.tiles.len()
+    }
+    pub fn ordered_tiles(&self) -> Vec<(i32, i32)> {
+        let mut keys = self.live_tile_order();
+        if let Some(table) = &self.edited_order {
+            table.sort(&mut keys)
+        } else {
+            crate::export::point_order::sort(&mut keys);
+        }
         keys
     }
     pub(crate) fn coords(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
@@ -181,6 +209,7 @@ impl Dimension {
         std::borrow::Cow::Owned(Self {
             master: None,
             tile_order: Arc::new(tiles.keys().copied().collect()),
+            edited_order: None,
             tiles: Arc::new(tiles),
             source: Some(Arc::new(self.clone())),
             ..self.clone()
@@ -238,6 +267,13 @@ impl Dimension {
             read(tile, (x & 127) as usize, (y & 127) as usize)
         })
     }
+    pub(crate) fn seed_handles(
+        &mut self,
+    ) -> impl Iterator<Item = &mut crate::object_stream::Handle> {
+        Arc::make_mut(&mut self.tiles)
+            .values_mut()
+            .filter_map(|t| (t.seeds != Default::default()).then(|| &mut Arc::make_mut(t).seeds))
+    }
     pub fn tiles(&self) -> impl Iterator<Item = &Tile> {
         self.tiles.values().map(Arc::as_ref)
     }
@@ -256,6 +292,9 @@ impl Dimension {
             Arc::make_mut(&mut self.tiles)
                 .entry((tx, ty))
                 .or_insert_with(|| {
+                    if let Some(table) = &mut self.edited_order {
+                        table.insert((tx, ty));
+                    }
                     Arc::make_mut(&mut self.tile_order).push((tx, ty));
                     Arc::new(Tile::new(tx, ty, self.min, self.max))
                 }),
@@ -267,12 +306,26 @@ impl Dimension {
             .insert(pos, Arc::new(tile))
             .is_none()
         {
+            if let Some(table) = &mut self.edited_order {
+                table.insert(pos);
+            }
             Arc::make_mut(&mut self.tile_order).push(pos);
         }
     }
     pub fn remove_tile(&mut self, tx: i32, ty: i32) -> Option<Tile> {
         let tile = Arc::make_mut(&mut self.tiles).remove(&(tx, ty))?;
-        Arc::make_mut(&mut self.tile_order).retain(|&pos| pos != (tx, ty));
+        self.edited_order
+            .get_or_insert_with(|| {
+                let mut table = crate::export::point_order::Table::new();
+                for &p in self.tile_order.iter() {
+                    table.insert(p)
+                }
+                Box::new(table)
+            })
+            .remove((tx, ty));
+        if self.tile_order.len() > self.tiles.len().saturating_mul(2) + 64 {
+            self.tile_order = Arc::new(self.live_tile_order());
+        }
         Some(Arc::unwrap_or_clone(tile))
     }
     pub fn tile(&self, tx: i32, ty: i32) -> Option<&Tile> {

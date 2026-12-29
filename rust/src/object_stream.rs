@@ -301,6 +301,9 @@ impl Stream {
     pub(crate) fn added_since(&self, h: Handle, start: usize) -> bool {
         h.0 >= start && h.0 < self.nodes.len()
     }
+    pub(crate) fn trim_arena(&mut self) {
+        self.nodes.shrink_to_fit();
+    }
     pub(crate) fn checkpoint(&self) -> usize {
         self.nodes.len()
     }

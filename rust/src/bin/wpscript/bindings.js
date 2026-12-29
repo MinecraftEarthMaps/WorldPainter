@@ -14,7 +14,7 @@ globalThis.print = (...args) => __print(args.join(" "));
     Object.defineProperty(globalThis,"__wpEach",{value:function*(value) {
         if (value == null) return;
         if (value instanceof Map) { yield* value.values(); return; }
-        if (value instanceof HashSet || value instanceof ArrayList || ArrayBuffer.isView(value)) {
+        if (value instanceof TileView || value instanceof HashSet || value instanceof ArrayList || ArrayBuffer.isView(value)) {
             yield* value;
             return;
         }
@@ -273,6 +273,39 @@ globalThis.print = (...args) => __print(args.join(" "));
             }
         };
     }
+    // Dimension exposes read-only views of its HashMap, not a snapshot.
+    // toArray() takes a snapshot suitable for removing tiles during traversal.
+    class TileView {
+        constructor(api,invoke,wrap,type,version) {
+            Object.assign(this,{api,invoke,wrap,type,version});
+            Object.freeze(this);
+        }
+        size() { return this.api.getTileCount(); }
+        isEmpty() { return this.size()===0; }
+        contains(item) { return item instanceof this.type && this.api.isTilePresent(item.x,item.y); }
+        containsAll(items) { return Array.from(items).every(item=>this.contains(item)); }
+        iterator() {
+            const coords=this.invoke("tileCoords"), version=this.version();
+            let i=0;
+            return {hasNext:()=>i<coords.length,next:()=>{
+                if (version!==this.version()) throw new Error("ConcurrentModificationException");
+                if (i>=coords.length) throw new Error("No such element");
+                return this.wrap(...coords[i++]);
+            }};
+        }
+        *[Symbol.iterator]() {
+            const it=this.iterator();
+            while (it.hasNext()) yield it.next();
+        }
+        toArray(out) {
+            const items=Array.from(this);
+            if (!out || out.length<items.length) return items;
+            for (let i=0;i<items.length;i++) out[i]=items[i];
+            if (out.length>items.length) out[items.length]=null;
+            return out;
+        }
+        forEach(fn) { for (const item of this) fn(item); }
+    }
     const dimensionIds = new WeakMap();
     function dimension(world, id) {
         const finish = (dir,x,y,sediment) => invoke("finish", String(dir), [x,y,Number(sediment)]);
@@ -431,7 +464,7 @@ globalThis.print = (...args) => __print(args.join(" "));
                 return invoke(method,layer.index,...coordinates(x,y),method === "setBitLayerValueAt" ? !!value : Number(value));
             };
         }
-        for (const key of ["lowestX","highestX","lowestY","highestY","width","height","tileCount"]) {
+        for (const key of ["lowestX","highestX","lowestY","highestY","width","height"]) {
             api["get"+key[0].toUpperCase()+key.slice(1)] = () => invoke("extent")[key];
         }
         for (const [prefix,key] of [["Raw","raw"],["","height"],["Int","integer"]]) {
@@ -442,6 +475,8 @@ globalThis.print = (...args) => __print(args.join(" "));
         dimensionIds.set(api,[world,id]);
         if (id.detached!=null) return api;
         const tiles = new Map();
+        let revision=0;
+        api.getTileCount=()=>invoke("tileCount");
         api.addTile = t => {
             if (!(t instanceof Tile)) throw new TypeError("Expected a Tile");
             const [owner]=dimensionIds.get(t.d);
@@ -450,6 +485,7 @@ globalThis.print = (...args) => __print(args.join(" "));
                 throw new Error("Tile belongs to another dimension");
             }
             invoke("addTile",t.x,t.y,t.lease(),owner);
+            revision++;
             delete t.lease;
             Object.assign(t,{d:api,invoke});
             tiles.set(t.x+","+t.y,t);
@@ -458,6 +494,7 @@ globalThis.print = (...args) => __print(args.join(" "));
             const [tx,ty]=coordinates(x,y), key=tx+","+ty;
             const t=tiles.get(key);
             const slot=invoke("removeTile",tx,ty,!!t);
+            revision++;
             tiles.delete(key);
             if (t) detach(t,world,slot);
         };
@@ -472,8 +509,8 @@ globalThis.print = (...args) => __print(args.join(" "));
         };
         bindBiomes(api,invoke);
         generators.bind(api,invoke);
-        api.getTiles = () => readOnlyList(invoke("tileCoords").map(([x,y]) => tile(x,y)));
-        api.getTileCoords = () => readOnlyList(invoke("tileCoords").map(([x,y]) => new Point(x,y)));
+        api.getTiles = () => new TileView(api,invoke,tile,Tile,()=>revision);
+        api.getTileCoords = () => new TileView(api,invoke,(x,y)=>new Point(x,y),Point,()=>revision);
         return api;
     }
     const worlds = new WeakMap();
@@ -523,6 +560,7 @@ globalThis.print = (...args) => __print(args.join(" "));
     // Java collections compare layers by ID and points by coordinates.
     // Prefix string keys as well so literal strings cannot alias objects.
     function equalityKey(value) {
+        if (value instanceof Path) return "path:"+value.path;
         if (value instanceof Tile) return "tile:"+value.x+","+value.y;
         if (value instanceof Point) return "point:"+value.x+","+value.y;
         if (value instanceof Layer) return "layer:"+value.getId();
@@ -905,7 +943,7 @@ globalThis.print = (...args) => __print(args.join(" "));
             world["is"+suffix] = () => props[key];
             world["set"+suffix] = value => { update(key,!!value); props[key] = !!value; };
         }
-        const materials = call("mixedMaterials",index).map(mixedMaterial);
+        const materials = call("mixedMaterials",index).map(m=>mixedMaterial(m));
         worldMaterials.set(world,materials);
         function checkSlot(i) {
             if (!Number.isInteger(i) || i<0 || i>=materials.length) throw new RangeError("Invalid mixed material index");
@@ -1589,6 +1627,67 @@ globalThis.print = (...args) => __print(args.join(" "));
             return builder;
         },
     };
+    // Java strings exposed to Nashorn keep their Java equality operation.
+    // Keep ordinary script strings primitive for strict comparisons and JSON.
+    Object.defineProperty(String.prototype,"equals",{
+        configurable:true,writable:true,
+        value(other) { return (typeof other==="string" || other instanceof String) && String(this)===String(other); }
+    });
+    class Path {
+        constructor(first,...rest) {
+            if (first==null || rest.some(p=>p==null)) throw new TypeError("Null path");
+            const raw=[first,...rest].map(String).filter(Boolean).join("/");
+            if (raw.includes("\0")) throw new Error("InvalidPathException: Nul character not allowed");
+            this.path=raw.replace(/\/{2,}/g,"/").replace(/(.)\/$/,"$1");
+            Object.freeze(this);
+        }
+        static of(first,...more) {
+            return new Path(first,...(more.length===1 && Array.isArray(more[0]) ? more[0] : more));
+        }
+        toString() { return this.path; }
+        toJSON() { return this.path; }
+        toFile() { return new File(this.path); }
+        isAbsolute() { return this.path.startsWith("/"); }
+        getRoot() { return this.isAbsolute()?new Path("/"):null; }
+        getFileName() { return this.path==="/"?null:new Path(this.path.split("/").pop()); }
+        getParent() {
+            const i=this.path.lastIndexOf("/");
+            if (i<0 || this.path==="/") return null;
+            return new Path(this.path.slice(0,i)||"/");
+        }
+        resolve(other) {
+            const child=other instanceof Path?other:new Path(other);
+            return child.isAbsolute()?child:new Path(this.path,child.path);
+        }
+        resolveSibling(other) { return (this.getParent()??new Path("")).resolve(other); }
+        normalize() {
+            const names=[];
+            for (const name of this.path.split("/")) {
+                if (!name || name===".") continue;
+                if (name==="..") {
+                    if (names.length && names.at(-1)!=="..") {names.pop();continue;}
+                    if (this.isAbsolute()) continue;
+                }
+                names.push(name);
+            }
+            return new Path((this.isAbsolute()?"/":"")+names.join("/"));
+        }
+        toAbsolutePath() { return this.isAbsolute()?this:new Path(call("absolute",this.path||".")); }
+        toRealPath() { return new Path(call("canonical",this.path||".")); }
+        equals(other) { return other instanceof Path && other.path===this.path; }
+    }
+    const Paths={get:Path.of};
+    const Files={
+        readString:path=>call("readString",String(path)),
+        createFile(path,...attrs) {
+            if (attrs.flat().length) throw new Error("Unsupported initial file attributes");
+            call("createFile",String(path));
+            return path;
+        },
+        exists:path=>call("exists",String(path)||"."),
+        isDirectory:path=>call("isDirectory",String(path)||"."),
+        isRegularFile:path=>call("isFile",String(path))
+    };
     class File {
         constructor(path, child) { this.path = child == null ? String(path) : path + "/" + child; }
         getName() { return this.path.split(/[\\/]/).pop(); }
@@ -1613,7 +1712,7 @@ globalThis.print = (...args) => __print(args.join(" "));
         isFile() { return call("isFile", this.path); }
         getCanonicalPath() { return call("canonical", this.path); }
         toString() { return this.path; }
-        toPath() { return this.path; }
+        toPath() { return new Path(this.path); }
     }
     let activeConfiguration;
     class Configuration {
@@ -2180,7 +2279,7 @@ globalThis.print = (...args) => __print(args.join(" "));
             return this.aliases?.get(equalityKey(key)) ?? key;
         }
         set(key,value) {
-            if (key instanceof Layer || key instanceof Point || key instanceof Tile) {
+            if (key instanceof Layer || key instanceof Point || key instanceof Tile || key instanceof Path) {
                 this.aliases ??= new Map();
                 const token=equalityKey(key);
                 if (this.aliases.has(token)) key=this.aliases.get(token);
@@ -2921,7 +3020,9 @@ globalThis.print = (...args) => __print(args.join(" "));
         ["org.pepsoft.worldpainter.layers.plants.PlantLayer", PlantLayer],
         ["org.pepsoft.worldpainter.layers.plants.PlantLayer$PlantSettings", PlantSettings],
         ["java.io.File", File],
-        ["java.nio.file.Files", {readString: path => call("readString", path)}],
+        ["java.nio.file.Files",Files],
+        ["java.nio.file.Path",Path],
+        ["java.nio.file.Paths",Paths],
         ["java.lang.System", System],
         ["org.pepsoft.worldpainter.Configuration", Configuration],
         // The native exporter constructs its per-seed mesa palette synchronously.

@@ -12,20 +12,21 @@ fn spread((x, y): Coordinates) -> usize {
 // A HashMap does not shrink on removal. Before it reaches 64 buckets,
 // inserting the ninth entry in a chain grows the table instead of creating
 // a tree. Keep counts at the two small capacities so a resize is cheap.
-pub(super) struct Table {
+#[derive(Clone)]
+pub(crate) struct Table {
     size: usize,
     capacity: usize,
     small: [usize; 32],
 }
 impl Table {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             size: 0,
             capacity: 16,
             small: [0; 32],
         }
     }
-    pub(super) fn insert(&mut self, point: Coordinates) {
+    pub(crate) fn insert(&mut self, point: Coordinates) {
         self.size += 1;
         if self.capacity < 64 {
             let i = spread(point) & 31;
@@ -43,11 +44,14 @@ impl Table {
             self.capacity *= 2;
         }
     }
-    pub(super) fn remove(&mut self, point: Coordinates) {
+    pub(crate) fn remove(&mut self, point: Coordinates) {
         self.size -= 1;
         if self.capacity < 64 {
             self.small[spread(point) & 31] -= 1;
         }
+    }
+    pub(crate) fn sort(&self, points: &mut [Coordinates]) {
+        points.sort_by_key(|&p| self.bucket(p));
     }
     fn bucket(&self, point: Coordinates) -> usize {
         spread(point) & (self.capacity - 1)

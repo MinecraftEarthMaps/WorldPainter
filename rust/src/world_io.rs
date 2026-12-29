@@ -12,9 +12,9 @@ mod properties;
 mod save;
 pub mod script_combined;
 pub mod script_custom;
+pub mod script_heights;
 pub mod script_material;
 pub mod script_objects;
-pub mod script_heights;
 pub mod script_theme;
 pub mod scripted;
 use crate::{
@@ -168,6 +168,7 @@ fn read_tile(
         return Err("tile outside coordinate range".into());
     }
     let tile = d.ensure_tile(x, y);
+    tile.seeds = s.reference(h, "seeds");
     let terrain = s.array(h, "terrain", b'B')?;
     // Tile.init resets tall on legacy tiles without a saved height limit.
     let tall = s.int(h, "maxHeight", 0) != 0 && s.int(h, "tall", 0) != 0;
@@ -416,6 +417,40 @@ impl World2 {
         }
         Self::decode(Stream::read(GzDecoder::new(input))?, None)
     }
+    /// Script worlds retain their editable tiles and layer objects across
+    /// operations. Drop the duplicate Java tile buffers before exposing any
+    /// object handles to the script host.
+    pub fn load_script_file(input: impl Read + Seek) -> Result<Self> {
+        let mut world = Self::load_file(input)?;
+        world.restore_script_palettes()?;
+        let s = &mut world.stream;
+        for p in world.dimensions.values() {
+            s.set_field(
+                p.source,
+                "tiles",
+                crate::object_stream::Field::Ref(Handle::default()),
+            )?;
+        }
+        let mut roots = std::mem::take(&mut s.roots);
+        let handles =
+            roots
+                .iter_mut()
+                .chain(std::iter::once(&mut world.source))
+                .chain(world.layers.values_mut().map(|(_, h)| h))
+                .chain(world.dimensions.values_mut().flat_map(|p| {
+                    std::iter::once(&mut p.source).chain(p.dimension.seed_handles())
+                }));
+        s.retain_part(1, handles);
+        s.roots = roots;
+        s.trim_arena();
+        Ok(world)
+    }
+    pub fn import_tile_seeds(&mut self, source: &World2, tile: &mut Tile) -> Result<()> {
+        if tile.seeds != Handle::default() {
+            tile.seeds = self.stream.import_graph(&source.stream, tile.seeds)?;
+        }
+        Ok(())
+    }
     pub fn load_file(mut input: impl Read + Seek) -> Result<Self> {
         let mut prefix = [0; 2];
         input.read_exact(&mut prefix)?;
@@ -484,6 +519,7 @@ impl World2 {
                 if stream.class_name(*list) != Some("java.util.ArrayList") {
                     return Err("invalid region root".into());
                 }
+                let mut region_seeds = vec![];
                 for tile in stream.list(*list)? {
                     let x = stream.int(tile, "x", 0);
                     let y = stream.int(tile, "y", 0);
@@ -503,10 +539,23 @@ impl World2 {
                         &mut layers,
                         Some(&saved),
                     )?;
+                    let seeds = stream.reference(tile, "seeds");
+                    if seeds != Handle::default() {
+                        region_seeds.push((x, y, seeds));
+                    }
                 }
                 // Dimension.save writes a separate copy of each painted
                 // layer (including object libraries) in every region.
-                stream.retain_part(start, layers.values_mut().map(|(_, handle)| handle));
+                stream.retain_part(
+                    start,
+                    layers
+                        .values_mut()
+                        .map(|(_, handle)| handle)
+                        .chain(region_seeds.iter_mut().map(|(_, _, h)| h)),
+                );
+                for (x, y, seeds) in region_seeds {
+                    project.dimension.ensure_tile(x, y).seeds = seeds;
+                }
             }
             if dimensions.insert(anchor, project).is_some() {
                 return Err("duplicate dimension anchor".into());
