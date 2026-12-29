@@ -51,6 +51,9 @@ impl Worker<'_, '_, '_> {
                 if let Some(n) = self.palette.numbers()[i] {
                     if global.numbers()[mapped as usize] != Some(n) {
                         mapped = global.exact_number(n)?;
+                        if self.palette.stored(id) == id {
+                            mapped = global.stored(mapped);
+                        }
                     }
                 }
             }

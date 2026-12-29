@@ -4,7 +4,7 @@ mod parallel;
 mod store;
 use crate::{
     anvil::{self, Result},
-    chunk_factory::{Chunk, MaterialId, WorldPainterChunkFactory},
+    chunk_factory::{Chunk, MaterialId, TerrainPalette, WorldPainterChunkFactory},
     dimension::Dimension,
     materials::NamedPalette,
     tile::Layer,
@@ -45,7 +45,7 @@ impl InvertedWorld {
                 Some(state) => palette.intern(&state)?,
                 None => id,
             };
-            self.materials.push(inverted);
+            self.materials.push(palette.stored(inverted));
         }
         Ok(())
     }

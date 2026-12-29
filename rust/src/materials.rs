@@ -16,7 +16,8 @@ pub struct NamedPalette {
     pub(crate) definitions: Arc<CustomMaterials>,
     numbers: Option<Vec<Option<u16>>>,
     exact_ids: HashMap<u16, MaterialId>,
-    region_storage: Option<Vec<MaterialId>>,
+    numbered_storage: Option<Vec<MaterialId>>,
+    mc_region: bool,
     raised: HashMap<MaterialId, MaterialId>,
     seed: i64,
     legacy_path: bool,
@@ -92,7 +93,8 @@ impl NamedPalette {
             numbers: None,
             legacy_path: false,
             exact_ids: HashMap::new(),
-            region_storage: None,
+            numbered_storage: None,
+            mc_region: false,
             raised: HashMap::new(),
             seed,
             properties: states.iter().map(|s| definitions.resolve(s)).collect(),
@@ -119,10 +121,10 @@ impl NamedPalette {
         if version > 1343 {
             return;
         }
-        // Platform selection precedes project materials. All built-ins fit in a byte.
-        if version == 0 {
-            self.region_storage = Some((0..self.states.len()).map(|i| i as MaterialId).collect());
-        }
+        // Platform selection precedes project materials. The built-ins are
+        // already the canonical states of their block and data pairs.
+        self.mc_region = version == 0;
+        self.numbered_storage = Some((0..self.states.len()).map(|i| i as MaterialId).collect());
         self.numbers = Some(
             self.states
                 .iter()
@@ -207,16 +209,39 @@ impl NamedPalette {
         self.register_storage(id)?;
         Ok(id)
     }
-    // MCRegionChunk.setBlockType casts to byte. Keep the source intact for
-    // comparisons and rotations, then use the read-back identity on placement.
+    // Numbered chunks reconstruct Material.get(blockType, data) on read.
+    // Keep the original identities for object transforms and replacement
+    // rules. Only the placed state loses non-encodable properties.
     fn register_storage(&mut self, id: MaterialId) -> Result<()> {
-        if let Some(storage) = &mut self.region_storage {
-            storage.push(id);
-            if let Some(n) = self.numbers()[id as usize].filter(|&n| n > 0xfff) {
-                let stored = self.exact_number(n & 0xfff)?;
-                self.region_storage.as_mut().unwrap()[id as usize] = stored;
+        let Some(storage) = &mut self.numbered_storage else {
+            return Ok(());
+        };
+        storage.push(id);
+        let Some(n) = self.numbers()[id as usize] else {
+            return Ok(());
+        };
+        let encoded = if self.mc_region { n & 0xfff } else { n };
+        let stored = if !self.mc_region && (1..16).contains(&encoded) {
+            // MC12AnvilChunk reads block zero as AIR even with stray data.
+            // Preserve the nibble for the writer and palette translation.
+            let alias = self.states.len().try_into()?;
+            self.states.push(self.state(self.basic.air).to_owned());
+            self.properties.push(self.properties(self.basic.air));
+            self.numbers.as_mut().unwrap().push(Some(encoded));
+            self.numbered_storage.as_mut().unwrap().push(alias);
+            alias
+        } else if let Some(&stored) = self.exact_ids.get(&encoded) {
+            stored
+        } else {
+            let state = legacy_state((encoded >> 4).into(), (encoded & 15).into());
+            if n == encoded && self.state(id) == state.strip_prefix("minecraft:").unwrap_or(&state)
+            {
+                id
+            } else {
+                self.exact_number(encoded)?
             }
-        }
+        };
+        self.numbered_storage.as_mut().unwrap()[id as usize] = stored;
         Ok(())
     }
     pub fn properties(&self, id: MaterialId) -> Properties {
@@ -353,7 +378,7 @@ impl NamedPalette {
 
 impl TerrainPalette for NamedPalette {
     fn stored(&self, id: MaterialId) -> MaterialId {
-        self.region_storage
+        self.numbered_storage
             .as_ref()
             .map_or(id, |ids| ids[id as usize])
     }

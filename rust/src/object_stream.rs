@@ -76,6 +76,7 @@ pub struct Stream {
     pub roots: Vec<Handle>,
     materials: Vec<Handle>,
     material_ids: HashMap<(i64, i64), usize>,
+    pub(crate) migrated_ids: Mutex<HashMap<Handle, uuid::Uuid>>,
     pub(crate) material_noise: Mutex<HashMap<Handle, Arc<Mutex<crate::random::Random>>>>,
 }
 impl Stream {
@@ -85,6 +86,7 @@ impl Stream {
             roots: vec![],
             materials: Vec::new(),
             material_ids: HashMap::new(),
+            migrated_ids: Mutex::default(),
             material_noise: Mutex::default(),
         };
         stream.roots = stream.read_part(input)?;

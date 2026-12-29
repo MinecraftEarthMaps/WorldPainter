@@ -122,17 +122,18 @@ fn translate(
 ) -> Result<()> {
     for i in table.len()..from.state_count() {
         let original = from.state(i as MaterialId);
-        if let Some(target) = inversion(
+        let mapped = if let Some(target) = inversion(
             original,
             to.numbered(),
             from.properties(i as MaterialId).vertical,
         ) {
-            table.push(to.intern(&target)?);
+            to.intern(&target)?
         } else if to.numbered() && from.numbered() && from.numbers()[i].is_some() {
-            table.push(to.exact_number(from.numbers()[i].unwrap())?);
+            to.exact_number(from.numbers()[i].unwrap())?
         } else {
-            table.push(to.intern(original)?);
-        }
+            to.intern(original)?
+        };
+        table.push(to.stored(mapped));
     }
     Ok(())
 }

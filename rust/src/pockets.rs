@@ -29,13 +29,43 @@ pub(crate) struct Pockets {
     max: i32,
 }
 
-fn material_hash(s: &Stream, mixed: Handle) -> Option<i32> {
-    let id = s.reference(mixed, "id");
-    let value = s.number(id, "mostSigBits")? ^ s.number(id, "leastSigBits")?;
-    Some((value ^ (value >> 32)) as i32)
+// MixedMaterialManager assigns a new UUID to each distinct pre-UUID
+// material. A legacy single-block layer creates its own MixedMaterial.
+// Both identities last for the lifetime of the loaded project.
+fn material_hash(
+    s: &Stream,
+    owner: Handle,
+    layer: Handle,
+    pending: &mut std::collections::BTreeSet<String>,
+) -> Result<i32> {
+    let id = s.reference(owner, "id");
+    let (most, least) = match (s.number(id, "mostSigBits"), s.number(id, "leastSigBits")) {
+        (Some(a), Some(b)) => (a, b),
+        _ => {
+            pending.insert(format!(
+                "{} has no saved material UUID and receives a fresh one on load",
+                s.layer_id(layer)?
+            ));
+            let mut ids = s.migrated_ids.lock().unwrap_or_else(|e| e.into_inner());
+            let (a, b) = ids
+                .entry(owner)
+                .or_insert_with(uuid::Uuid::new_v4)
+                .as_u64_pair();
+            (a as i64, b as i64)
+        }
+    };
+    let value = most ^ least;
+    Ok((value ^ (value >> 32)) as i32)
 }
-fn has_saved_seed(s: &Stream, h: Handle) -> bool {
-    material_hash(s, s.reference(h, "mixedMaterial")).is_some()
+
+// Enum.hashCode is an identity hash. Share a process-local value for
+// each terrain, including across independently loaded projects.
+fn terrain_hash(terrain: Terrain) -> i32 {
+    static HASHES: std::sync::LazyLock<[i32; 256]> = std::sync::LazyLock::new(|| {
+        let mut rng = crate::random::Random::unseeded();
+        std::array::from_fn(|_| rng.next(31) as i32)
+    });
+    HASHES[terrain.0 as usize]
 }
 impl Pockets {
     pub fn load(
@@ -60,39 +90,33 @@ impl Pockets {
         layers.sort_by_key(|&(layer, _)| layer);
         let mut out = Vec::new();
         for (layer, h) in layers {
-            if !has_saved_seed(s, h) {
-                let id = s.layer_id(h)?;
-                pending.insert(format!(
-                    "{id} uses a stable seed offset because the Java identity hash is not saved"
-                ));
-            }
             let mixed = s.reference(h, "mixedMaterial");
             let legacy = s.reference(h, "material");
-            // MixedMaterial.hashCode delegates to UUID.hashCode. Java enum identity
-            // hashes are process-local, so use the saved terrain ordinal in that case.
-            let (source, offset) = if mixed != Handle::default() {
-                (
-                    Source::Mixed(MixedMaterial::load(s, mixed, d.seed(), p)?),
-                    material_hash(s, mixed).unwrap_or(0),
-                )
-            } else if legacy != Handle::default() {
-                let state = s.material_state(legacy)?;
-                let hash = state
-                    .encode_utf16()
-                    .fold(0i32, |v, c| v.wrapping_mul(31).wrapping_add(c as i32));
+            // UndergroundPocketsLayer.readObject replaces mixedMaterial
+            // whenever the deprecated single material is present.
+            let (source, offset) = if legacy != Handle::default() {
                 (
                     Source::Mixed(MixedMaterial::simple(p.project_material(s, legacy)?)),
-                    hash,
+                    material_hash(s, h, h, pending)?,
+                )
+            } else if mixed != Handle::default() {
+                (
+                    Source::Mixed(MixedMaterial::load(s, mixed, d.seed(), p)?),
+                    material_hash(s, mixed, h, pending)?,
                 )
             } else {
+                let id = s.layer_id(h)?;
+                pending.insert(format!(
+                    "{id} uses a process-local terrain identity hash which can differ from Java"
+                ));
                 let terrain = s
                     .string_field(h, "terrain")
                     .and_then(Terrain::from_enum_name)
                     .ok_or("missing underground pockets terrain")?;
-                (Source::Terrain(terrain), terrain.0 as i32)
+                (Source::Terrain(terrain), terrain_hash(terrain))
             };
-            let scale = 4.099f32 as f64 * (s.int(h, "scale", 100) as f64 / 100.);
-            if scale <= 0. {
+            let scale = 4.099f32 as f64 * (s.int(h, "scale", 0) as f64 / 100.);
+            if scale < 0. {
                 return Err("invalid pocket scale".into());
             }
             let frequency = s.int(h, "frequency", 0) as f64;
@@ -155,6 +179,12 @@ impl FirstPassLayerExporter for Pockets {
                     continue;
                 }
                 let threshold = self.thresholds[value as usize - 1];
+                // The Java constructor permits scale zero. Non-finite
+                // coordinates cannot pass the noise comparison, but the
+                // replace-everything branch never samples noise.
+                if self.scale == 0. && threshold > -0.5 {
+                    continue;
+                }
                 let idx = (dx + dy * 16) as usize;
                 let min = self.min.max(c.min + 1).max(bottoms[idx]);
                 let surface = t.int_height(u, v);

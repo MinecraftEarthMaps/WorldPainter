@@ -41,14 +41,14 @@ impl Stream {
     // MixedMaterialManager.register compares pre-UUID materials by settings.
     // NoiseSettings.equals excludes seed. Row.equals uses floatToIntBits.
     pub(crate) fn same_material_settings(&self, a: Handle, b: Handle) -> Result<bool> {
-        let scale = |h| {
-            let f = self.real(h, "scale", 1.) as f32;
+        let bits = |f: f32| {
             if f.is_nan() {
                 f32::NAN.to_bits()
             } else {
                 f.to_bits()
             }
         };
+        let scale = |h| bits(self.real(h, "scale", 1.) as f32);
         let variation = |h| {
             let v = self.reference(h, "variation");
             (v != Handle::default()).then(|| {
@@ -76,9 +76,19 @@ impl Stream {
         {
             return Ok(false);
         }
+        // BLOBS.init sorts stably by occurrence and overwrites chance
+        // on every row except the last (the background). The recomputed
+        // values agree whenever the ordered occurrence counts agree.
+        let blobs = self.mixed_mode(a, left.len()) == "BLOBS";
+        let background = left
+            .iter()
+            .copied()
+            .max_by_key(|&h| self.int(h, "occurrence", 0));
+        let chance = |h| bits(self.real(h, "chance", 0.) as f32);
         for (x, y) in left.into_iter().zip(right) {
             if self.int(x, "occurrence", 0) != self.int(y, "occurrence", 0)
                 || scale(x) != scale(y)
+                || ((!blobs || Some(x) == background) && chance(x) != chance(y))
                 || self.material_state(self.reference(x, "material"))?
                     != self.material_state(self.reference(y, "material"))?
             {

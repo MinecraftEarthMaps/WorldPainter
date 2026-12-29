@@ -151,7 +151,9 @@ impl Bo2LayerExporter {
         seed: i64,
     ) -> Result<()> {
         let mut rng = Random::new(seed);
-        if rng.bounded(self.density / 64 * 20) > intensity * intensity / 225 {
+        if intensity <= 0
+            || rng.bounded(self.density / 64 * 20) > intensity.wrapping_mul(intensity) / 225
+        {
             return Ok(());
         }
         let choice = Random::new(seed.wrapping_add(1)).bounded(self.total);
@@ -176,7 +178,7 @@ impl Bo2LayerExporter {
             wet_leaves: self.wet_leaves,
         };
         let current = w.p.name(w.id([x, y, height]));
-        let soft = w.p.properties(w.id([x, y, height - 1])).very_insubstantial;
+        let soft = height == min || w.p.properties(w.id([x, y, height - 1])).very_insubstantial;
         if !(o.flag("spawnInLava", false) && current == "lava"
             || o.flag("spawnInWater", false) && current == "water"
             || o.flag("spawnOnLand", true) && !soft
@@ -209,9 +211,9 @@ impl Bo2LayerExporter {
         } else {
             0
         };
-        let mut z = (if relative { ground.checked_add(1)? } else { 0 })
-            .checked_add(o.attr("verticalOffset", 0))?
-            .checked_add(bias)?;
+        let mut z = (if relative { ground.wrapping_add(1) } else { 0 })
+            .wrapping_add(o.attr("verticalOffset", 0))
+            .wrapping_add(bias);
         let (min, max) = w.d.base().build_limits();
         if !(min..max).contains(&z) {
             return None;
@@ -307,8 +309,14 @@ impl SecondPassLayerExporter for Bo2LayerExporter {
                     let (x, y) = if self.displacement > 0 {
                         let angle = rng.fraction() * std::f64::consts::TAU;
                         let dist = rng.fraction() * self.displacement as f64;
-                        let x = (xx as f64 + angle.sin() * dist + 0.5).floor() as i32;
-                        let y = (yy as f64 + angle.cos() * dist + 0.5).floor() as i32;
+                        // Java narrows Math.round(double)'s long result to int.
+                        let displace = |base: i32, rate: f64| {
+                            let v = f64::from(base) + rate * dist;
+                            let floor = v.floor();
+                            (floor as i64 + i64::from(v - floor >= 0.5)) as i32
+                        };
+                        let x = displace(xx, angle.sin());
+                        let y = displace(yy, angle.cos());
                         if d.value(self.layer, x, y) == 0 {
                             continue;
                         }

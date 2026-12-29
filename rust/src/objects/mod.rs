@@ -294,14 +294,23 @@ impl Object {
                         }
                         id
                     } else {
-                        for alt in s.elements(s.reference(spec, "randomBlocks")) {
+                        let alternatives = s.reference(spec, "randomBlocks");
+                        // Bo3BlockSpec.getTileEntities collects a Set per block.
+                        // Different entities at the same position remain distinct.
+                        let mut seen = std::collections::HashSet::new();
+                        for alt in s.elements(alternatives) {
                             choices.push((
                                 s.object_material(p, s.reference(alt, "material"))?,
                                 s.int(alt, "chance", 0),
                             ));
-                            object.tile_entity(s, s.reference(alt, "tileEntity"), origin)?;
+                            let tile = s.reference(alt, "tileEntity");
+                            if tile != Handle::default() && seen.insert(tile) {
+                                object.tile_entity(s, tile, origin)?;
+                            }
                         }
-                        object.tile_entity(s, s.reference(spec, "tileEntity"), origin)?;
+                        if alternatives == Handle::default() {
+                            object.tile_entity(s, s.reference(spec, "tileEntity"), origin)?;
+                        }
                         let m = s.reference(spec, "material");
                         if let Some(&(id, _)) = choices.last() {
                             id

@@ -353,7 +353,7 @@ impl World<'_> {
     }
     fn place(&mut self, (x, y, z): Pos, state: &str) -> Result<()> {
         let id = self.palette.intern(state)?;
-        self.region.set_block(x, y, z, id);
+        self.region.set_block(x, y, z, self.palette.stored(id));
         Ok(())
     }
     fn mushroom(&mut self, p: Pos, rng: &mut Random) -> Result<()> {
@@ -390,11 +390,15 @@ impl Tree {
             Kind::Birch => "birch",
             _ => "oak",
         };
+        let mut placed = |suffix: &str| -> Result<MaterialId> {
+            let id = p.intern(&format!("{wood}_{suffix}"))?;
+            Ok(p.stored(id))
+        };
         Ok(Self {
             kind,
-            log: p.intern(&format!("{wood}_log[axis=y]"))?,
-            cap: p.intern(&format!("{wood}_wood[axis=y]"))?,
-            leaves: p.intern(&format!("{wood}_leaves[persistent=false]"))?,
+            log: placed("log[axis=y]")?,
+            cap: placed("wood[axis=y]")?,
+            leaves: placed("leaves[persistent=false]")?,
         })
     }
     fn render(&self, w: &mut World, p: Pos, strength: i32, rng: &mut Random) -> Result<()> {
@@ -565,7 +569,7 @@ impl Tree {
                         };
                         // TreeType.addVine also adds missing faces to partial block states.
                         let attached = w.palette.with_property(vine, dir, "true")?;
-                        w.region.set_block(u, v, h - i, attached);
+                        w.region.set_block(u, v, h - i, w.palette.stored(attached));
                     }
                 }
             }
@@ -637,6 +641,7 @@ impl Tree {
             "x"
         };
         let log = w.palette.intern(&format!("jungle_log[axis={axis}]"))?;
+        let log = w.palette.stored(log);
         let slope = rng.next(24) as f32 / 16777216. / 10. - 0.5;
         for i in 1..len {
             let (u, v) = offset(x, y, angle, i);
