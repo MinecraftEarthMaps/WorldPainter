@@ -13,6 +13,7 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
     function loadBitmap(path, channel) {
         const b = call("heightMap", path, channel);
         b.handle = __lease(b.index);
+        b.file = path;
         return b;
     }
     const platforms = [
@@ -211,6 +212,10 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
             return platform;
         }),
         getWorld: () => operation("getWorld", ["fromFile"], o => wrapWorld(call("getWorld", o.fromFile))),
+        saveWorld: world => operation("saveWorld", ["toFile"], o => {
+            if (o.toFile == null) throw new Error("Missing project filename");
+            call("saveWorld", worlds.get(world), String(o.toFile));
+        }),
         exportWorld: world => operation("exportWorld", ["toDirectory"], o => call("exportWorld", worlds.get(world), o.toDirectory)),
         createWorld() {
             let image;
@@ -218,7 +223,7 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
             const builder = operation("createWorld", [], () => {
                 if (!image) throw new Error("heightMap not set");
                 const name = image.getName().replace(/\.[^.]*$/, "");
-                return wrapWorld(call("createWorld", image.index, name, opts));
+                return wrapWorld(call("createWorld", image.index, name, {...opts, imageFile:image.file}));
             });
             builder.fromHeightMap = value => { image = value; return builder; };
             builder.withMapFormat = format => { opts.platform = format.id; return builder; };

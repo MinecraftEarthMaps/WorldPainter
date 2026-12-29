@@ -21,7 +21,7 @@ pub struct Host {
     layers: Vec<super::assets::LayerAsset>,
     terrains: Vec<Vec<u8>>,
     bitmaps: Vec<Option<super::bitmap::Bitmap>>,
-    configs: Vec<Vec<u8>>,
+    configs: Vec<(Vec<u8>, usize)>,
     selected: Option<usize>,
 }
 fn index(v: &Value) -> Result<usize> {
@@ -228,7 +228,12 @@ impl Host {
                 }
                 let defaults = s.reference(root, "defaultTerrainAndLayerSettings");
                 let result = json!({"index":self.configs.len(),"subsurface":s.text(s.reference(defaults,"subsurfaceMaterial"))});
-                self.configs.push(bytes);
+                let backups = if s.number(root, "version").unwrap_or(0) < 1 {
+                    3
+                } else {
+                    s.number(root, "worldFileBackups").unwrap_or(3).max(0)
+                };
+                self.configs.push((bytes, backups.try_into()?));
                 Ok(result)
             }
             "selectConfig" => {
@@ -258,7 +263,7 @@ impl Host {
                     [image.width.try_into()?, image.height.try_into()?],
                     seed,
                     options,
-                    self.selected.map(|i| self.configs[i].as_slice()),
+                    self.selected.map(|i| self.configs[i].0.as_slice()),
                     |x, y| image.sample(x, y),
                 )?;
                 let result = json!({"index":self.worlds.len(),"name":world.name});
@@ -270,6 +275,15 @@ impl Host {
                 let result = json!({"index":self.worlds.len(),"name":world.name});
                 self.worlds.push(world);
                 Ok(result)
+            }
+            "saveWorld" => {
+                let w = self.worlds.get(index(&a[1])?).ok_or("unknown world")?;
+                super::save::save(
+                    w,
+                    string(&a[2])?,
+                    self.selected.map_or(3, |i| self.configs[i].1),
+                )?;
+                Ok(Value::Null)
             }
             "exportWorld" => {
                 let world = self.worlds.get(index(&a[1])?).ok_or("unknown world")?;

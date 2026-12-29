@@ -11,6 +11,7 @@ use std::collections::BTreeSet;
 #[derive(serde::Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ImportOptions {
+    pub image_file: Option<String>,
     pub platform: Option<String>,
     pub from_levels: Option<[i32; 2]>,
     pub to_levels: Option<[i32; 2]>,
@@ -91,9 +92,18 @@ impl World2 {
         let (min, max) = options.limits(platform, water, levels)?;
         let id = s.append_node(Node::Text(platform.to_owned()));
         let platform = s.object("org.pepsoft.worldpainter.Platform", &[("id", Ref(id))]);
+        let file = options
+            .image_file
+            .map(|v| s.append_node(Node::Text(v)))
+            .unwrap_or_default();
         let source = s.object(
             "org.pepsoft.worldpainter.World2",
             &[
+                ("importFile", Ref(file)),
+                (
+                    "importTimestamp",
+                    Number(chrono::Utc::now().timestamp_millis()),
+                ),
                 ("wpVersion", Number(13)),
                 ("minHeight", Number(min.into())),
                 ("maxheight", Number(max.into())),
@@ -118,7 +128,27 @@ impl World2 {
         } else {
             s.int(cfg, "defaultResourcesMinimumLevel", 8)
         };
+        let high_res = options.from_levels.unwrap_or([0, 255])[1] >= max && levels[1] < max;
         let mut fields = vec![
+            ("id", Ref(s.new_id())),
+            ("importTheme", Ref(theme)),
+            ("importFlatSnow", Number((!high_res).into())),
+            (
+                "gridSize",
+                Number(s.number(cfg, "defaultGridSize").unwrap_or(128)),
+            ),
+            (
+                "gridEnabled",
+                Number(s.number(cfg, "defaultGridEnabled").unwrap_or(0)),
+            ),
+            (
+                "contoursEnabled",
+                Number(s.number(cfg, "defaultContoursEnabled").unwrap_or(1)),
+            ),
+            (
+                "contourSeparation",
+                Number(s.number(cfg, "defaultContourSeparation").unwrap_or(10)),
+            ),
             ("wpVersion", Number(10)),
             ("seed", Number(seed)),
             ("minecraftSeed", Number(27594263)),
@@ -194,7 +224,7 @@ impl World2 {
         world.spawn = [x0 + width / 2, y0 + height / 2];
         let from = options.from_levels.unwrap_or([0, 255]);
         let ratio = (levels[1] as f64 - levels[0] as f64) / (from[1] as f64 - from[0] as f64);
-        let high_res = from[1] >= max && levels[1] < max;
+
         let floor = water.saturating_sub(20).max(min);
         let variation = (water.saturating_sub(floor) / 2).min(15);
         let noise = PerlinNoise::new(seed);
@@ -239,7 +269,18 @@ impl World2 {
                 }
             }
         }
-        world.dimensions.insert(anchor, project);
+        world.dimensions.insert(anchor.clone(), project);
+        // Resolve default noise offsets once, like Dimension's constructor.
+        // Subsequent saves and exports of this world must use the same seeds.
+        let settings = world
+            .stream
+            .entries(world.stream.reference(dim, "layerSettings"))?;
+        if !settings.iter().any(|&(key, _)| {
+            world.stream.class_name(key) == Some("org.pepsoft.worldpainter.layers.Resources")
+        }) {
+            let values = world.script_settings(&anchor, "Resources", false)?;
+            world.set_script_settings(&anchor, "Resources", &values)?;
+        }
         Ok(world)
     }
 }
@@ -375,11 +416,18 @@ impl World2 {
             .into(),
         ));
         let rows = s.append_node(Node::Objects(entries, Handle::default()));
+        let name = s.append_node(Node::Text(name.into()));
+        let id = s.new_id();
         let mixed = s.object(
             "org.pepsoft.worldpainter.MixedMaterial",
-            &[("mode", Ref(mode)), ("rows", Ref(rows))],
+            &[
+                ("mode", Ref(mode)),
+                ("rows", Ref(rows)),
+                ("biome", Number(-1)),
+                ("name", Ref(name)),
+                ("id", Ref(id)),
+            ],
         );
-        let name = s.append_node(Node::Text(name.into()));
         let bit = s.append_node(Node::Text("BIT".into()));
         let edge = s.append_node(Node::Text("SHEER".into()));
         let anchor = s.append_node(Node::Text("TERRAIN".into()));

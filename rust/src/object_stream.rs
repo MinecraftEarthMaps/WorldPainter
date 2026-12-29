@@ -2,6 +2,7 @@
 //! Data-only Java Object Serialization for WorldIO. Handles are arena
 //! indices, so cyclic World2/Dimension references never require recursive copies.
 mod collections;
+pub(crate) mod schema;
 mod writer;
 use crate::anvil::Result;
 use std::{
@@ -24,7 +25,7 @@ pub enum Field {
     Float(f64),
     Ref(Handle),
 }
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Descriptor {
     pub name: String,
     pub version: i64,
@@ -34,7 +35,7 @@ pub struct Descriptor {
     synthetic: bool,
     parent: Handle,
 }
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum Node {
     Null,
     Descriptor(Descriptor),

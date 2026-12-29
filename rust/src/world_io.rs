@@ -2,6 +2,7 @@
 //! WorldIO.load, World2 dimension anchors and Tile's persistent buffers.
 pub mod import;
 mod layer_settings;
+mod save;
 pub mod scripted;
 use crate::{
     anvil::Result,

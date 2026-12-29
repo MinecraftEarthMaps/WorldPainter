@@ -1,0 +1,410 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! WorldIO.save: a single gzip ObjectOutputStream with metadata and World2.
+use super::*;
+use crate::{
+    object_stream::{
+        schema::Graph,
+        Field::{Float, Number, Ref},
+    },
+    perlin::PerlinNoise,
+};
+use flate2::{write::GzEncoder, Compression};
+use std::{collections::HashSet, io::Write};
+
+const MATERIALS: &str = "[Lorg.pepsoft.worldpainter.MixedMaterial;";
+impl Graph {
+    fn point(&mut self, [x, y]: [i32; 2]) -> Result<Handle> {
+        self.object(
+            "java.awt.Point",
+            &[("x", Number(x.into())), ("y", Number(y.into()))],
+        )
+    }
+    fn import_history(&mut self, source: Handle) -> Result<Handle> {
+        let path = self.s.reference(source, "importFile");
+        if path == Handle::default() {
+            return self.list(vec![]);
+        }
+        let timestamp = self.s.number(source, "importTimestamp").unwrap_or(0);
+        let user = self.text(&std::env::var("USER").unwrap_or_default());
+        let surface = self.text("Surface");
+        let file = self.file(path)?;
+        let mut history = vec![];
+        for (key, args) in [(5, vec![file]), (21, vec![surface, file])] {
+            let args = self.objects("[Ljava.io.Serializable;", args)?;
+            history.push(self.object(
+                "org.pepsoft.worldpainter.history.HistoryEntry",
+                &[
+                    ("key", Number(key)),
+                    ("timestamp", Number(timestamp)),
+                    ("wpVersion", Ref(self.get("version")?)),
+                    ("wpBuild", Ref(self.get("build")?)),
+                    ("userId", Ref(user)),
+                    ("args", Ref(args)),
+                ],
+            )?);
+        }
+        self.list(history)
+    }
+    fn metadata(&mut self, name: Handle) -> Result<Handle> {
+        let date = self.date()?;
+        let mut fields = vec![];
+        for (key, value) in [
+            ("name", name),
+            ("org.pepsoft.worldpainter.wp.version", self.get("version")?),
+            ("org.pepsoft.worldpainter.wp.build", self.get("build")?),
+            ("org.pepsoft.worldpainter.timestamp", date),
+        ] {
+            fields.push((self.text(key), value));
+        }
+        self.map(fields)
+    }
+    fn tile(
+        &mut self,
+        t: &Tile,
+        layers: &BTreeMap<Layer, Handle>,
+        seeds: Handle,
+    ) -> Result<Handle> {
+        let (min, max) = t.build_limits();
+        let tall = max - min > 256;
+        let (height, water) = t.elevation_bytes();
+        let terrain = self.array(b'B', t.terrain_ordinals().to_vec())?;
+        let height = self.array(if tall { b'I' } else { b'S' }, height)?;
+        let water = self.array(if tall { b'S' } else { b'B' }, water)?;
+        let mut bits = vec![];
+        let mut data = vec![];
+        for (layer, bytes) in t.packed_layers() {
+            let key = match layer.id {
+                LayerId::Project(_) => *layers.get(&layer).ok_or("missing custom layer")?,
+                LayerId::Builtin(name) => {
+                    let class = match name {
+                        "Category" => "GardenCategory",
+                        "Pine" => "PineForest",
+                        "Deciduous" => "DeciduousForest",
+                        "Swamp" => "SwampLand",
+                        _ => name,
+                    };
+                    self.get(&format!("layer.{class}"))?
+                }
+            };
+            match layer.size {
+                DataSize::Bit | DataSize::BitPerChunk => {
+                    let mut words = bytes.to_vec();
+                    for word in words.chunks_exact_mut(8) {
+                        word.reverse();
+                    }
+                    let array = self.array(b'J', words)?;
+                    bits.push((
+                        key,
+                        self.object("java.util.BitSet", &[("bits", Ref(array))])?,
+                    ));
+                }
+                _ => data.push((key, self.array(b'B', bytes.to_vec())?)),
+            }
+        }
+        let data = self.map(data)?;
+        let bits = self.map(bits)?;
+        self.object(
+            "org.pepsoft.worldpainter.Tile",
+            &[
+                ("x", Number(t.x.into())),
+                ("y", Number(t.y.into())),
+                ("minHeight", Number(min.into())),
+                ("maxHeight", Number(max.into())),
+                ("tall", Number(tall.into())),
+                ("terrain", Ref(terrain)),
+                ("seeds", Ref(seeds)),
+                (
+                    if tall { "tallHeightMap" } else { "heightMap" },
+                    Ref(height),
+                ),
+                (
+                    if tall { "tallWaterLevel" } else { "waterLevel" },
+                    Ref(water),
+                ),
+                ("layerData", Ref(data)),
+                ("bitLayerData", Ref(bits)),
+            ],
+        )
+    }
+    fn import_factory(&mut self, project: &ProjectDimension) -> Result<Handle> {
+        let d = &project.dimension;
+        let (min, max) = d.build_limits();
+        let seed = d.seed();
+        let factory = self.get("factory")?;
+        let water = self.s.int(project.source, "borderLevel", 62);
+        for (k, v) in [
+            ("seed", seed),
+            ("minHeight", min.into()),
+            ("maxHeight", max.into()),
+        ] {
+            self.s.set_field(factory, k, Number(v))?;
+        }
+        let sum = self.s.reference(factory, "heightMap");
+        let children = self
+            .s
+            .elements(self.s.reference(sum, "children"))
+            .collect::<Vec<_>>();
+        for child in children {
+            self.s.set_field(child, "seed", Number(seed))?;
+            let noise = self.s.reference(child, "perlinNoise");
+            if noise != Handle::default() {
+                let fast = self.s.reference(noise, "fastPerlin");
+                let pairs = self.array(b'S', PerlinNoise::new(seed).permutation_pairs())?;
+                self.s.set_field(fast, "permPair", Ref(pairs))?;
+                self.s.set_field(noise, "seed", Number(seed))?;
+            }
+        }
+        let configured = self.s.reference(project.source, "importTheme");
+        if configured != Handle::default() {
+            self.s.set_field(factory, "theme", Ref(configured))?;
+            return Ok(factory);
+        }
+        let theme = self.s.reference(factory, "theme");
+        for (k, v) in [
+            ("seed", seed),
+            ("minHeight", min.into()),
+            ("maxHeight", max.into()),
+            ("waterHeight", water.into()),
+        ] {
+            self.s.set_field(theme, k, Number(v))?;
+        }
+        let factor = max.min(320) as f32 / 128.;
+        let line = |n: f32| water.saturating_add((n * factor) as i32);
+        let ranges = BTreeMap::from([
+            (min - 1, self.get("GRASS")?),
+            (line(32.), self.get("PERMADIRT")?),
+            (line(48.), self.get("STONE_MIX")?),
+            (line(80.), self.get("DEEP_SNOW")?),
+        ]);
+        let table = (min..max)
+            .map(|z| *ranges.range(..z).next_back().unwrap().1)
+            .collect();
+        let table = self.objects("[Lorg.pepsoft.worldpainter.Terrain;", table)?;
+        let mut entries = vec![];
+        for (z, t) in ranges {
+            entries.push((
+                self.object("java.lang.Integer", &[("value", Number(z.into()))])?,
+                t,
+            ));
+        }
+        let map = self.tree_map(entries)?;
+        self.s.set_field(theme, "terrainRanges", Ref(map))?;
+        self.s.set_field(theme, "terrainRangesTable", Ref(table))?;
+        let frost = line(64.);
+        for (filter, _) in self.s.entries(self.s.reference(theme, "layerMap"))? {
+            for (k, v) in [
+                ("startHeight", frost),
+                ("stopHeight", max),
+                ("start", frost.saturating_sub(2).max(min)),
+                (
+                    "fullStart",
+                    if frost > min {
+                        frost.saturating_add(2)
+                    } else {
+                        min
+                    },
+                ),
+                ("end", max - 1),
+                ("fullEnd", max - 1),
+            ] {
+                self.s.set_field(filter, k, Number(v.into()))?;
+            }
+        }
+        Ok(factory)
+    }
+}
+
+impl Graph {
+    fn dimension(
+        &mut self,
+        world: Handle,
+        p: &ProjectDimension,
+        spawn: Handle,
+        layers: &BTreeMap<Layer, Handle>,
+        seeds: &HashMap<(i32, i32), Handle>,
+    ) -> Result<Handle> {
+        let h = p.source;
+        let d = &p.dimension;
+        let imported = self.synthetic(h);
+        let mut tiles = Vec::new();
+        let mut used = std::collections::BTreeSet::new();
+        let (mut lx, mut hx, mut ly, mut hy) = (i32::MAX, i32::MIN, i32::MAX, i32::MIN);
+        for t in d.tiles() {
+            lx = lx.min(t.x);
+            hx = hx.max(t.x);
+            ly = ly.min(t.y);
+            hy = hy.max(t.y);
+            used.extend(t.layers());
+            let position = self.point([t.x, t.y])?;
+            let seed = seeds.get(&(t.x, t.y)).copied().unwrap_or_default();
+            tiles.push((position, self.tile(t, layers, seed)?));
+        }
+        let tiles = self.map(tiles)?;
+        for (k, v) in [
+            ("lowestX", lx),
+            ("highestX", hx),
+            ("lowestY", ly),
+            ("highestY", hy),
+            ("ceilingHeight", p.ceiling_height),
+        ] {
+            self.s.set_field(h, k, Number(v.into()))?;
+        }
+        self.s.set_field(h, "tiles", Ref(tiles))?;
+        self.s.set_field(h, "world", Ref(world))?;
+        self.s
+            .set_field(h, "minecraftSeed", Number(p.minecraft_seed))?;
+        self.s.set_field(h, "populate", Number(d.populate.into()))?;
+        let mut custom = self.s.list(self.s.reference(h, "customLayers"))?;
+        for key in used {
+            if let LayerId::Project(_) = key.id {
+                let layer = layers[&key];
+                if !custom.contains(&layer) {
+                    custom.push(layer);
+                }
+            }
+        }
+        let custom = self.list(custom)?;
+        self.s.set_field(h, "customLayers", Ref(custom))?;
+        if imported {
+            let factory = self.import_factory(p)?;
+
+            let name = self.text("Surface");
+            let attributes = self.map(vec![])?;
+            let overlays = self.list(vec![])?;
+            let anchor = self.get("surface")?;
+            let bedrock = self.get("bedrock")?;
+            for (k, v) in [
+                ("tileFactory", factory),
+                ("name", name),
+                ("managedAttributes", attributes),
+                ("overlays", overlays),
+                ("anchor", anchor),
+                ("topLayerAnchor", bedrock),
+                ("subsurfaceLayerAnchor", bedrock),
+                ("lastViewPosition", spawn),
+            ] {
+                self.s.set_field(h, k, Ref(v))?;
+            }
+            for (k, default) in [
+                ("generator", "generator"),
+                ("subsurfaceMaterial", "subsurface"),
+            ] {
+                if self.s.reference(h, k) == Handle::default() {
+                    self.s.set_field(h, k, Ref(self.get(default)?))?;
+                }
+            }
+            self.s.set_field(h, "biomesConverted", Number(1))?;
+            self.s.set_field(h, "scale", Float(1.))?;
+            self.s.set_field(h, "overlayScale", Float(1.))?;
+            self.s.set_field(h, "overlayTransparency", Float(0.5))?;
+            let mut settings = self.s.entries(self.s.reference(h, "layerSettings"))?;
+            let mut frost = false;
+            for (key, v) in &mut settings {
+                match self.s.class_name(*key) {
+                    Some("org.pepsoft.worldpainter.layers.Frost") => frost = true,
+                    Some("org.pepsoft.worldpainter.layers.Resources") => {
+                        if let Some(level) = self.s.number(h, "importResourcesMinimumLevel") {
+                            *v = self.s.copy_object(*v)?;
+                            self.s.set_field(*v, "minimumLevel", Number(level))?;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if !frost && self.s.int(h, "importFlatSnow", 0) != 0 {
+                settings.push((self.get("layer.Frost")?, self.get("flatSnow")?));
+            }
+            let settings = self.map(settings)?;
+            self.s.set_field(h, "layerSettings", Ref(settings))?;
+        }
+        Ok(self.s.reference(h, "anchor"))
+    }
+}
+
+impl World2 {
+    pub fn save(&self, out: impl Write) -> Result<()> {
+        let source = self.source;
+        if self.stream.legacy_world(source) {
+            return Err("pre-World2 projects require migration before saving".into());
+        }
+        let dims: HashSet<_> = self.dimensions.values().map(|d| d.source).collect();
+        let layers = self.layers.values().copied().collect::<BTreeMap<_, _>>();
+        let mut roots = vec![source];
+        roots.extend(&dims);
+        roots.extend(layers.values());
+        let mut seeds = HashMap::new();
+        for &h in &dims {
+            let mut local = HashMap::new();
+            for (_, t) in self.stream.entries(self.stream.reference(h, "tiles"))? {
+                let seed = self.stream.reference(t, "seeds");
+                if seed != Handle::default() {
+                    roots.push(seed);
+                    local.insert(
+                        (self.stream.int(t, "x", 0), self.stream.int(t, "y", 0)),
+                        seed,
+                    );
+                }
+            }
+            seeds.insert(h, local);
+        }
+        let mut graph = Graph::new(&self.stream, roots, &dims)?;
+        let name = graph.text(&self.name);
+        let spawn = graph.point(self.spawn)?;
+        let metadata = graph.metadata(name)?;
+        graph.s.set_field(source, "name", Ref(name))?;
+        graph.s.set_field(source, "spawnPoint", Ref(spawn))?;
+        if graph.synthetic(source) {
+            let platform = graph.s.reference(source, "platform");
+            let id = graph
+                .s
+                .string_field(platform, "id")
+                .ok_or("missing platform id")?;
+            let platform = graph.get(id)?;
+            let history = graph.import_history(source)?;
+            for (k, v) in [
+                ("platform", platform),
+                ("history", history),
+                ("borderSettings", graph.get("border")?),
+                ("upIs", graph.get("north")?),
+            ] {
+                graph.s.set_field(source, k, Ref(v))?;
+            }
+            if graph.s.reference(source, "gameTypeObj") == Handle::default() {
+                graph
+                    .s
+                    .set_field(source, "gameTypeObj", Ref(graph.get("survival")?))?;
+            }
+            for (k, v) in [
+                ("difficulty", 2),
+                ("allowMerging", 1),
+                ("dontAskToConvertToAnvil", 1),
+                ("biomeAlgorithm", -1),
+            ] {
+                graph.s.set_field(source, k, Number(v))?;
+            }
+        }
+        if graph.s.reference(source, "mixedMaterials") == Handle::default()
+            && graph.s.int(source, "wpVersion", 0) >= 1
+        {
+            let materials = graph.objects(MATERIALS, vec![Handle::default(); 96])?;
+            graph
+                .s
+                .set_field(source, "mixedMaterials", Ref(materials))?;
+        }
+        let mut anchors = vec![];
+        for p in self.dimensions.values() {
+            let anchor = graph.dimension(source, p, spawn, &layers, &seeds[&p.source])?;
+            anchors.push((anchor, p.source));
+        }
+        if graph.s.int(source, "wpVersion", 0) >= 10 {
+            let map = graph.map(anchors)?;
+            graph.s.set_field(source, "dimensionsByAnchor", Ref(map))?;
+        }
+        let roots = [metadata, source];
+        graph.complete(&roots)?;
+        let mut gzip = GzEncoder::new(out, Compression::default());
+        graph.s.write_part(&mut gzip, &roots)?;
+        gzip.finish()?;
+        Ok(())
+    }
+}

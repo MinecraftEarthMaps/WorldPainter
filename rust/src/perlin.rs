@@ -31,6 +31,12 @@ impl PerlinNoise {
         }
         Self(p)
     }
+    pub(crate) fn permutation_pairs(&self) -> Vec<u8> {
+        // FastPerlin.permPair[i] stores permutation[i] in the low byte.
+        (0..256)
+            .flat_map(|i| [self.0[(i + 1) & 255], self.0[i]])
+            .collect()
+    }
     pub fn sample(&self, x: i32, z: i32, y: i32) -> f32 {
         self.scaled(x, z, y, SCALE, SCALE)
     }

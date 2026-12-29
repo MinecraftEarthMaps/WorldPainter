@@ -37,6 +37,16 @@ pub struct Plants {
 }
 
 impl Stream {
+    pub(super) fn new_id(&mut self) -> Handle {
+        let (a, b) = uuid::Uuid::new_v4().as_u64_pair();
+        self.object(
+            "java.util.UUID",
+            &[
+                ("mostSigBits", Number(a as i64)),
+                ("leastSigBits", Number(b as i64)),
+            ],
+        )
+    }
     fn text_node(&mut self, v: &str) -> Handle {
         self.append_node(Node::Text(v.to_owned()))
     }
@@ -56,7 +66,11 @@ impl Stream {
             .iter()
             .map(|(k, v)| (self.text_node(k), self.text_node(v)))
             .collect();
-        let properties = self.map_node(entries);
+        let properties = if material.properties.is_empty() {
+            Handle::default()
+        } else {
+            self.map_node(entries)
+        };
         let identity = self.object(
             "org.pepsoft.minecraft.Material$Identity",
             &[("name", Ref(name)), ("properties", Ref(properties))],
@@ -75,10 +89,12 @@ impl Stream {
         let rows = self.append_node(Node::Objects(vec![row], Handle::default()));
         let name = self.text_node(name);
         let mode = self.text_node("SIMPLE");
+        let id = self.new_id();
         self.object(
             "org.pepsoft.worldpainter.MixedMaterial",
             &[
                 ("name", Ref(name)),
+                ("id", Ref(id)),
                 ("rows", Ref(rows)),
                 ("mode", Ref(mode)),
                 ("biome", Number(-1)),
@@ -239,16 +255,21 @@ impl Stream {
         );
         let mut attrs = vec![(self.text_node("WPObject.offset"), point)];
         for (key, &value) in &obj.attributes {
-            attrs.push((
-                self.text_node(&format!("WPObject.{key}")),
-                self.boxed_int(value),
-            ));
+            let attribute = match key.as_str() {
+                "randomRotation" | "needsFoundation" | "extendFoundation" | "spawnInWater"
+                | "spawnOnWater" | "manageWaterlogged" => self.object(
+                    "java.lang.Boolean",
+                    &[("value", Number((value != 0).into()))],
+                ),
+                _ => self.boxed_int(value),
+            };
+            attrs.push((self.text_node(&format!("WPObject.{key}")), attribute));
         }
         let attributes = self.map_node(attrs);
         let name = self.text_node(&obj.name);
         let mut entities = Vec::new();
         for (pos, tag) in &obj.entities {
-            let tag = self.jnbt_node(tag);
+            let tag = self.jnbt_node("", tag);
             let rel = self.append_node(Node::PrimitiveArray(
                 b'D',
                 pos.iter().flat_map(|v| v.to_be_bytes()).collect(),
@@ -262,7 +283,7 @@ impl Stream {
         let entities = self.append_node(Node::Objects(entities, Handle::default()));
         let mut tiles = Vec::new();
         for tag in &obj.tile_entities {
-            let tag = self.jnbt_node(tag);
+            let tag = self.jnbt_node("", tag);
             tiles.push(self.object("org.pepsoft.minecraft.TileEntity", &[("tag", Ref(tag))]));
         }
         let tiles = self.append_node(Node::Objects(tiles, Handle::default()));
@@ -340,7 +361,7 @@ impl World2 {
 }
 
 impl Stream {
-    fn jnbt_node(&mut self, value: &fastnbt::Value) -> Handle {
+    fn jnbt_node(&mut self, name: &str, value: &fastnbt::Value) -> Handle {
         use fastnbt::Value::*;
         let (kind, field) = match value {
             Byte(n) => ("Byte", Number((*n).into())),
@@ -377,19 +398,23 @@ impl Stream {
             Compound(c) => {
                 let entries = c
                     .iter()
-                    .map(|(k, v)| (self.text_node(k), self.jnbt_node(v)))
+                    .map(|(k, v)| (self.text_node(k), self.jnbt_node(k, v)))
                     .collect();
                 ("Compound", Ref(self.map_node(entries)))
             }
             List(l) => {
-                let elems = l.iter().map(|v| self.jnbt_node(v)).collect();
+                let elems = l.iter().map(|v| self.jnbt_node("", v)).collect();
                 (
                     "List",
                     Ref(self.append_node(Node::Objects(elems, Handle::default()))),
                 )
             }
         };
-        self.object(&format!("org.jnbt.{kind}Tag"), &[("value", field)])
+        let label = self.text_node(name);
+        self.object(
+            &format!("org.jnbt.{kind}Tag"),
+            &[("name", Ref(label)), ("value", field)],
+        )
     }
 }
 

@@ -31,7 +31,15 @@ impl FrostExporter {
         }
         Ok(Some(Self {
             everywhere,
-            mode: s.int(setting, "mode", 2),
+            mode: s.int(
+                setting,
+                "mode",
+                if s.int(h, "importFlatSnow", 0) != 0 {
+                    0
+                } else {
+                    2
+                },
+            ),
             under_trees: s.int(setting, "snowUnderTrees", 1) != 0,
         }))
     }

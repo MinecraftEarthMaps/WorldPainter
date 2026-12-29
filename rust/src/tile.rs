@@ -190,6 +190,23 @@ impl Tile {
     pub fn set_terrain(&mut self, x: usize, y: usize, ordinal: u8) {
         self.terrain[index(x, y)] = ordinal;
     }
+    pub(crate) fn packed_layers(&self) -> impl Iterator<Item = (Layer, &[u8])> {
+        self.layers
+            .iter()
+            .map(|(&key, data)| (key, data.as_slice()))
+    }
+    pub(crate) fn elevation_bytes(&self) -> (Vec<u8>, Vec<u8>) {
+        match &self.elevations {
+            Elevations::Standard { height, water } => (
+                height.iter().flat_map(|n| n.to_be_bytes()).collect(),
+                water.clone(),
+            ),
+            Elevations::Tall { height, water } => (
+                height.iter().flat_map(|n| n.to_be_bytes()).collect(),
+                water.iter().flat_map(|n| n.to_be_bytes()).collect(),
+            ),
+        }
+    }
     pub fn layers(&self) -> impl Iterator<Item = Layer> + '_ {
         self.layers.keys().copied()
     }
