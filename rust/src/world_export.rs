@@ -2,7 +2,7 @@
 //! JavaWorldExporter settings and native detail dimension export.
 use crate::{
     anvil::{self, Result},
-    chunk_factory::WorldPainterChunkFactory,
+    chunk_factory::{FirstPassLayerExporter, WorldPainterChunkFactory},
     export::{export_pipeline, ExportStats},
     export_settings::{Step, WorldExportSettings},
     materials::NamedPalette,
@@ -372,7 +372,7 @@ impl World2 {
                 self.export_version()?,
             )? {
                 if scope == LayerScope::CaveFloor
-                    && resources.minimum_layer
+                    && resources.apply_everywhere()
                     && d.has_layer(crate::tile::RESOURCES)
                 {
                     out.push(Box::new(resources.clone()));

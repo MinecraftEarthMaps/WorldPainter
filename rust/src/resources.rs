@@ -30,7 +30,7 @@ struct Deposit {
 }
 #[derive(Clone)]
 pub struct ResourcesExporter {
-    pub(crate) minimum_layer: bool,
+    minimum_layer: bool,
     minimum: u8,
     deposits: Vec<Deposit>,
     deepslate: [MaterialId; 4],
@@ -220,6 +220,9 @@ impl ResourcesExporter {
             .map(|(_, v)| v)
             .unwrap_or_default();
         let resources = s.string_field(source, "subsurfaceMaterial") == Some("RESOURCES");
+        // WorldIO and Dimension.readObject can install settings even when
+        // no Resources entry was present in the serialized layer map.
+        let migrated = s.legacy_world(source) || (s.int(source, "wpVersion", 0) < 1 && resources);
         let (minimum, rows) = if s.legacy_world(source) {
             // WorldIO copies the old world's layer settings on top of a new
             // MCRegion dimension before restoring its resource distribution.
@@ -248,10 +251,11 @@ impl ResourcesExporter {
             }
             (8, defaults(d, version, false)?)
         } else {
-            (
-                s.int(settings, "minimumLevel", 8).clamp(0, 15) as u8,
-                saved(s, settings)?,
-            )
+            let minimum = s.int(settings, "minimumLevel", 8).clamp(0, 15) as u8;
+            if minimum == 0 && !d.has_layer(RESOURCES) {
+                return Ok(None);
+            }
+            (minimum, saved(s, settings)?)
         };
         let mut deposits = Vec::new();
         for row in rows.into_iter().filter(|r| r.chance > 0) {
@@ -292,7 +296,9 @@ impl ResourcesExporter {
             palette.intern("deepslate[axis=z]")?,
         ];
         Ok(Some(Self {
-            minimum_layer: minimum > 0 && settings != Handle::default(),
+            // Default exporter intensity on a painted tile does not add the
+            // layer to Dimension.getMinimumLayers on unpainted tiles.
+            minimum_layer: minimum > 0 && (migrated || settings != Handle::default()),
             minimum,
             deposits,
             deepslate,
@@ -307,7 +313,7 @@ impl FirstPassLayerExporter for ResourcesExporter {
         10
     }
     fn apply_everywhere(&self) -> bool {
-        self.minimum > 0
+        self.minimum_layer
     }
     fn render(
         &mut self,
