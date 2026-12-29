@@ -27,6 +27,19 @@ impl Canvas {
             pixels,
         })
     }
+    pub fn from_bitmap(b: &super::bitmap::Bitmap) -> Result<Self> {
+        let mut canvas = Self::new(b.width, b.height)?;
+        for y in 0..b.height as i32 {
+            for x in 0..b.width as i32 {
+                let [a, r, g, blue] = b.colour(x, y)?.to_be_bytes();
+                canvas.put(x, y, [r, g, blue, a]);
+            }
+        }
+        Ok(canvas)
+    }
+    pub fn snapshot(&self) -> super::bitmap::Bitmap {
+        super::bitmap::Bitmap::rgba(self.width, self.height, self.pixels.as_flattened().to_vec())
+    }
     pub fn put(&mut self, x: i32, y: i32, rgba: [u8; 4]) {
         if (x as usize) < self.width && (y as usize) < self.height {
             self.pixels[y as usize * self.width + x as usize] = rgba;

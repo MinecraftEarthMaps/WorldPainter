@@ -10,7 +10,7 @@ use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
 pub trait HeightRaster: Send + Sync {
-    fn dimensions(&self) -> [i32; 2];
+    fn dimensions(&self) -> Option<[i32; 2]>;
     fn sample(&self, x: i32, y: i32) -> f64;
     fn colour(&self, x: i32, y: i32) -> crate::anvil::Result<u32>;
     fn range(&self) -> [f64; 2];
@@ -473,7 +473,7 @@ impl Heights {
     pub fn extent(&self) -> Option<[i32; 4]> {
         match self {
             Self::Raster(b) => {
-                let [w, h] = b.dimensions();
+                let [w, h] = b.dimensions()?;
                 Some([0, 0, w, h])
             }
             Self::Slope(base, _) | Self::Displacement(base, ..) => base.extent(),

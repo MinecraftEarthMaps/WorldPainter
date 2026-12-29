@@ -1139,7 +1139,7 @@ globalThis.print = (...args) => __print(args.join(" "));
             const builder = operation("createWorld", [], () => {
                 if (!image) throw new Error("heightMap not set");
                 const name = image.getName().replace(/\.[^.]*$/, "");
-                return wrapWorld(call("createWorld", image.index, name, {...opts, imageFile:image.file}));
+                return wrapWorld(call("createWorld", image.nativeId(), name, {...opts, imageFile:image.file}));
             });
             builder.fromHeightMap = value => {
                 if (!(value instanceof heightMaps.BitmapHeightMap)) throw new TypeError("Expected BitmapHeightMap");
@@ -1162,7 +1162,7 @@ globalThis.print = (...args) => __print(args.join(" "));
         getHeightMap() {
             let channel;
             const builder = operation("getHeightMap", ["fromFile"], o => {
-                return new heightMaps.BitmapHeightMap(loadBitmap(o.fromFile,channel));
+                return heightMaps.BitmapHeightMap.fromFile(loadBitmap(o.fromFile,channel));
             });
             ["Red","Green","Blue"].forEach((color, i) => {
                 builder["select" + color + "Channel"] = function() { channel = i; return builder; };
@@ -1885,20 +1885,108 @@ globalThis.print = (...args) => __print(args.join(" "));
     }
     class BufferedImage {
         constructor(width,height,type) {
-            if (type !== BufferedImage.TYPE_INT_ARGB) throw new Error("Unsupported image type " + type);
+            if (type !== BufferedImage.TYPE_INT_ARGB) {
+                const bitmap = call("newBitmap",width,height,type);
+                bitmap.handle = __lease(bitmap.index);
+                return BufferedImage.fromBitmap(bitmap);
+            }
             this.width = Number(width);
             this.height = Number(height);
-            this.handle = __lease(call("newImage",this.width,this.height),1);
+            this.canvas = __lease(call("newImage",this.width,this.height),1);
+        }
+        static fromBitmap(bitmap) {
+            return Object.assign(Object.create(BufferedImage.prototype),{width:bitmap.width,height:bitmap.height,bitmap});
+        }
+        // Keep original raster samples (including 16-bit DEMs) for reading.
+        // Create an editable ARGB canvas only if a drawing operation needs it.
+        handle() {
+            this.canvas ??= __lease(call("bitmapCanvas",this.bitmap.handle()),1);
+            return this.canvas();
+        }
+        snapshot() {
+            if (!this.bitmap) {
+                this.bitmap = call("imageSnapshot",this.handle());
+                this.bitmap.handle = __lease(this.bitmap.index);
+            }
+            return this.bitmap;
+        }
+        changed() {
+            if (this.bitmap) { this.bitmap = null; heightMaps.changed(); }
         }
         getWidth() { return this.width; }
         getHeight() { return this.height; }
-        getType() { return BufferedImage.TYPE_INT_ARGB; }
-        getRGB(x,y) { return call("imagePixel",this.handle(),x,y); }
-        setRGB(x,y,c) { call("imageSetPixel",this.handle(),[x,y,c|0]); }
+        getType() {
+            if (!this.bitmap) return BufferedImage.TYPE_INT_ARGB;
+            if (this.bitmap.indexed || this.bitmap.bitDepth < 8)
+                return this.bitmap.bitDepth < 8 ? BufferedImage.TYPE_BYTE_BINARY : BufferedImage.TYPE_BYTE_INDEXED;
+            if (this.bitmap.bands === 1) return this.bitmap.bitDepth === 16 ?
+                BufferedImage.TYPE_USHORT_GRAY : BufferedImage.TYPE_BYTE_GRAY;
+            return this.bitmap.alpha ? BufferedImage.TYPE_INT_ARGB : BufferedImage.TYPE_INT_RGB;
+        }
+        getRGB(x,y) {
+            if (!this.canvas) return call("bitmapRGB",this.bitmap.handle(),x,y);
+            return call("imagePixel",this.handle(),x,y);
+        }
+        setRGB(x,y,c) {
+            if (this.bitmap?.bands === 1 && !this.bitmap.indexed && [8,16].includes(this.bitmap.bitDepth)) {
+                const linear = n => n <= 0.04045 ? n/12.92 : Math.pow((n+0.055)/1.055,2.4);
+                const l = linear((c>>>16&255)/255)*0.2125 + linear((c>>>8&255)/255)*0.7154 + linear((c&255)/255)*0.0721;
+                this.getRaster().setSample(x,y,0,Math.round(l*((1<<this.bitmap.bitDepth)-1)));
+                return;
+            }
+            if (this.bitmap?.bands === 3 && [8,16].includes(this.bitmap.bitDepth)) {
+                const raster = this.getRaster(), scale = this.bitmap.bitDepth === 16 ? 257 : 1;
+                for (let band=0;band<3;band++) raster.setSample(x,y,band,((c >>> (16-band*8))&255)*scale);
+                return;
+            }
+            call("imageSetPixel",this.handle(),[x,y,c|0]);
+            this.changed();
+        }
+        getRaster() {
+            const image = this;
+            return {
+                getNumBands: () => image.snapshot().bands,
+                getWidth: () => image.width, getHeight: () => image.height,
+                getSample(x,y,band) { return this.getSamples(x,y,1,1,band,null)[0]; },
+                getSampleDouble(x,y,band) {
+                    const values = __sampleDoubles(image.snapshot().handle(),x,y,1,band);
+                    if (!values) throw new RangeError("Invalid sample bounds or band");
+                    return values[0];
+                },
+                getSampleFloat(x,y,band) { return Math.fround(this.getSampleDouble(x,y,band)); },
+                setSample(x,y,band,n) { this.setSamples(x,y,1,1,band,[n]); },
+                setSamples(x,y,w,h,band,buf) {
+                    const b = image.snapshot();
+                    if (buf.length < w*h || x < 0 || y < 0 || w < 0 || h < 0 ||
+                        x+w > b.width || y+h > b.height || band < 0 || band >= b.bands)
+                        throw new RangeError("Invalid sample buffer, bounds or band");
+                    // Marshal one row at a time directly through QuickJS.
+                    for (let row = 0; row < h; row++) {
+                        const values = Array.prototype.slice.call(buf,row*w,(row+1)*w);
+                        const error = __writeSamples(b.index,x,y+row,band,values);
+                        if (error) throw new Error(error);
+                    }
+                    b.revision = (b.revision ?? 0)+1;
+                    image.canvas = null;
+                    heightMaps.changed();
+                },
+                getSamples(x,y,w,h,band,buf) {
+                    const b = image.snapshot();
+                    buf ??= new Int32Array(w*h);
+                    for (let row = 0; row < h; row++) {
+                        const read = buf instanceof Float32Array || buf instanceof Float64Array ? __sampleDoubles : __samples;
+                        const values = read(b.index,x,y+row,w,band);
+                        if (!values) throw new RangeError("Invalid sample bounds or band");
+                        buf.set(values,row*w);
+                    }
+                    return buf;
+                }
+            };
+        }
         createGraphics() { return new Graphics2D(this); }
         getGraphics() { return this.createGraphics(); }
     }
-    BufferedImage.TYPE_INT_ARGB = 2;
+    Object.assign(BufferedImage,{TYPE_INT_RGB:1,TYPE_INT_ARGB:2,TYPE_BYTE_GRAY:10,TYPE_USHORT_GRAY:11,TYPE_BYTE_BINARY:12,TYPE_BYTE_INDEXED:13});
     const RenderingHints = {
         KEY_INTERPOLATION:"interpolation", VALUE_INTERPOLATION_BILINEAR:"bilinear",
         VALUE_INTERPOLATION_NEAREST_NEIGHBOR:"nearest", KEY_RENDERING:"rendering", VALUE_RENDER_QUALITY:"quality"
@@ -1910,18 +1998,22 @@ globalThis.print = (...args) => __print(args.join(" "));
         setRenderingHint(key,value) { this.hints[key] = value; }
         getRenderingHint(key) { return this.hints[key] ?? null; }
         fillRect(x,y,w,h) {
-            if (this.image) call("imageDraw",this.image.handle(),null,[x,y,w,h],this.color.getRGB(),false);
+            if (!this.image) return;
+            call("imageDraw",this.image.handle(),null,[x,y,w,h],this.color.getRGB(),false);
+            this.image.changed();
         }
         drawImage(source,x,y,w,h) {
             if (!this.image) return false;
             if (arguments.length === 4) { w = source.width; h = source.height; }
             call("imageDraw",this.image.handle(),source.handle(),[x,y,w,h],0,this.hints.interpolation === "bilinear");
+            this.image.changed();
             return true;
         }
         dispose() { this.image = null; }
     }
-    const ImageIO = {write(image,format,file) {
-        return String(format).toLowerCase() === "png" && call("writePng",image.handle(),String(file));
+    const ImageIO = {read:file => BufferedImage.fromBitmap(loadBitmap(String(file),null)),write(image,format,file) {
+        if (String(format).toLowerCase() !== "png") return false;
+        return image.bitmap ? call("writeBitmap",image.bitmap.handle(),String(file)) : call("writePng",image.handle(),String(file));
     }};
     class CustomBiomeManager {
         constructor() { this.biomes = new Map(); }
@@ -1978,11 +2070,12 @@ globalThis.print = (...args) => __print(args.join(" "));
         setLightOrigin(origin) { this.options.origin = String(origin); }
         renderTile(tile,image,x,y) {
             call("renderTile",this.handle(),image.handle(),[tile.getX(),tile.getY(),x,y],this.options);
+            image.changed();
         }
     }
     TileRenderer.LightOrigin = Object.fromEntries(["NORTHWEST","NORTHEAST","SOUTHEAST","SOUTHWEST","ABOVE"].map(k => [k,k]));
     const populate = wrapLayer(call("getLayer", null, "Populate", null));
-    const heightMaps = __heightMaps(call,NoiseSettings,File);
+    const heightMaps = __heightMaps(call,NoiseSettings,File,BufferedImage);
     delete globalThis.__heightMaps;
     const types = new Map([
         ["org.pepsoft.worldpainter.GameType", GameType],

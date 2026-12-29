@@ -32,10 +32,16 @@ fn evaluate<'js>(ctx: Ctx<'js>, file: String) -> rquickjs::Result<Value<'js>> {
     ctx.eval_with_options(nashorn::lower(&source).as_bytes(), options)
 }
 
-struct Samples(Vec<i32>);
+enum Samples {
+    Integers(Vec<i32>),
+    Doubles(Vec<f64>),
+}
 impl<'js> rquickjs::IntoJs<'js> for Samples {
     fn into_js(self, ctx: &Ctx<'js>) -> rquickjs::Result<Value<'js>> {
-        Ok(rquickjs::TypedArray::<i32>::new(ctx.clone(), self.0)?.into_value())
+        Ok(match self {
+            Self::Integers(v) => rquickjs::TypedArray::<i32>::new(ctx.clone(), v)?.into_value(),
+            Self::Doubles(v) => rquickjs::TypedArray::<f64>::new(ctx.clone(), v)?.into_value(),
+        })
     }
 }
 
@@ -139,9 +145,39 @@ fn run() -> Result<()> {
         let raster = host.clone();
         globals.set(
             "__samples",
-            Func::from(move |index: usize, x: usize, y: usize, width: usize| {
-                raster.borrow().samples(index, x, y, width).map(Samples)
-            }),
+            Func::from(
+                move |index: usize, x: usize, y: usize, width: usize, band: usize| {
+                    raster
+                        .borrow()
+                        .samples(index, x, y, width, band, |n| n as i64 as i32)
+                        .map(Samples::Integers)
+                },
+            ),
+        )?;
+        let raster = host.clone();
+        globals.set(
+            "__sampleDoubles",
+            Func::from(
+                move |index: usize, x: usize, y: usize, width: usize, band: usize| {
+                    raster
+                        .borrow()
+                        .samples(index, x, y, width, band, |n| n)
+                        .map(Samples::Doubles)
+                },
+            ),
+        )?;
+        let raster = host.clone();
+        globals.set(
+            "__writeSamples",
+            Func::from(
+                move |index: usize, x: usize, y: usize, band: usize, values: Vec<f64>| {
+                    raster
+                        .borrow_mut()
+                        .write_samples(index, x, y, band, &values)
+                        .err()
+                        .map(|e| e.to_string())
+                },
+            ),
         )?;
         // Bo2ObjectTube uses a TreeMap keyed by cumulative frequencies.
         // tailMap(n) includes n, and a zero frequency replaces the last entry.

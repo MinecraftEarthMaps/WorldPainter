@@ -10,7 +10,7 @@ pub struct Bitmap {
     pub height: usize,
     pub bits: u8,
     samples: DecodingResult,
-    stride: usize,
+    pub stride: usize,
     pub channel: usize,
     palette: Option<Vec<u32>>,
     pub alpha: bool,
@@ -149,12 +149,24 @@ impl Bitmap {
             DecodingResult::F32(_) | DecodingResult::F64(_)
         )
     }
-    pub fn range(&self) -> [f64; 2] {
+    pub fn rgba(width: usize, height: usize, pixels: Vec<u8>) -> Self {
+        Self {
+            width,
+            height,
+            bits: 8,
+            samples: DecodingResult::U8(pixels),
+            stride: 4,
+            channel: 0,
+            palette: None,
+            alpha: true,
+        }
+    }
+    pub fn range(&self, band: usize) -> [f64; 2] {
         let mut range = [f64::MAX, f64::MIN];
         let limits = self.limits();
         for y in 0..self.height {
             for x in 0..self.width {
-                let n = self.sample(x as i32, y as i32);
+                let n = self.band(x as i32, y as i32, band);
                 range = [range[0].min(n), range[1].max(n)];
                 if range == limits {
                     return range;
@@ -164,6 +176,9 @@ impl Bitmap {
         range
     }
     pub fn sample(&self, x: i32, y: i32) -> f64 {
+        self.band(x, y, self.channel)
+    }
+    pub fn band(&self, x: i32, y: i32, channel: usize) -> f64 {
         let (x, y) = (x as usize, y as usize);
         if x >= self.width || y >= self.height {
             return match self.samples {
@@ -173,7 +188,7 @@ impl Bitmap {
                 _ => 0.,
             };
         }
-        let i = (x + self.width * y) * self.stride + self.channel;
+        let i = (x + self.width * y) * self.stride + channel;
         match &self.samples {
             DecodingResult::U8(v) => v[i] as f64,
             DecodingResult::U16(v) => v[i] as f64,
@@ -193,7 +208,7 @@ impl Bitmap {
         }
         if let Some(palette) = &self.palette {
             return palette
-                .get(self.sample(x, y) as usize)
+                .get(self.band(x, y, 0) as usize)
                 .copied()
                 .ok_or_else(|| "invalid palette index".into());
         }
@@ -208,7 +223,7 @@ impl Bitmap {
         let (r, g, b) = if self.stride >= 3 {
             (channel(0)?, channel(1)?, channel(2)?)
         } else {
-            let linear = self.sample(x, y) / ((1u64 << self.bits.min(32)) - 1) as f64;
+            let linear = self.band(x, y, 0) / ((1u64 << self.bits.min(32)) - 1) as f64;
             let srgb = if self.bits < 8 {
                 linear
             } else if linear <= 0.0031308 {
@@ -244,4 +259,131 @@ fn unpack(raw: Vec<u8>, width: u32, bits: u8) -> Result<DecodingResult> {
         }
     }
     Ok(DecodingResult::U8(values))
+}
+
+// A compiled height map may retain a reference to a raster. Copy on the
+// first subsequent write, never for a read-only channel or a repeated map.
+impl Clone for Bitmap {
+    fn clone(&self) -> Self {
+        use DecodingResult::*;
+        let samples = match &self.samples {
+            U8(v) => U8(v.clone()),
+            U16(v) => U16(v.clone()),
+            I16(v) => I16(v.clone()),
+            U32(v) => U32(v.clone()),
+            F32(v) => F32(v.clone()),
+            F64(v) => F64(v.clone()),
+            _ => unreachable!("unsupported samples excluded at load"),
+        };
+        Self {
+            width: self.width,
+            height: self.height,
+            bits: self.bits,
+            stride: self.stride,
+            channel: self.channel,
+            alpha: self.alpha,
+            palette: self.palette.clone(),
+            samples,
+        }
+    }
+}
+impl Bitmap {
+    pub fn new(width: usize, height: usize, kind: i32) -> Result<Self> {
+        let (bits, stride) = match kind {
+            1 => (8, 3),
+            10 => (8, 1),
+            11 => (16, 1),
+            _ => return Err("unsupported image type".into()),
+        };
+        let n = width
+            .checked_mul(height)
+            .and_then(|n| n.checked_mul(stride))
+            .filter(|&n| n > 0 && n <= i32::MAX as usize)
+            .ok_or("invalid raster size")?;
+        let samples = if bits == 16 {
+            DecodingResult::U16(vec![0; n])
+        } else {
+            DecodingResult::U8(vec![0; n])
+        };
+        Ok(Self {
+            width,
+            height,
+            bits,
+            stride,
+            channel: 0,
+            alpha: false,
+            palette: None,
+            samples,
+        })
+    }
+    pub fn indexed(&self) -> bool {
+        self.palette.is_some()
+    }
+    pub fn write_row(&mut self, x: usize, y: usize, band: usize, values: &[f64]) -> Result<()> {
+        if band >= self.stride
+            || x > self.width
+            || y >= self.height
+            || values.len() > self.width - x
+        {
+            return Err("invalid raster region or sample buffer".into());
+        }
+        let start = (y * self.width + x) * self.stride + band;
+        for (col, &v) in values.iter().enumerate() {
+            let i = start + col * self.stride;
+            match &mut self.samples {
+                DecodingResult::U8(a) => a[i] = (v as i32 & ((1 << self.bits) - 1)) as u8,
+                DecodingResult::U16(a) => a[i] = v as i32 as u16,
+                DecodingResult::I16(a) => a[i] = v as i32 as i16,
+                DecodingResult::U32(a) => a[i] = v as i64 as u32,
+                DecodingResult::F32(a) => a[i] = v as f32,
+                DecodingResult::F64(a) => a[i] = v,
+                _ => unreachable!(),
+            }
+        }
+        Ok(())
+    }
+    pub fn write_png(&self, path: &str) -> Result<()> {
+        use std::{
+            fs::File,
+            io::{BufWriter, Write},
+        };
+        if self.palette.is_some()
+            || !matches!(self.bits, 8 | 16)
+            || !matches!(self.samples, DecodingResult::U8(_) | DecodingResult::U16(_))
+        {
+            return super::canvas::Canvas::from_bitmap(self)?.write(path);
+        }
+        let mut out = BufWriter::new(File::create(path)?);
+        let mut enc = png::Encoder::new(&mut out, self.width as u32, self.height as u32);
+        enc.set_color(match self.stride {
+            1 => png::ColorType::Grayscale,
+            2 => png::ColorType::GrayscaleAlpha,
+            3 => png::ColorType::Rgb,
+            4 => png::ColorType::Rgba,
+            _ => return Err("unsupported PNG bands".into()),
+        });
+        enc.set_depth(if self.bits == 16 {
+            png::BitDepth::Sixteen
+        } else {
+            png::BitDepth::Eight
+        });
+        let mut writer = enc.write_header()?;
+        match &self.samples {
+            DecodingResult::U8(a) => writer.write_image_data(a)?,
+            DecodingResult::U16(a) => {
+                let mut stream = writer.stream_writer()?;
+                let mut row = Vec::with_capacity(self.width * self.stride * 2);
+                for values in a.chunks_exact(self.width * self.stride) {
+                    row.clear();
+                    row.extend(values.iter().flat_map(|n| n.to_be_bytes()));
+                    stream.write_all(&row)?;
+                }
+                stream.finish()?;
+            }
+            _ => unreachable!(),
+        }
+        writer.finish()?;
+        out.flush()?;
+        Ok(())
+    }
 }

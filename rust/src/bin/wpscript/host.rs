@@ -186,15 +186,38 @@ impl Host {
         }
         Ok(())
     }
-    pub fn samples(&self, index: usize, x: usize, y: usize, width: usize) -> Option<Vec<i32>> {
+    pub fn write_samples(
+        &mut self,
+        index: usize,
+        x: usize,
+        y: usize,
+        band: usize,
+        values: &[f64],
+    ) -> Result<()> {
+        let image = self
+            .bitmaps
+            .get_mut(index)
+            .and_then(Option::as_mut)
+            .ok_or("missing bitmap")?;
+        std::sync::Arc::make_mut(image).write_row(x, y, band, values)
+    }
+    pub fn samples<T>(
+        &self,
+        index: usize,
+        x: usize,
+        y: usize,
+        width: usize,
+        band: usize,
+        convert: impl Fn(f64) -> T,
+    ) -> Option<Vec<T>> {
         let image = self.bitmaps.get(index)?.as_ref()?;
         let end = x.checked_add(width)?;
-        if y >= image.height || end > image.width {
+        if band >= image.stride || y >= image.height || end > image.width {
             return None;
         }
         Some(
             (x..end)
-                .map(|u| image.sample(u as i32, y as i32) as i32)
+                .map(|u| convert(image.band(u as i32, y as i32, band)))
                 .collect(),
         )
     }
@@ -857,10 +880,51 @@ impl Host {
                     }
                 }
             }
-            "heightMap" => {
-                let file = string(&a[1])?;
-                let image = super::bitmap::Bitmap::load(file, a[2].as_u64().map(|n| n as usize))?;
-                let result = json!({"index":self.bitmaps.len(),"width":image.width,"height":image.height,"bitDepth":image.bits,"channel":image.channel,"limits":image.limits(),"alpha":image.alpha,"floating":image.floating(),"name":Path::new(file).file_name().and_then(|s|s.to_str())});
+            "bitmapCanvas" | "bitmapRGB" | "writeBitmap" => {
+                let image = self
+                    .bitmaps
+                    .get(index(&a[1])?)
+                    .and_then(Option::as_ref)
+                    .ok_or("missing bitmap")?;
+                if op == "writeBitmap" {
+                    image.write_png(string(&a[2])?)?;
+                    return Ok(json!(true));
+                }
+                if op == "bitmapRGB" {
+                    return Ok(json!(
+                        image.colour(index(&a[2])? as i32, index(&a[3])? as i32)? as i32
+                    ));
+                }
+                let canvas = super::canvas::Canvas::from_bitmap(image)?;
+                self.images.push(Some(canvas));
+                Ok(json!(self.images.len() - 1))
+            }
+            "heightMap" | "imageSnapshot" | "newBitmap" => {
+                let (image, name) = if op == "newBitmap" {
+                    (
+                        super::bitmap::Bitmap::new(
+                            index(&a[1])?,
+                            index(&a[2])?,
+                            serde_json::from_value(a[3].clone())?,
+                        )?,
+                        None,
+                    )
+                } else if op == "imageSnapshot" {
+                    let canvas = self
+                        .images
+                        .get(index(&a[1])?)
+                        .and_then(Option::as_ref)
+                        .ok_or("missing image")?;
+                    (canvas.snapshot(), None)
+                } else {
+                    let file = string(&a[1])?;
+                    (
+                        super::bitmap::Bitmap::load(file, a[2].as_u64().map(|n| n as usize))?,
+                        Path::new(file).file_name().and_then(|s| s.to_str()),
+                    )
+                };
+                let result = json!({"index":self.bitmaps.len(),"width":image.width,"height":image.height,"bitDepth":image.bits,
+                    "channel":image.channel,"bands":image.stride,"indexed":image.indexed(),"limits":image.limits(),"alpha":image.alpha,"floating":image.floating(),"name":name});
                 self.bitmaps.push(Some(std::sync::Arc::new(image)));
                 Ok(result)
             }
@@ -901,11 +965,10 @@ impl Host {
                 Ok(Value::Null)
             }
             "createWorld" => {
-                let image = self
-                    .bitmaps
-                    .get(index(&a[1])?)
-                    .and_then(Option::as_ref)
-                    .ok_or("unknown height map")?;
+                let image = self.height_maps.get(index(&a[1])?)?;
+                let [_, _, w, h] = image
+                    .extent()
+                    .ok_or("world import requires a finite height map")?;
                 let options = serde_json::from_value(a[3].clone())?;
                 // MC Earth Maps ships a patched ImportHeightMapOp which
                 // replaces Random.nextLong with 326 before factory creation.
@@ -916,7 +979,7 @@ impl Host {
                 };
                 let world = World2::import_height_map(
                     string(&a[2])?.to_owned(),
-                    [image.width.try_into()?, image.height.try_into()?],
+                    [w, h],
                     seed,
                     options,
                     self.selected.map(|i| self.configs[i].0.as_slice()),

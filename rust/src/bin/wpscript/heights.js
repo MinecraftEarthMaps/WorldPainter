@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The script owns mutable child relationships. Recompile only nodes whose
 // settings or children changed, and give MappingOp the native root handle.
-globalThis.__heightMaps = function(call,NoiseSettings,File) {
+globalThis.__heightMaps = function(call,NoiseSettings,File,BufferedImage) {
     class Rectangle {
         constructor(x,y,width,height) {
             if (x instanceof Rectangle) ({x,y,width,height} = x);
@@ -89,40 +89,54 @@ globalThis.__heightMaps = function(call,NoiseSettings,File) {
         isConstant() { return true; }
         getConstantValue() { return this.node.height; }
     }
-    class BitmapHeightMap extends AbstractHeightMap {
-        constructor(b) {
-            super(b.name,{kind:"Bitmap",index:b.index});
-            Object.assign(this,b);
+    class BitmapHeightMapBuilder {
+        constructor() { this.channel = 0; this.repeat = false; }
+        withName(name) { this.name = name; return this; }
+        withChannel(channel) { this.channel = channel|0; return this; }
+        withImage(image) { this.image = image; return this; }
+        withFile(file) { this.file = file == null ? null : String(file); return this; }
+        withRepeat(value) { this.repeat = !!value; return this; }
+        now() {
+            if (!this.image) throw new TypeError("Missing bitmap image");
+            return new BitmapHeightMap(this.image,this.name,this.channel,this.file,this.repeat);
         }
+    }
+    class BitmapHeightMap extends AbstractHeightMap {
+        constructor(image,name,channel,file,repeat) {
+            super(name,{kind:"Bitmap",channel,repeat});
+            this.image = image;
+            this.file = file;
+        }
+        static fromFile(b) {
+            return new BitmapHeightMap(BufferedImage.fromBitmap(b),b.name,b.channel,b.file,false);
+        }
+        static build() { return new BitmapHeightMapBuilder(); }
         static getDeclaredField(name) {
             if (name !== "image") throw new Error("Unknown field "+name);
             return {setAccessible() {},get:map => map.getImage()};
         }
-        getImage() { return this; }
-        getRaster() {
-            const b = this;
-            return {getSamples(x,y,w,h,band,buf) {
-                if (band !== 0) throw new Error("Only the height channel is available");
-                buf ??= new Int32Array(w*h);
-                for (let row = 0; row < h; row++) {
-                    const values = __samples(b.index,x,y+row,w);
-                    if (!values) throw new RangeError("Invalid sample bounds");
-                    buf.set(values,row*w);
-                }
-                return buf;
-            }};
+        nativeId() {
+            const b = this.image.snapshot();
+            if (b.index !== this.node.index || this.revision !== b.revision) {
+                this.revision = b.revision;
+                this.lease = null;
+                this.node.index = b.index;
+            }
+            return super.nativeId();
         }
-        getWidth() { return this.width; }
-        getHeight(x,y) { return x === undefined ? this.height : super.getHeight(x,y); }
-        getBitDepth() { return this.bitDepth; }
-        getMinHeight() { return this.limits[0]; }
-        getMaxHeight() { return this.limits[1]; }
-        getChannel() { return this.channel; }
+        getImage() { return this.image; }
+        getRaster() { return this.image.getRaster(); }
+        getWidth() { return this.image.getWidth(); }
+        getHeight(x,y) { return x === undefined ? this.image.getHeight() : super.getHeight(x,y); }
+        getBitDepth() { return this.image.snapshot().bitDepth; }
+        getMinHeight() { return this.image.snapshot().limits[0]; }
+        getMaxHeight() { return this.image.snapshot().limits[1]; }
+        getChannel() { return this.node.channel; }
         getImageFile() { return this.file == null ? null : new File(this.file); }
-        hasAlpha() { return this.alpha; }
-        isSigned() { return this.limits[0] < 0; }
-        isFloatingPoint() { return this.floating; }
-        isRepeat() { return false; }
+        hasAlpha() { return this.image.snapshot().alpha; }
+        isSigned() { return this.getMinHeight() < 0; }
+        isFloatingPoint() { return this.image.snapshot().floating; }
+        isRepeat() { return this.node.repeat; }
     }
     class DelegatingHeightMap extends AbstractHeightMap {
         constructor(name,node,roles,children) {
@@ -300,7 +314,8 @@ globalThis.__heightMaps = function(call,NoiseSettings,File) {
             MandelbrotHeightMap,NinePatchHeightMap,ShelvingHeightMap,SlopeHeightMap,DisplacementHeightMap]) {
             types.set(prefix+type.name,type);
         }
+        types.set(prefix+"BitmapHeightMap$BitmapHeightMapBuilder",BitmapHeightMapBuilder);
         types.set(prefix+"TransformingHeightMap$TransformingHeightMapBuilder",TransformingHeightMapBuilder);
     }
-    return {register,BitmapHeightMap};
+    return {register,BitmapHeightMap,changed() { generation++; }};
 };

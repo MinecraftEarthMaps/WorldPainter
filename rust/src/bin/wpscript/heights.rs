@@ -6,18 +6,38 @@ use serde::Deserialize;
 use std::sync::Arc;
 use wp_slope::{anvil::Result, perlin::PerlinNoise, HeightRaster, Heights};
 
-impl HeightRaster for Bitmap {
-    fn dimensions(&self) -> [i32; 2] {
-        [self.width as i32, self.height as i32]
+struct View {
+    bitmap: Arc<Bitmap>,
+    channel: usize,
+    repeat: bool,
+    range: std::sync::OnceLock<[f64; 2]>,
+}
+impl View {
+    fn coords(&self, x: i32, y: i32) -> (i32, i32) {
+        if self.repeat {
+            (
+                x.rem_euclid(self.bitmap.width as i32),
+                y.rem_euclid(self.bitmap.height as i32),
+            )
+        } else {
+            (x, y)
+        }
+    }
+}
+impl HeightRaster for View {
+    fn dimensions(&self) -> Option<[i32; 2]> {
+        (!self.repeat).then_some([self.bitmap.width as i32, self.bitmap.height as i32])
     }
     fn sample(&self, x: i32, y: i32) -> f64 {
-        self.sample(x, y)
+        let (x, y) = self.coords(x, y);
+        self.bitmap.band(x, y, self.channel)
     }
     fn range(&self) -> [f64; 2] {
-        self.range()
+        *self.range.get_or_init(|| self.bitmap.range(self.channel))
     }
     fn colour(&self, x: i32, y: i32) -> Result<u32> {
-        self.colour(x, y)
+        let (x, y) = self.coords(x, y);
+        self.bitmap.colour(x, y)
     }
 }
 
@@ -26,6 +46,8 @@ impl HeightRaster for Bitmap {
 pub enum Node {
     Bitmap {
         index: usize,
+        channel: usize,
+        repeat: bool,
     },
     Constant {
         height: f64,
@@ -97,13 +119,26 @@ impl Maps {
                 .clone())
         };
         let map = match node {
-            Node::Bitmap { index } => H::Raster(
-                images
+            Node::Bitmap {
+                index,
+                channel,
+                repeat,
+            } => {
+                let bitmap = images
                     .get(index)
                     .and_then(Option::as_ref)
                     .ok_or("missing bitmap")?
-                    .clone(),
-            ),
+                    .clone();
+                if channel >= bitmap.stride {
+                    return Err("Invalid height map channel".into());
+                }
+                H::Raster(Arc::new(View {
+                    bitmap,
+                    channel,
+                    repeat,
+                    range: Default::default(),
+                }))
+            }
             Node::Constant { height } => H::Constant(height),
             Node::Banded {
                 lengths,
