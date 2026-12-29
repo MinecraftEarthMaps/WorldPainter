@@ -4,6 +4,10 @@ globalThis.argc = argv.length;
 globalThis.arguments = argv.slice(1);
 globalThis.print = (...args) => __print(args.map(String).join(" "));
 (() => {
+    const terminate=__exit;
+    delete globalThis.__exit;
+    function exit(status) { terminate(status|0); }
+    globalThis.exit=globalThis.quit=exit;
     const attributes=__attributeBindings();
     delete globalThis.__attributeBindings;
     const {AttributeKey}=attributes;
@@ -2722,6 +2726,7 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         return String(key);
     }
     const System = {
+        exit,
         getenv: key => call("getenv", key), gc: () => __gc(),
         getProperties() { return systemProperties ??= new Properties(Object.entries(call("systemProperties"))); },
         setProperties(value) { systemProperties=value; },

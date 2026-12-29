@@ -79,12 +79,29 @@ impl Drop for Lease {
     }
 }
 
+fn version() -> &'static str {
+    include_str!("../../../../WorldPainter/WPCore/pom.xml")
+        .split_once("<version>")
+        .unwrap()
+        .1
+        .split_once("</version>")
+        .unwrap()
+        .0
+}
+
+const USAGE: &str = "Usage:
+
+    wpscript <scriptfile> [<scriptarg> ...]
+
+Where <scriptfile> is the filename, including extension, of the script to
+execute, and [<scriptarg> ...] an optional list of one or more arguments for
+the script, which will be available to the script in the arguments (from index
+0) or argv (from index 1) array.";
+
 // ScriptingTool reports launcher errors separately from script exceptions.
 // Use the invoked name for language selection and the real path for scriptDir.
 fn launch(args: &[String]) -> Result<String> {
-    let script = args
-        .first()
-        .ok_or("Usage: wpscript <scriptfile> [<scriptarg> ...]")?;
+    let script = args.first().ok_or(USAGE)?;
     let file = Path::new(script);
     if !file.is_file() {
         return Err(format!("{script} does not exist or is not a regular file").into());
@@ -150,13 +167,6 @@ fn run(args: Vec<String>, dir: String) -> Result<()> {
     if argv.is_empty() {
         return Err("No positional script argument".into());
     }
-    let version = include_str!("../../../../WorldPainter/WPCore/pom.xml")
-        .split_once("<version>")
-        .unwrap()
-        .1
-        .split_once("</version>")
-        .unwrap()
-        .0;
     let rt = Runtime::new()?;
     let context = Context::full(&rt)?;
     context.with(|ctx| -> Result<()> {
@@ -164,8 +174,13 @@ fn run(args: Vec<String>, dir: String) -> Result<()> {
         globals.set("argv", argv)?;
         globals.set("scriptDir", dir)?;
         globals.set("params", ctx.json_parse(serde_json::to_string(&params)?)?)?;
-        globals.set("__version", version)?;
+        globals.set("__version", version())?;
         globals.set("__print", Func::from(|line: String| println!("{line}")))?;
+        // Nashorn's exit is System.exit, even inside a try/catch or load().
+        globals.set(
+            "__exit",
+            Func::from(|status: i32| -> () { std::process::exit(status) }),
+        )?;
         globals.set("__gc", Func::from(|ctx: Ctx| ctx.run_gc()))?;
         globals.set("__loadScript", Func::from(load))?;
         let host = Rc::new(RefCell::new(host::Host::default()));
@@ -307,6 +322,13 @@ fn run(args: Vec<String>, dir: String) -> Result<()> {
     })
 }
 fn main() {
+    eprintln!(
+        "WorldPainter scripting host version {}.
+Copyright 2011-2026 pepsoft.org, The Netherlands.
+This is free software distributed under the terms of the GPL, version 3, a copy
+of which you can find in the installation directory.\n",
+        version()
+    );
     let args = env::args().skip(1).collect::<Vec<_>>();
     let dir = launch(&args).unwrap_or_else(|e| {
         eprintln!("{e}");
