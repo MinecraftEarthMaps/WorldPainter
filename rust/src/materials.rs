@@ -455,11 +455,19 @@ impl TerrainPalette for NamedPalette {
         }
     }
     fn surface_object(&mut self, p: Sample, depth: i32) -> Result<Vec<Option<MaterialId>>> {
+        self.surface_object_at_seed(self.seed, p, depth)
+    }
+    fn surface_object_at_seed(
+        &mut self,
+        seed: i64,
+        p: Sample,
+        depth: i32,
+    ) -> Result<Vec<Option<MaterialId>>> {
         if self.numbered() && depth > 0 && matches!(p.terrain, Terrain::GRASS | Terrain::BEACHES) {
             return Ok(vec![]);
         }
         let (x, y) = (p.x, p.y);
-        let mut rng = Random::new(self.seed.wrapping_add(x as i64 * 65537 + y as i64 * 4099));
+        let mut rng = Random::new(seed.wrapping_add(x as i64 * 65537 + y as i64 * 4099));
         match p.terrain {
             Terrain::DESERT | Terrain::RED_DESERT if depth == 0 => {
                 let r = rng.bounded(if p.terrain == Terrain::DESERT {
@@ -484,26 +492,24 @@ impl TerrainPalette for NamedPalette {
                     return Ok(vec![]);
                 }
                 if p.terrain == Terrain::GRASS && rng.bounded(10) == 0 && depth == 0 {
-                    if self.field(self.seed, 145351781).sample(x, y, 1) > 0.2927792
-                        || self.field(self.seed, 28286488).sample(x, y, 1) > 0.2927792
+                    if self.field(seed, 145351781).sample(x, y, 1) > 0.2927792
+                        || self.field(seed, 28286488).sample(x, y, 1) > 0.2927792
                     {
                         let mut flower = 0;
                         for j in 0..4 {
                             flower = flower * 2
-                                + usize::from(
-                                    self.field(self.seed, 65226710 + j).sample(x, y, 0) > 0.,
-                                );
+                                + usize::from(self.field(seed, 65226710 + j).sample(x, y, 0) > 0.);
                         }
                         return self.plant(FLOWERS[flower]);
                     }
                     return Ok(vec![]);
                 }
-                let amount = self.field(self.seed, 169191195).sample(x, y, 1)
+                let amount = self.field(seed, 169191195).sample(x, y, 1)
                     + (rng.next(24) as f32 / 16777216. * 0.3 - 0.15);
                 if amount <= 0.17834687 {
                     return Ok(vec![]);
                 }
-                let tall = self.field(self.seed, 31695680).sample(x, y, 1) > 0.;
+                let tall = self.field(seed, 31695680).sample(x, y, 1) > 0.;
                 if depth > 0 {
                     if tall && amount > 0.22391343 {
                         let h = rng.bounded(depth.min(26)) as usize;

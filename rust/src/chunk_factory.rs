@@ -47,6 +47,14 @@ pub trait TerrainPalette {
         point: Sample,
         water_depth: i32,
     ) -> Result<Vec<Option<MaterialId>>>;
+    fn surface_object_at_seed(
+        &mut self,
+        _seed: i64,
+        point: Sample,
+        water_depth: i32,
+    ) -> Result<Vec<Option<MaterialId>>> {
+        self.surface_object(point, water_depth)
+    }
     fn submerged(&mut self, id: MaterialId) -> Option<MaterialId>;
     fn pattern_height(&self, _terrain: Terrain) -> Option<i32> {
         None
@@ -350,7 +358,7 @@ impl<'a> WorldPainterChunkFactory<'a> {
             {
                 vec![Some(ids.sugar_cane); random.bounded(3) as usize + 1]
             } else {
-                palette.surface_object(point, (water - h).max(0))?
+                palette.surface_object_at_seed(d.seed(), point, (water - h).max(0))?
             };
             chunk.render_object(idx, h + 1, &object, palette);
         }
