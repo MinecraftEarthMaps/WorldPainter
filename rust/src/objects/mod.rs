@@ -133,6 +133,10 @@ impl Object {
                 }
             }
         }
+        let version = s.int(h, "version", 0);
+        if class == "Bo2Object" {
+            object.migrate_bo2(s, h, version)?;
+        }
         let dense = |i: usize, material| Block {
             pos: [
                 (i % width) as i32,
@@ -264,6 +268,31 @@ impl Object {
         object.blocks.sort_unstable_by_key(|b| b.pos);
         Ok(object)
     }
+    // Bo2Object.readObject moves the old text properties to typed attributes.
+    fn migrate_bo2(&mut self, s: &Stream, h: Handle, version: i32) -> Result<()> {
+        if version < 1 {
+            let origin = s.point(s.reference(h, "origin"));
+            if origin != [0; 3] {
+                self.offset = origin.map(i32::wrapping_neg);
+            }
+            for (k, v) in s.entries(s.reference(h, "properties"))? {
+                let enabled = s.text(v).is_some_and(|v| v.eq_ignore_ascii_case("true"));
+                let attr = match (s.text(k), enabled) {
+                    (Some("randomRotation"), false) => "randomRotation",
+                    (Some("needsFoundation"), false) => "needsFoundation",
+                    (Some("spawnWater"), true) => "spawnInWater",
+                    (Some("spawnLava"), true) => "spawnInLava",
+                    _ => continue,
+                };
+                self.attributes.insert(attr.into(), i32::from(enabled));
+            }
+        }
+        if version < 2 {
+            self.attributes.entry("leafDecay".into()).or_insert(2);
+        }
+        Ok(())
+    }
+
     fn tile_entity(&mut self, s: &Stream, h: Handle, origin: Point) -> Result<()> {
         if h == Handle::default() {
             return Ok(());
