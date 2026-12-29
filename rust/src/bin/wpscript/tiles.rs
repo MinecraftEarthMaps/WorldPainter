@@ -338,21 +338,22 @@ impl Host {
                     }
                     entry.insert(mapping);
                 }
-                let source = if let Some(slot) = route.get("detached") {
-                    &*self.detached.get(index(slot)?, owner)?
-                } else {
-                    let anchor = serde_json::from_value(route.clone())?;
-                    if let Some(slot) = route.get("loose") {
-                        super::dimensions::lookup(&self.loose, index(slot)?, owner, &anchor)?
-                    } else {
-                        &self.worlds[owner]
-                            .dimensions
-                            .get(&anchor)
-                            .ok_or("missing source dimension")?
-                            .dimension
-                    }
-                };
-                if !d.add_scaling_source((x, y), source, &remaps[&owner]) {
+                let source = self.tile_source(owner, &route)?;
+                let chunks = route
+                    .get("chunks")
+                    .map(|v| -> Result<u64> {
+                        let mut mask = 0;
+                        for chunk in v.as_array().ok_or("invalid chunk list")? {
+                            let i = index(chunk)?;
+                            if i >= 64 {
+                                return Err("invalid chunk index".into());
+                            }
+                            mask |= 1u64 << i;
+                        }
+                        Ok(mask)
+                    })
+                    .transpose()?;
+                if !d.add_scaling_source((x, y), source, &remaps[&owner], chunks) {
                     return Err("missing scaling source tile".into());
                 }
             }
@@ -384,5 +385,72 @@ impl Host {
         } else {
             Ok(json!(sampler.sample(x, y, layer)))
         }
+    }
+}
+
+impl Host {
+    fn tile_source(&self, owner: usize, route: &Value) -> Result<&Dimension> {
+        if let Some(slot) = route.get("detached") {
+            return self
+                .detached
+                .slots
+                .get(&index(slot)?)
+                .filter(|(wi, _)| *wi == owner)
+                .map(|(_, d)| d)
+                .ok_or_else(|| "missing detached tile".into());
+        }
+        let anchor = serde::Deserialize::deserialize(route)?;
+        if let Some(slot) = route.get("loose") {
+            super::dimensions::lookup(&self.loose, index(slot)?, owner, &anchor)
+        } else {
+            Ok(&self
+                .worlds
+                .get(owner)
+                .ok_or("missing tile owner")?
+                .dimensions
+                .get(&anchor)
+                .ok_or("missing tile dimension")?
+                .dimension)
+        }
+    }
+    // Keep only source indices in the JS view. Tile contents remain live,
+    // including after the source tile is detached from its dimension.
+    pub(super) fn flattening_tile(&self, a: &Value) -> Result<Value> {
+        let [x, y]: [i32; 2] = serde::Deserialize::deserialize(&a[1])?;
+        let mut tiles = Vec::new();
+        for route in a[2].as_array().ok_or("expected tile sources")? {
+            let d = self.tile_source(index(&route[0])?, &route[1])?;
+            tiles.push(d.tile(x, y).ok_or("missing flattening tile")?);
+        }
+        if tiles.is_empty() {
+            return Err("empty flattening tile".into());
+        }
+        if a[3].is_null() {
+            return Ok(json!(
+                wp_slope::tile::Tile::flattening_sources(&tiles).as_slice()
+            ));
+        }
+        let owners: Vec<usize> = serde::Deserialize::deserialize(&a[3])?;
+        if owners.len() != 64 || owners.iter().any(|&id| id >= tiles.len()) {
+            return Err("invalid flattened chunk indices".into());
+        }
+        let mut terrains = [false; 256];
+        let (mut lo, mut hi, mut water) = (i32::MAX, i32::MIN, i32::MIN);
+        for x in 0..128 {
+            for y in 0..128 {
+                let tile = tiles[owners[(x >> 4) * 8 + (y >> 4)]];
+                let h = tile.raw_height(x, y);
+                lo = lo.min(h);
+                hi = hi.max(h);
+                water = water.max(tile.water_level(x, y));
+                terrains[tile.terrain(x, y) as usize] = true;
+            }
+        }
+        let ordinals: Vec<_> = terrains
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &set)| set.then_some(i))
+            .collect();
+        Ok(json!({"raw":[lo,hi],"water":water,"terrains":ordinals}))
     }
 }

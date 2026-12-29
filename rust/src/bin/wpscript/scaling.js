@@ -22,7 +22,7 @@ globalThis.__scalingBindings=function({types,call,Dimension,Tile,Point,HashSet,H
             const scaled=n=>round(Math.fround(n)*this.scale)>>7;
             for (const t of tiles.values()) {
                 if (!(t instanceof Tile)) throw new TypeError("Expected a map of tiles");
-                this.owner ??= dimensionIds.get(t.d)[0];
+                this.owner ??= dimensionIds.get(t.d)?.[0] ?? t.scalingSources?.()[0][2];
                 this.layers.addAll(t.getLayers());
                 const x0=scaled(t.x<<7),x1=scaled((t.x<<7)|127);
                 const y0=scaled(t.y<<7),y1=scaled((t.y<<7)|127);
@@ -55,7 +55,9 @@ globalThis.__scalingBindings=function({types,call,Dimension,Tile,Point,HashSet,H
             }
             const x0=edge(x,false),x1=edge(x,true),y0=edge(y,false),y1=edge(y,true);
             function include(t) {
-                if (t) tiles.push([t.x,t.y,...dimensionIds.get(t.d)]);
+                if (!t) return;
+                if (t.scalingSources) tiles.push(...t.scalingSources());
+                else tiles.push([t.x,t.y,...dimensionIds.get(t.d)]);
             }
             if ((x1-x0+1)*(y1-y0+1)<=4096 && source instanceof HashMap &&
                 x0>=-131072 && y0>=-131072 && x1<131072 && y1<131072) {
@@ -166,8 +168,12 @@ globalThis.__scalingBindings=function({types,call,Dimension,Tile,Point,HashSet,H
             super(source);
             this.cache=new HashMap();
             const tiles=new HashMap();
-            tiles.values=()=>source.getTiles();
-            tiles.get=p=>source.getTile(p.x,p.y);
+            // ScaledDimension passes the protected Dimension.tiles map
+            // directly. Delegating views have no backing entries of their own.
+            if (!(source instanceof RODelegatingDimension)) {
+                tiles.values=()=>source.getTiles();
+                tiles.get=p=>source.getTile(p.x,p.y);
+            }
             this.helper=new ScalingHelper(tiles,source.getTileFactory(),scale);
             if (dimensionIds.has(source)) {
                 this.helper.dimension=source;

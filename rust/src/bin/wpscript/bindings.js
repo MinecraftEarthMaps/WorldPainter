@@ -4807,6 +4807,8 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
     themes.register(types);
     __scalingBindings({types,call,Dimension,Tile,Point,HashSet,HashMap,dimensionIds,detach,coordinates,readOnlySnapshot,bindViewRanges,TileVisitationBuilder,Rectangle:heightMaps.Rectangle});
     delete globalThis.__scalingBindings;
+    __flatteningBindings({types,call,Tile,Point,HashSet,HashMap,ArrayList,dimensionIds,coordinates,readOnlySnapshot,terrainSet,builtins});
+    delete globalThis.__flatteningBindings;
     __materialBindings({call,types,enumType,Material,Direction,Integer,fixedMap});
     delete globalThis.__materialBindings;
     __objectExporterBindings({types,enumType,Material,WPObject,Capability});

@@ -12,6 +12,14 @@ globalThis.__heightMaps = function(call,NoiseSettings,File,BufferedImage) {
             Object.assign(this,{x:x|0,y:y|0,width:width|0,height:height|0});
         }
         clone() { return new Rectangle(this); }
+        union(other) {
+            if (this.width<0 || this.height<0) return new Rectangle(other);
+            if (other.width<0 || other.height<0) return this.clone();
+            const x=Math.min(this.x,other.x), y=Math.min(this.y,other.y);
+            const width=Math.max(this.getMaxX(),other.getMaxX())-x;
+            const height=Math.max(this.getMaxY(),other.getMaxY())-y;
+            return new Rectangle(x,y,Math.min(width,2147483647),Math.min(height,2147483647));
+        }
         getX() { return this.x; }
         getY() { return this.y; }
         getWidth() { return this.width; }

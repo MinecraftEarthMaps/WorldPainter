@@ -374,16 +374,40 @@ impl Tile {
     pub(crate) fn include_layer(&mut self, key: Layer) {
         self.layers.entry(key).or_insert_with(|| key.storage());
     }
+    /// FlatteningDimension.FlatteningTile snapshots a source index per chunk.
+    /// A lower read-only chunk overrides even a present higher chunk. The
+    /// final tile is only a fallback, so its flags never override a selection.
+    pub fn flattening_sources(tiles: &[&Self]) -> [usize; 64] {
+        let last = tiles.len() - 1;
+        std::array::from_fn(|i| {
+            let (x, y) = ((i >> 3) << 4, (i & 7) << 4);
+            let mut owner = last;
+            for (index, tile) in tiles[..last].iter().enumerate() {
+                if tile.bit(READ_ONLY, x, y) {
+                    return index;
+                }
+                if owner == last && !tile.bit(NOT_PRESENT, x, y) {
+                    owner = index;
+                }
+            }
+            owner
+        })
+    }
+
     /// FlatteningTile exposes the union of layer keys, even where a
     /// higher-priority tile supplies all values for a particular chunk.
     pub(crate) fn overlay_detail(&mut self, detail: &Tile) {
+        let owners = Self::flattening_sources(&[detail, self]);
+        self.overlay_chunks(detail, |index| owners[index] == 0);
+    }
+    pub(crate) fn overlay_chunks(&mut self, detail: &Tile, selected: impl Fn(usize) -> bool) {
         for key in detail.layers() {
             self.include_layer(key);
         }
         for cx in 0..8 {
             for cy in 0..8 {
                 let (x, y) = (cx * 16, cy * 16);
-                if detail.bit(NOT_PRESENT, x, y) && !detail.bit(READ_ONLY, x, y) {
+                if !selected(cx * 8 + cy) {
                     continue;
                 }
                 for u in x..x + 16 {

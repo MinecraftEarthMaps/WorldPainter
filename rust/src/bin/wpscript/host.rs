@@ -1540,6 +1540,7 @@ impl Host {
             }
             "tileRegistry" => self.tile_registry(),
             "importHeightTile" => self.import_tile(a[1].clone()),
+            "flatteningTile" => self.flattening_tile(&a),
             "scaleOrder" => {
                 let mut points: Vec<(i32, i32)> = serde::Deserialize::deserialize(&a[1])?;
                 if a[2] == true {

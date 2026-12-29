@@ -174,6 +174,14 @@ dimension directly for samples and caches generated tiles on demand.
 Both APIs use the same native bicubic interpolation as dimension scaling.
 The script helper runs bulk callbacks sequentially.
 
+Scripts can construct `org.pepsoft.worldpainter.exporting.FlatteningDimension`
+from multiple dimensions. Each tile caches the source selected per chunk
+and continues reading its live values. The final tile supplies fallback
+chunks. Earlier read-only chunks take precedence over ordinary paint.
+The master export and script view both preserve WPCore's local-coordinate
+queries for bit counts, flood counts and edge distances inside a tile.
+Queries crossing tile boundaries use world coordinates.
+
 Scripts can construct `World2` and `Dimension` objects and add or remove
 dimensions. Both `visitTiles()` and `visitTilesForEditing()` accept filters,
 brush bounds and progress callbacks. They snapshot tile coordinates before

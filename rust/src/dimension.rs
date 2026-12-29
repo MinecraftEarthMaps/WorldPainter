@@ -91,6 +91,13 @@ impl TerrainBiomes {
     }
 }
 
+// Keep the origin tile available for FlatteningTile's local-coordinate
+// neighbourhood queries even when the active region is far from (0,0).
+struct FlattenedSource {
+    full: Dimension,
+    origin: std::sync::OnceLock<Option<Arc<Tile>>>,
+}
+
 #[derive(Clone)]
 pub struct Dimension {
     pub(crate) master: Option<Arc<crate::master::Master>>,
@@ -119,7 +126,7 @@ pub struct Dimension {
     edited_order: Option<Box<crate::export::point_order::Table>>,
     // Region views enumerate only nearby tiles, but FlatteningDimension
     // permits coordinate queries anywhere in the original dimension.
-    source: Option<Arc<Dimension>>,
+    source: Option<Arc<FlattenedSource>>,
     pub(crate) terrain_biomes: TerrainBiomes,
 }
 impl Dimension {
@@ -254,7 +261,10 @@ impl Dimension {
             tile_order: Arc::new(tiles.keys().copied().collect()),
             edited_order: None,
             tiles: Arc::new(tiles),
-            source: Some(Arc::new(self.clone())),
+            source: Some(Arc::new(FlattenedSource {
+                full: self.clone(),
+                origin: Default::default(),
+            })),
             ..self.clone()
         })
     }
@@ -297,7 +307,15 @@ impl Dimension {
         if let Some(tile) = self.tile(x, y) {
             return Some(read(tile));
         }
-        let tile = self.source.as_ref()?.export_tile(x, y)?;
+        let source = self.source.as_ref()?;
+        if (x, y) == (0, 0) {
+            return source
+                .origin
+                .get_or_init(|| source.full.export_tile(0, 0))
+                .as_deref()
+                .map(read);
+        }
+        let tile = source.full.export_tile(x, y)?;
         Some(read(&tile))
     }
     pub(crate) fn sample_cell<T>(
@@ -373,6 +391,7 @@ impl Dimension {
         pos: (i32, i32),
         source: &Self,
         keys: &BTreeMap<Layer, Layer>,
+        chunks: Option<u64>,
     ) -> bool {
         let Some(original) = source.tiles.get(&pos) else {
             return false;
@@ -381,7 +400,12 @@ impl Dimension {
         if keys.iter().any(|(a, b)| a != b) {
             Arc::make_mut(&mut tile).remap_layers(keys);
         }
-        self.insert_shared(pos, tile);
+        if let Some(mask) = chunks {
+            self.ensure_tile(pos.0, pos.1)
+                .overlay_chunks(&tile, |i| mask & (1u64 << i) != 0);
+        } else {
+            self.insert_shared(pos, tile);
+        }
         true
     }
     fn insert_shared(&mut self, pos: (i32, i32), tile: Arc<Tile>) {
@@ -426,7 +450,15 @@ impl Dimension {
         ))
     }
     pub fn height_at(&self, x: i32, y: i32) -> f32 {
-        self.sample_cell(x, y, Tile::height).unwrap_or(f32::MIN)
+        // FlatteningDimension uses Java Float.MIN_VALUE (positive), while
+        // Dimension returns -Float.MAX_VALUE outside its tiles.
+        self.sample_cell(x, y, Tile::height).unwrap_or_else(|| {
+            if self.source.is_some() {
+                f32::from_bits(1)
+            } else {
+                f32::MIN
+            }
+        })
     }
     pub fn int_height_at(&self, x: i32, y: i32) -> Option<i32> {
         self.sample_cell(x, y, Tile::int_height)
@@ -456,6 +488,21 @@ impl Dimension {
         }
         slope(|dx, dy| self.height_at(x + dx, y + dy))
     }
+    // Dimension delegates an interior query to the current tile. The Java
+    // FlatteningTile then calls its enclosing dimension's *At methods with
+    // local coordinates, so the values come from (0,0). Queries spanning
+    // multiple tiles instead stay in world coordinates.
+    fn neighbourhood_tile<T>(&self, x: i32, y: i32, read: impl FnOnce(&Tile) -> T) -> Option<T> {
+        let pos = (x >> 7, y >> 7);
+        if let Some(source) = &self.source {
+            if !source.full.present(pos.0, pos.1) {
+                return None;
+            }
+            self.sample_tile(0, 0, read)
+        } else {
+            self.sample_tile(pos.0, pos.1, read)
+        }
+    }
     fn count_cells(
         &self,
         x: i32,
@@ -465,7 +512,7 @@ impl Dimension {
     ) -> usize {
         if inside_tile(x, y, r) {
             return self
-                .sample_tile(x >> 7, y >> 7, |t| {
+                .neighbourhood_tile(x, y, |t| {
                     square(r)
                         .filter(|&(a, b)| {
                             matches(t, ((x & 127) + a) as usize, ((y & 127) + b) as usize)
@@ -482,7 +529,7 @@ impl Dimension {
         self.count_cells(x, y, r, |t, u, v| t.bit(layer, u, v))
     }
     pub fn flooded_count(&self, x: i32, y: i32, r: i32, lava: bool) -> usize {
-        if inside_tile(x, y, r) {
+        if self.source.is_none() && inside_tile(x, y, r) {
             return self.count_cells(x, y, r, |t, u, v| t.flooded_cell(u, v, lava));
         }
         self.count_cells(x, y, r, |t, u, v| {
@@ -492,7 +539,7 @@ impl Dimension {
     pub fn distance_to_edge(&self, layer: Layer, x: i32, y: i32, max: f32) -> f32 {
         if inside_tile(x, y, max.ceil() as i32) {
             return self
-                .sample_tile(x >> 7, y >> 7, |t| {
+                .neighbourhood_tile(x, y, |t| {
                     edge_distance(max, |a, b| {
                         t.bit(layer, ((x & 127) + a) as usize, ((y & 127) + b) as usize)
                     })
