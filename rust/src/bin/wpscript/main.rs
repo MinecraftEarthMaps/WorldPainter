@@ -10,6 +10,7 @@ use std::{cell::RefCell, collections::BTreeMap, env, fs, path::Path, rc::Rc};
 use wp_slope::anvil::Result;
 mod assets;
 mod bitmap;
+mod canvas;
 mod dimension;
 mod filters;
 mod finish;
@@ -17,6 +18,7 @@ mod forest;
 mod host;
 mod mapping;
 mod models;
+mod preview;
 mod save;
 
 fn evaluate<'js>(ctx: Ctx<'js>, file: String) -> rquickjs::Result<Value<'js>> {
@@ -60,10 +62,11 @@ impl<'js> rquickjs::IntoJs<'js> for Samples {
 
 // QuickJS may release handles during collection. Defer changes to the Rust
 // arena until the next host call, outside the collector.
-struct Lease(usize, Rc<RefCell<Vec<usize>>>);
+type Releases = Rc<RefCell<Vec<(usize, u8)>>>;
+struct Lease(usize, Releases, u8);
 impl Drop for Lease {
     fn drop(&mut self) {
-        self.1.borrow_mut().push(self.0);
+        self.1.borrow_mut().push((self.0, self.2));
     }
 }
 
@@ -151,8 +154,8 @@ fn run() -> Result<()> {
         let queue = expired.clone();
         globals.set(
             "__lease",
-            Func::from(move |id: usize| {
-                let lease = Lease(id, queue.clone());
+            Func::from(move |id: usize, kind: rquickjs::function::Opt<u8>| {
+                let lease = Lease(id, queue.clone(), kind.0.unwrap_or(0));
                 Func::from(move || {
                     let _keep = &lease;
                     id
@@ -163,8 +166,8 @@ fn run() -> Result<()> {
             "__invoke",
             Func::from(MutFn::from(move |request: String| {
                 let mut host = host.borrow_mut();
-                for id in expired.borrow_mut().drain(..) {
-                    host.release(id);
+                for (id, kind) in expired.borrow_mut().drain(..) {
+                    host.release(id, kind);
                 }
                 match host.invoke(&request) {
                     Ok(value) => serde_json::json!({"value":value}),

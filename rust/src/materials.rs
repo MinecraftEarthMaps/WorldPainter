@@ -375,18 +375,27 @@ impl NamedPalette {
         Ok(terrain)
     }
 
+    /// Bind a project material to a specific Terrain slot. TileRenderer uses
+    /// Terrain.setCustomMaterial, which may remap slots across projects.
+    pub fn bind_custom(
+        &mut self,
+        terrain: Terrain,
+        world: &crate::world_io::World2,
+        h: crate::object_stream::Handle,
+    ) -> Result<()> {
+        let material = if world.stream.class_name(h) == Some("org.pepsoft.minecraft.Material") {
+            // MixedMaterial.create(JAVA_ANVIL, material) wraps a single
+            // block without a biome override.
+            crate::mixed_material::MixedMaterial::simple(self.project_material(&world.stream, h)?)
+        } else {
+            crate::mixed_material::MixedMaterial::load(&world.stream, h, self.seed, self)?
+        };
+        self.custom.insert(terrain, material);
+        Ok(())
+    }
     pub fn load_custom(&mut self, world: &crate::world_io::World2) -> Result<()> {
         for (terrain, h) in world.stream.custom_terrains(world.source) {
-            let material = if world.stream.class_name(h) == Some("org.pepsoft.minecraft.Material") {
-                // MixedMaterial.create(JAVA_ANVIL, material) wraps a single
-                // block without a biome override.
-                crate::mixed_material::MixedMaterial::simple(
-                    self.project_material(&world.stream, h)?,
-                )
-            } else {
-                crate::mixed_material::MixedMaterial::load(&world.stream, h, self.seed, self)?
-            };
-            self.custom.insert(terrain, material);
+            self.bind_custom(terrain, world, h)?;
         }
         if !world.repaired_terrains.is_empty() {
             let magenta = self.legacy_material(35, 2)?;

@@ -22,7 +22,7 @@ rayon = "1.12.0"
 sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
 rquickjs = { version = "0.15.0", features = ["array-buffer"] }
 png = "0.18"
-image = { version = "0.25", default-features = false, features = ["jpeg", "gif", "bmp", "pnm", "webp"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "gif", "png", "bmp", "pnm", "webp"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1", features = ["fs"] }

@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! BufferedImage.TYPE_INT_ARGB. Store straight RGBA for the PNG encoder.
+//! Graphics2D scales premultiplied pixels and composites with SrcOver.
+use std::{
+    fs::File,
+    io::{BufWriter, Write},
+};
+use wp_slope::anvil::Result;
+
+pub struct Canvas {
+    width: usize,
+    height: usize,
+    pixels: Vec<[u8; 4]>,
+}
+impl Canvas {
+    pub fn new(w: usize, h: usize) -> Result<Self> {
+        let n = w
+            .checked_mul(h)
+            .filter(|&n| n > 0 && n <= i32::MAX as usize)
+            .ok_or("invalid image dimensions")?;
+        let mut pixels = Vec::new();
+        pixels.try_reserve_exact(n)?;
+        pixels.resize(n, [0; 4]);
+        Ok(Self {
+            width: w,
+            height: h,
+            pixels,
+        })
+    }
+    pub fn put(&mut self, x: i32, y: i32, rgba: [u8; 4]) {
+        if (x as usize) < self.width && (y as usize) < self.height {
+            self.pixels[y as usize * self.width + x as usize] = rgba;
+        }
+    }
+    pub fn pixel(&self, x: usize, y: usize) -> Result<i32> {
+        if x >= self.width || y >= self.height {
+            return Err("pixel outside image".into());
+        }
+        let [r, g, b, a] = self.pixels[y * self.width + x];
+        Ok(i32::from_be_bytes([a, r, g, b]))
+    }
+    pub fn draw(
+        &mut self,
+        src: Option<&Canvas>,
+        [dx, dy, w, h]: [i32; 4],
+        argb: i32,
+        bilinear: bool,
+    ) {
+        let [a, r, g, b] = argb.to_be_bytes();
+        if w <= 0 || h <= 0 || (src.is_none() && a == 0) {
+            return;
+        }
+        for y in dy.max(0)..dy.saturating_add(h).min(self.height as i32) {
+            for x in dx.max(0)..dx.saturating_add(w).min(self.width as i32) {
+                let p = if let Some(src) = src {
+                    let u = (f64::from(x - dx) + 0.5) * src.width as f64 / f64::from(w);
+                    let v = (f64::from(y - dy) + 0.5) * src.height as f64 / f64::from(h);
+                    if bilinear {
+                        src.interpolate(u - 0.5, v - 0.5)
+                    } else {
+                        src.pixels[v as usize * src.width + u as usize]
+                    }
+                } else {
+                    [r, g, b, a]
+                };
+                let dest = &mut self.pixels[y as usize * self.width + x as usize];
+                let alpha = u32::from(p[3]);
+                if alpha == 0 {
+                    continue;
+                }
+                if alpha == 255 || dest[3] == 0 {
+                    *dest = p;
+                    continue;
+                }
+                let back = (u32::from(dest[3]) * (255 - alpha) + 127) / 255;
+                let total = alpha + back;
+                for i in 0..3 {
+                    dest[i] = ((u32::from(p[i]) * alpha + u32::from(dest[i]) * back + total / 2)
+                        / total) as u8;
+                }
+                dest[3] = total as u8;
+            }
+        }
+    }
+    fn interpolate(&self, u: f64, v: f64) -> [u8; 4] {
+        let axis = |p: f64, n: usize| {
+            let p = p.clamp(0., (n - 1) as f64);
+            (
+                p as usize,
+                (p as usize + 1).min(n - 1),
+                (p.fract() * 256.) as u32,
+            )
+        };
+        let (x, x1, fx) = axis(u, self.width);
+        let (y, y1, fy) = axis(v, self.height);
+        let mut sum = [32768u32; 4];
+        for (row, wy) in [(y, 256 - fy), (y1, fy)] {
+            for (col, wx) in [(x, 256 - fx), (x1, fx)] {
+                let p = self.pixels[row * self.width + col];
+                let alpha = u32::from(p[3]);
+                for i in 0..3 {
+                    sum[i] += ((u32::from(p[i]) * alpha + 127) / 255) * wx * wy;
+                }
+                sum[3] += alpha * wx * wy;
+            }
+        }
+        let a = sum[3] >> 16;
+        if a == 0 {
+            return [0; 4];
+        }
+        let c = |i: usize| (((sum[i] >> 16) * 255 + a / 2) / a).min(255) as u8;
+        [c(0), c(1), c(2), a as u8]
+    }
+    pub fn write(&self, path: &str) -> Result<()> {
+        let mut out = BufWriter::new(File::create(path)?);
+        let mut enc = png::Encoder::new(&mut out, self.width as u32, self.height as u32);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut writer = enc.write_header()?;
+        writer.write_image_data(self.pixels.as_flattened())?;
+        writer.finish()?;
+        out.flush()?;
+        Ok(())
+    }
+}

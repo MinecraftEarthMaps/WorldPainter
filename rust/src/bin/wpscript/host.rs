@@ -23,6 +23,8 @@ pub struct Host {
     bitmaps: Vec<Option<super::bitmap::Bitmap>>,
     configs: Vec<(Vec<u8>, usize)>,
     selected: Option<usize>,
+    images: Vec<Option<super::canvas::Canvas>>,
+    renderers: Vec<Option<super::preview::Renderer>>,
 }
 fn index(v: &Value) -> Result<usize> {
     Ok(v.as_u64().ok_or("invalid scripting handle")?.try_into()?)
@@ -66,7 +68,19 @@ impl Host {
                 .collect(),
         )
     }
-    pub fn release(&mut self, id: usize) {
+    pub fn release(&mut self, id: usize, kind: u8) {
+        if kind == 1 {
+            if let Some(image) = self.images.get_mut(id) {
+                *image = None;
+            }
+            return;
+        }
+        if kind == 2 {
+            if let Some(renderer) = self.renderers.get_mut(id) {
+                *renderer = None;
+            }
+            return;
+        }
         if let Some(slot) = self.bitmaps.get_mut(id) {
             *slot = None;
         }
@@ -75,6 +89,122 @@ impl Host {
         let a: Value = serde_json::from_str(request)?;
         let op = string(&a[0])?;
         match op {
+            "materialColour" => {
+                let name = string(&a[1])?;
+                let colour = include_str!("preview.tsv")
+                    .lines()
+                    .filter_map(|l| l.split_once('\t'))
+                    .find(|(k, _)| *k == name)
+                    .and_then(|(_, c)| u32::from_str_radix(c, 16).ok())
+                    .unwrap_or(0xff00ff);
+                Ok(json!(colour))
+            }
+            "mixedMaterial" => {
+                let world = self.worlds.get(index(&a[1])?).ok_or("missing world")?;
+                let s = &world.stream;
+                let slot = index(&a[2])?;
+                if slot >= 96 {
+                    return Err("invalid custom material slot".into());
+                }
+                let h = s
+                    .elements(s.reference(world.source, "mixedMaterials"))
+                    .nth(slot)
+                    .unwrap_or_default();
+                Ok(json!(
+                    (h != Default::default()).then(|| s.text(s.reference(h, "name")).unwrap_or(""))
+                ))
+            }
+            "newImage" => {
+                let image = super::canvas::Canvas::new(index(&a[1])?, index(&a[2])?)?;
+                self.images.push(Some(image));
+                Ok(json!(self.images.len() - 1))
+            }
+            "imagePixel" | "writePng" => {
+                let image = self
+                    .images
+                    .get(index(&a[1])?)
+                    .and_then(Option::as_ref)
+                    .ok_or("missing image")?;
+                if op == "imagePixel" {
+                    return Ok(json!(image.pixel(index(&a[2])?, index(&a[3])?)?));
+                }
+                image.write(string(&a[2])?)?;
+                Ok(json!(true))
+            }
+            "imageDraw" => {
+                let id = index(&a[1])?;
+                let (image, source) = if a[2].is_null() {
+                    (
+                        self.images
+                            .get_mut(id)
+                            .and_then(Option::as_mut)
+                            .ok_or("missing image")?,
+                        None,
+                    )
+                } else {
+                    let [image, source] = self
+                        .images
+                        .get_disjoint_mut([id, index(&a[2])?])
+                        .map_err(|_| "invalid or overlapping image handles")?;
+                    (
+                        image.as_mut().ok_or("missing image")?,
+                        Some(source.as_ref().ok_or("missing source image")?),
+                    )
+                };
+                image.draw(
+                    source,
+                    serde_json::from_value(a[3].clone())?,
+                    serde_json::from_value(a[4].clone())?,
+                    a[5] == true,
+                );
+                Ok(Value::Null)
+            }
+            "imageSetPixel" => {
+                let image = self
+                    .images
+                    .get_mut(index(&a[1])?)
+                    .and_then(Option::as_mut)
+                    .ok_or("missing image")?;
+                let (x, y, c): (i32, i32, i32) = serde_json::from_value(a[2].clone())?;
+                let [alpha, r, g, b] = c.to_be_bytes();
+                image.put(x, y, [r, g, b, alpha]);
+                Ok(Value::Null)
+            }
+            "newRenderer" => {
+                let (id, dim) = serde_json::from_value(a[1].clone())?;
+                let world = self.worlds.get(id).ok_or("missing world")?;
+                let biomes: Vec<u8> = serde_json::from_value(a[2].clone())?;
+                let mut renderer = super::preview::Renderer::new(id, dim, world, &biomes)?;
+                for (i, m) in a[3]
+                    .as_array()
+                    .ok_or("missing terrain registry")?
+                    .iter()
+                    .enumerate()
+                {
+                    renderer.register(i, m, &self.worlds, &self.terrains)?;
+                }
+                self.renderers.push(Some(renderer));
+                Ok(json!(self.renderers.len() - 1))
+            }
+            "renderTile" => {
+                let renderer = self
+                    .renderers
+                    .get_mut(index(&a[1])?)
+                    .and_then(Option::as_mut)
+                    .ok_or("missing renderer")?;
+                let image = self
+                    .images
+                    .get_mut(index(&a[2])?)
+                    .and_then(Option::as_mut)
+                    .ok_or("missing image")?;
+                renderer.render(
+                    &self.worlds[renderer.world],
+                    image,
+                    serde_json::from_value(a[3].clone())?,
+                    serde_json::from_value(a[4].clone())?,
+                )?;
+                Ok(Value::Null)
+            }
             "biomeId" => {
                 let world = if a[1].is_null() {
                     None
@@ -268,6 +398,13 @@ impl Host {
                 )))
             }
             "getenv" => Ok(json!(env::var(string(&a[1])?).ok())),
+            "exists" => Ok(json!(Path::new(string(&a[1])?).exists())),
+            "isDirectory" => Ok(json!(Path::new(string(&a[1])?).is_dir())),
+            "mkdirs" => {
+                let path = Path::new(string(&a[1])?);
+                Ok(json!(!path.exists() && fs::create_dir_all(path).is_ok()))
+            }
+            "absolute" => Ok(json!(std::path::absolute(string(&a[1])?)?)),
             "isFile" => Ok(json!(Path::new(string(&a[1])?).is_file())),
             "canonical" => Ok(json!(fs::canonicalize(string(&a[1])?)?)),
             "readString" => Ok(json!(fs::read_to_string(string(&a[1])?)?)),
@@ -457,6 +594,13 @@ impl Host {
                     "getSeed" => return Ok(json!(d.seed().to_string())),
                     "getMinecraftSeed" => return Ok(json!(project.minecraft_seed.to_string())),
                     "setMinecraftSeed" => project.minecraft_seed = string(&a[4])?.parse()?,
+                    "customBiomes" => {
+                        return Ok(json!(project
+                            .custom_biomes
+                            .iter()
+                            .map(|(&id, name)| (id, name))
+                            .collect::<Vec<_>>()))
+                    }
                     "tileCoords" => {
                         return Ok(json!(d.tiles().map(|t| [t.x, t.y]).collect::<Vec<_>>()))
                     }

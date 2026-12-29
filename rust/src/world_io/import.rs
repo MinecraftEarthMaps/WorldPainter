@@ -383,7 +383,7 @@ impl World2 {
 impl World2 {
     /// Build a sheer cover from top-to-bottom (legacy block ID, depth) rows.
     /// The normal first pass exporter handles clipping and material placement.
-    pub fn terrain_cover(&mut self, name: &str, rows: &[(u8, i32)]) -> Result<Layer> {
+    pub fn terrain_cover(&mut self, name: &str, rows: &[(u8, i32)], colour: i32) -> Result<Layer> {
         let s = &mut self.stream;
         let mut depth = 0i32;
         let mut entries = Vec::new();
@@ -437,6 +437,8 @@ impl World2 {
                 ("name", Ref(name)),
                 ("dataSize", Ref(bit)),
                 ("thickness", Number(-i64::from(depth))),
+                ("colour", Number(colour.into())),
+                ("priority", Number(30)),
                 ("edgeShape", Ref(edge)),
                 ("layerAnchor", Ref(anchor)),
                 ("mixedMaterial", Ref(mixed)),

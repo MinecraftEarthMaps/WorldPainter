@@ -29,6 +29,7 @@ pub struct PlantSettings {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Plants {
+    pub colour: Option<i32>,
     pub name: String,
     pub only_on_valid_blocks: bool,
     pub generate_farmland: bool,
@@ -117,6 +118,11 @@ impl World2 {
     }
     fn script_layer(&mut self, class: &str, name: &str, size: &str) -> Result<(Layer, Handle)> {
         let s = &mut self.stream;
+        let priority = match class.rsplit('.').next() {
+            Some("PlantLayer") => 35,
+            Some("Bo2Layer") => 50,
+            _ => 30,
+        };
         let id = s.text_node(&format!("script:{}:{name}", self.layers.len()));
         let name = s.text_node(name);
         let size = s.text_node(size);
@@ -126,17 +132,19 @@ impl World2 {
                 ("id", Ref(id)),
                 ("name", Ref(name)),
                 ("dataSize", Ref(size)),
+                ("priority", Number(priority)),
             ],
         );
         Ok((layer(s, h, &mut self.layers)?, h))
     }
-    pub fn surface_cover(&mut self, name: &str, material: &Material) -> Result<Layer> {
+    pub fn surface_cover(&mut self, name: &str, material: &Material, colour: i32) -> Result<Layer> {
         let (key, h) = self.script_layer(
             "org.pepsoft.worldpainter.layers.groundcover.GroundCoverLayer",
             name,
             "BIT",
         )?;
         let s = &mut self.stream;
+        s.set_field(h, "colour", Number(colour.into()))?;
         let mixed = s.simple_mixed(name, material);
         let edge = s.text_node("SHEER");
         s.set_field(h, "mixedMaterial", Ref(mixed))?;
@@ -159,6 +167,9 @@ impl World2 {
             )?
         };
         let s = &mut self.stream;
+        if let Some(c) = plants.colour {
+            s.set_field(h, "colour", Number(c.into()))?;
+        }
         let settings = plants
             .settings
             .iter()
@@ -213,6 +224,7 @@ pub struct GenericObject {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ObjectLayer {
+    pub colour: Option<i32>,
     pub name: String,
     pub density: i32,
     pub grid_x: i32,
@@ -343,6 +355,9 @@ impl World2 {
             .find(|(k, _)| *k == key)
             .ok_or("unknown object layer")?;
         let s = &mut self.stream;
+        if let Some(c) = config.colour {
+            s.set_field(h, "colour", Number(c.into()))?;
+        }
         let index = config
             .export_index
             .map(|i| s.boxed_int(i))

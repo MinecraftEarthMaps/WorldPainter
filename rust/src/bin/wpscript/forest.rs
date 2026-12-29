@@ -16,7 +16,7 @@ pub fn names() -> impl Iterator<Item = &'static str> {
     include_str!("plants.txt").split_whitespace()
 }
 
-fn flora(name: &str, weights: &[(&str, i16)]) -> Result<Plants> {
+fn flora(name: &str, colour: i32, weights: &[(&str, i16)]) -> Result<Plants> {
     let mut settings: Vec<_> = names().map(|_| None).collect();
     for &(species, occurrence) in weights {
         let index = names().position(|v| v == species).ok_or("unknown plant")?;
@@ -27,6 +27,7 @@ fn flora(name: &str, weights: &[(&str, i16)]) -> Result<Plants> {
         });
     }
     Ok(Plants {
+        colour: Some(colour),
         name: name.into(),
         only_on_valid_blocks: true,
         generate_farmland: false,
@@ -124,6 +125,7 @@ pub fn apply(world: &mut World2, anchor: &Anchor, dir: &str, [sx, sy]: [i32; 2])
     let palettes = [
         flora(
             "MCEM forest floor dry",
+            0xff50823eu32 as i32,
             &[
                 ("GRASS", 67),
                 ("FERN", 20),
@@ -136,6 +138,7 @@ pub fn apply(world: &mut World2, anchor: &Anchor, dir: &str, [sx, sy]: [i32; 2])
         )?,
         flora(
             "MCEM forest floor moist",
+            0xff50823eu32 as i32,
             &[
                 ("GRASS", 35),
                 ("FERN", 35),
@@ -150,6 +153,7 @@ pub fn apply(world: &mut World2, anchor: &Anchor, dir: &str, [sx, sy]: [i32; 2])
         )?,
         flora(
             "MCEM regional floor wet conifer",
+            0xff5a7d41u32 as i32,
             &[
                 ("FERN", 32),
                 ("LARGE_FERN", 3),
@@ -163,6 +167,7 @@ pub fn apply(world: &mut World2, anchor: &Anchor, dir: &str, [sx, sy]: [i32; 2])
         )?,
         flora(
             "MCEM regional floor broadleaf litter",
+            0xff5a7d41u32 as i32,
             &[
                 ("LEAF_LITTER", 65),
                 ("FERN", 12),
@@ -174,6 +179,7 @@ pub fn apply(world: &mut World2, anchor: &Anchor, dir: &str, [sx, sy]: [i32; 2])
         )?,
         flora(
             "MCEM regional floor tropical shade",
+            0xff5a7d41u32 as i32,
             &[
                 ("FERN", 35),
                 ("LARGE_FERN", 8),
@@ -185,6 +191,7 @@ pub fn apply(world: &mut World2, anchor: &Anchor, dir: &str, [sx, sy]: [i32; 2])
         )?,
         flora(
             "MCEM regional floor pale garden",
+            0xff5a7d41u32 as i32,
             &[("PALE_MOSS_CARPET", 88), ("EYEBLOSSOM", 12)],
         )?,
     ];
@@ -200,11 +207,18 @@ pub fn apply(world: &mut World2, anchor: &Anchor, dir: &str, [sx, sy]: [i32; 2])
         "rooted_dirt",
     ]
     .into_iter()
-    .map(|name| world.surface_cover(&format!("MCEM woodland {name}"), &Material::minecraft(name)))
+    .map(|name| {
+        world.surface_cover(
+            &format!("MCEM woodland {name}"),
+            &Material::minecraft(name),
+            0xff587136u32 as i32,
+        )
+    })
     .collect::<Result<Vec<_>>>()?;
     let objects = (0..6).map(detail).collect::<Vec<_>>();
     let details = world.object_layer(
         &ObjectLayer {
+            colour: Some(0xff4c7444u32 as i32),
             name: "MCEM woodland details".into(),
             density: 900,
             grid_x: 1,

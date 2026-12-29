@@ -17,8 +17,13 @@ replace saved worlds.
 
 QuickJS runs the JavaScript. Rust implements the WorldPainter operations,
 project I/O and export. Neither the build nor generation starts a JVM.
-The Java utilities in `tools/WorldSchemas.java` and `tools/ScriptCatalog.java`
-are for maintainers refreshing embedded serialization descriptors and constants.
+The Java utilities in `tools/WorldSchemas.java`, `tools/ScriptCatalog.java` and
+`tools/PreviewCatalog.java` refresh embedded serialization descriptors, script
+constants and preview palettes during maintenance.
+
+The preview bindings support detail tiles, ARGB image buffers, bilinear scaling
+and PNG output. They implement a subset of Java2D. Pixel equivalence with
+WorldPainter has not been verified.
 
 Compatibility is incomplete. Only registered `Java.type` classes are available.
 Saving supports World2 projects without migration from older World formats.

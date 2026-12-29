@@ -33,7 +33,11 @@ fn profile(world: &mut World2, code: usize, sediment: i32) -> Result<Layer> {
             rows.extend([(cap, sediment - 1), (base, 1)]);
         }
     }
-    world.terrain_cover(&format!("MCEM water {water}/bed {sediment}/{style}"), &rows)
+    world.terrain_cover(
+        &format!("MCEM water {water}/bed {sediment}/{style}"),
+        &rows,
+        0xff387da6u32 as i32,
+    )
 }
 
 pub fn finish(

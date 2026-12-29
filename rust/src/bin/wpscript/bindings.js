@@ -64,6 +64,12 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
         return Terrain[key];
     };
     Terrain.CUSTOM_TERRAIN_COUNT = 96;
+    const customMaterials = Array(Terrain.CUSTOM_TERRAIN_COUNT).fill(null);
+    Terrain.getCustomMaterial = i => customMaterials[i];
+    Terrain.setCustomMaterial = (i,m) => {
+        if (i<0 || i>=customMaterials.length) throw new RangeError("Invalid custom material index");
+        customMaterials[i]=m;
+    };
     Terrain.getCustomTerrain = i => Terrain.valueOf("CUSTOM_"+(Number(i)+1));
     class Point {
         constructor(x=0,y=0) { this.x=Number(x); this.y=Number(y); }
@@ -205,6 +211,9 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
             const [tx,ty] = coordinates(x,y);
             return api.isTilePresent(tx,ty) ? tile(tx,ty) : null;
         };
+        api.getCustomBiomes = () => readOnlyList(invoke("customBiomes").map(([id,name]) => ({
+            getId: () => id, getName: () => name
+        })));
         api.getTiles = () => readOnlyList(invoke("tileCoords").map(([x,y]) => tile(x,y)));
         api.getTileCoords = () => readOnlyList(invoke("tileCoords").map(([x,y]) => new Point(x,y)));
         dimensionIds.set(api,[world,id]);
@@ -220,6 +229,10 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
             if (!dimensions.has(id)) dimensions.set(id, dimension(index,id));
             return dimensions.get(id);
         }};
+        world.getMixedMaterial = i => {
+            const name = call("mixedMaterial",index,Number(i));
+            return name == null ? null : {getName: () => name, name, world:index, slot:i};
+        };
         world.getPlatform = () => {
             const id = call("dimension", index, 0, "getPlatform");
             return platforms.find(p => p.id === id) ?? null;
@@ -498,6 +511,18 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
             const files = call("listFiles", this.path);
             return files && files.map(path => new File(path));
         }
+        getPath() { return this.path; }
+        getAbsolutePath() { return call("absolute",this.path); }
+        getAbsoluteFile() { return new File(this.getAbsolutePath()); }
+        getParent() {
+            const path = this.path.replace(/\/+$/, "");
+            const i = path.lastIndexOf("/");
+            return i < 0 ? null : path.slice(0,i) || "/";
+        }
+        getParentFile() { const p = this.getParent(); return p == null ? null : new File(p); }
+        exists() { return call("exists",this.path); }
+        isDirectory() { return call("isDirectory",this.path); }
+        mkdirs() { return call("mkdirs",this.path); }
         isFile() { return call("isFile", this.path); }
         getCanonicalPath() { return call("canonical", this.path); }
         toString() { return this.path; }
@@ -512,7 +537,15 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
     };
     const System = {getenv: key => call("getenv", key), gc: () => __gc()};
     class Color {
-        constructor(r,g,b) { this.rgb = g == null ? r : (r << 16) | (g << 8) | b; }
+        constructor(r,g,b,a=255) {
+            this.rgb = b == null ? r & 0xffffff : (r << 16) | (g << 8) | b;
+            this.alpha = b == null && g === true ? r >>> 24 : a;
+        }
+        getRGB() { return (this.alpha<<24) | this.rgb; }
+        getRed() { return this.rgb>>16&255; }
+        getGreen() { return this.rgb>>8&255; }
+        getBlue() { return this.rgb&255; }
+        getAlpha() { return this.alpha; }
     }
     const Material = {
         get(name, properties, ...rest) {
@@ -541,7 +574,7 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
     }};
     class PlantLayer {
         constructor(name,description,paint) {
-            this.config = {name, description, paint, onlyOnValidBlocks:true, generateFarmland:true, settings:[]};
+            this.config = {name, description, colour:paint?.getRGB(), onlyOnValidBlocks:true, generateFarmland:true, settings:[]};
             this.sync();
         }
         sync() { this.index = call("plantLayer", this.index, this.config); }
@@ -667,7 +700,7 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
     class Bo2Layer {
         constructor(provider, description, paint) {
             this.provider = provider;
-            this.config = {name:provider.name, density:20, gridX:1, gridY:1, randomDisplacement:0};
+            this.config = {name:provider.name, colour:paint?.getRGB(), density:20, gridX:1, gridY:1, randomDisplacement:0};
             const models = Array.from(new Set(provider.objects));
             const indices = new Map(models.map((model,i) => [model,i]));
             const order = Array.from(provider.objects, model => indices.get(model));
@@ -685,7 +718,113 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
             call("objectLayer", this.index, this.config);
         };
     }
+    class BufferedImage {
+        constructor(width,height,type) {
+            if (type !== BufferedImage.TYPE_INT_ARGB) throw new Error("Unsupported image type " + type);
+            this.width = Number(width);
+            this.height = Number(height);
+            this.handle = __lease(call("newImage",this.width,this.height),1);
+        }
+        getWidth() { return this.width; }
+        getHeight() { return this.height; }
+        getType() { return BufferedImage.TYPE_INT_ARGB; }
+        getRGB(x,y) { return call("imagePixel",this.handle(),x,y); }
+        setRGB(x,y,c) { call("imageSetPixel",this.handle(),[x,y,c|0]); }
+        createGraphics() { return new Graphics2D(this); }
+        getGraphics() { return this.createGraphics(); }
+    }
+    BufferedImage.TYPE_INT_ARGB = 2;
+    const RenderingHints = {
+        KEY_INTERPOLATION:"interpolation", VALUE_INTERPOLATION_BILINEAR:"bilinear",
+        VALUE_INTERPOLATION_NEAREST_NEIGHBOR:"nearest", KEY_RENDERING:"rendering", VALUE_RENDER_QUALITY:"quality"
+    };
+    class Graphics2D {
+        constructor(image) { this.image = image; this.hints = {}; this.color = new Color(255,255,255); }
+        setColor(color) { this.color = color; }
+        getColor() { return this.color; }
+        setRenderingHint(key,value) { this.hints[key] = value; }
+        getRenderingHint(key) { return this.hints[key] ?? null; }
+        fillRect(x,y,w,h) {
+            if (this.image) call("imageDraw",this.image.handle(),null,[x,y,w,h],this.color.getRGB(),false);
+        }
+        drawImage(source,x,y,w,h) {
+            if (!this.image) return false;
+            if (arguments.length === 4) { w = source.width; h = source.height; }
+            call("imageDraw",this.image.handle(),source.handle(),[x,y,w,h],0,this.hints.interpolation === "bilinear");
+            return true;
+        }
+        dispose() { this.image = null; }
+    }
+    const ImageIO = {write(image,format,file) {
+        return String(format).toLowerCase() === "png" && call("writePng",image.handle(),String(file));
+    }};
+    class CustomBiomeManager {
+        constructor() { this.biomes = new Map(); }
+        addCustomBiome(parent,biome) {
+            if (this.biomes.has(biome.getId())) return false;
+            this.biomes.set(biome.getId(),biome);
+            return true;
+        }
+        getCustomBiomes() { return readOnlyList(this.biomes.values()); }
+    }
+    class HardcodedColourScheme {
+        getColour(material) { return call("materialColour",material.name); }
+    }
+    class DefaultColourRamp {
+        constructor(min,water,max) {
+            this.water = water;
+            this.land = [];
+            this.sea = [];
+            if (min < 0) this.sea.push([min,0,0,0x0000ff]);
+            if (water > 0) this.sea.push([0,0x0000ff,water,0x00ffff]);
+            const colours = [0x007f00,0x00ff00,0xffff00,0xff8000,0xff0000,0xffffff];
+            const step = Math.fround((255-water)/5);
+            if (water < 255) for (let i=0; i<5; i++)
+                this.land.push([Math.fround(water+i*step),colours[i],i===4 ? 255 : Math.fround(water+(i+1)*step),colours[i+1]]);
+            if (max > 256) this.land.push([Math.max(water,255),0xffffff,max,0x8000ff]);
+        }
+        getColour(n) {
+            const ramp = Math.round(n) < this.water ? this.sea : this.land;
+            const [start,a,end,b] = ramp.findLast(row => row[0] <= n) ?? ramp[0];
+            if (n <= start) return a;
+            if (n >= end) return b;
+            const f = Math.fround(Math.cos(Math.fround((n-start)/(end-start))*Math.PI+Math.PI)/2+0.5);
+            const channel = shift => Math.fround((1-f)*(a>>shift&255)+f*(b>>shift&255))|0;
+            return channel(16)<<16 | channel(8)<<8 | channel(0);
+        }
+    }
+    class TileRenderer {
+        constructor(d,scheme,manager,zoom,transparent,ramp) {
+            this.dimension = d;
+            this.scheme = scheme;
+            this.ramp = ramp;
+            this.options = {zoom,transparent,contours:true,separation:10,hide:false,origin:"NORTHWEST"};
+            this.handle = __lease(call("newRenderer",dimensionIds.get(d),manager ? Array.from(manager.biomes.keys()) : [],customMaterials),2);
+        }
+        getPlatform() { return this.dimension.getWorld().getPlatform(); }
+        getColourScheme() { return this.scheme; }
+        getZoom() { return this.options.zoom; }
+        setContourLines(enabled) { this.options.contours = !!enabled; }
+        getContourSeparation() { return this.options.separation; }
+        setContourSeparation(n) { this.options.separation = Number(n); }
+        isHideAllLayers() { return this.options.hide; }
+        setHideAllLayers(hide) { this.options.hide = !!hide; }
+        getLightOrigin() { return this.options.origin; }
+        setLightOrigin(origin) { this.options.origin = String(origin); }
+        renderTile(tile,image,x,y) {
+            call("renderTile",this.handle(),image.handle(),[tile.getX(),tile.getY(),x,y],this.options);
+        }
+    }
+    TileRenderer.LightOrigin = Object.fromEntries(["NORTHWEST","NORTHEAST","SOUTHEAST","SOUTHWEST","ABOVE"].map(k => [k,k]));
     const types = new Map([
+        ["java.awt.image.BufferedImage", BufferedImage],
+        ["javax.imageio.ImageIO", ImageIO],
+        ["java.awt.RenderingHints", RenderingHints],
+        ["org.pepsoft.worldpainter.TileRenderer",TileRenderer],
+        ["org.pepsoft.worldpainter.TileRenderer$LightOrigin",TileRenderer.LightOrigin],
+        ["org.pepsoft.worldpainter.colourschemes.HardcodedColourScheme",HardcodedColourScheme],
+        ["org.pepsoft.worldpainter.ramps.DefaultColourRamp",DefaultColourRamp],
+        ["org.pepsoft.worldpainter.biomeschemes.CustomBiomeManager",CustomBiomeManager],
         ["org.pepsoft.worldpainter.operations.Filter", Filter],
         ["org.pepsoft.worldpainter.panels.CombinedFilter", CombinedFilter],
         ["org.pepsoft.worldpainter.layers.exporters.ResourcesExporter$ResourcesExporterSettings", ResourceSettings],
@@ -737,6 +876,14 @@ globalThis.DataSize = Object.fromEntries(["BIT", "NIBBLE", "BYTE", "BIT_PER_CHUN
             return new Int32Array(n);
         }
     }}}, io: {File}};
+    // Nashorn exposes registered classes by fully qualified package paths too.
+    for (const [name,type] of types) {
+        const path = name.split(".");
+        const key = path.pop();
+        let parent = globalThis;
+        for (const part of path) parent = (parent[part] ??= {});
+        parent[key] = type;
+    }
     globalThis.Java = {type(name) {
         if (!types.has(name)) throw new Error("No native binding for " + name);
         return types.get(name);

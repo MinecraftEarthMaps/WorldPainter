@@ -76,7 +76,7 @@ pub struct Dimension {
     pub realm: Realm,
     pub(crate) inverted: bool,
     pub(crate) cave_floor: bool,
-    pub(crate) top_relative: bool,
+    pub top_relative: bool,
     pub(crate) subsurface_relative: bool,
     pub border: crate::border::Border,
     pub top_layer: TopLayer,
