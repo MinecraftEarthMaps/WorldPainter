@@ -490,7 +490,19 @@ of which you can find in the installation directory.\n",
         eprintln!("{e}");
         std::process::exit(1)
     });
-    if let Err(e) = run(args, dir) {
+    let warmup = if std::env::var("MCEM_GPU_LIGHTING").as_deref() == Ok("1") {
+        std::thread::Builder::new()
+            .name("wp-lighting".into())
+            .spawn(wp_slope::lighting::warm_up_gpu)
+            .ok()
+    } else {
+        None
+    };
+    let result = run(args, dir);
+    if let Some(thread) = warmup {
+        let _ = thread.join();
+    }
+    if let Err(e) = result {
         eprintln!("ScriptException: {e}");
         std::process::exit(2)
     }

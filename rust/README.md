@@ -24,6 +24,20 @@ Build the scripting executable from this directory.
 cargo build --release --locked --bin wpscript
 ```
 
+MC Earth Maps can set `MCEM_GPU_LIGHTING=1` to enable optional OpenCL
+propagation of skylight, emitted light and leaf distance. The OpenCL
+runtime loads dynamically. A single region can use the device at a time.
+Other workers continue on CPU, as do unsupported volumes or failed device
+operations. The host uses up to two 96 MiB staging planes plus neighbour
+offsets and the GPU uses three such planes plus offsets. Set
+`MCEM_EXPORT_PROFILE=1` for per-region timing. Ordinary standalone runs
+use the CPU by default.
+
+The scripting host also accepts `dimension.applyOceanMask(map, x, y, level)`.
+This consumes a one-channel byte mask in tile-aligned spans. Callers retain
+the normal per-column operation when the method returns false, including
+tracked edits.
+
 Run the binary directly as `target/release/wpscript SCRIPT.js [arguments ...]`.
 Use trusted scripts only. Scripts can read files and replace saved worlds.
 

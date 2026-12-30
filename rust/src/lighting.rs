@@ -2,6 +2,8 @@
 //! BlockPropertiesCalculator for WorldPainter block-based platforms.
 //! Java firstPass, ordered secondPass sweeps and finalise over the original dirty box.
 mod dirty;
+mod gpu;
+pub use gpu::warm_up as warm_up_gpu;
 mod sweep;
 use crate::export::progress::{Pass, Reporter};
 use crate::{
@@ -183,7 +185,14 @@ impl BlockPropertiesCalculator {
         if report.observer.is_some() && volume.low <= volume.high {
             report.message(Pass::Properties, &format!("Propagating {nouns}"))?;
         }
-        self.propagate(r, p, &mut volume, report)?;
+        let gpu_enabled = self.sky
+            && !self.numbered
+            && !self.mc_region
+            && report.observer.is_none()
+            && std::env::var("MCEM_GPU_LIGHTING").as_deref() == Ok("1");
+        if !gpu_enabled || !gpu::propagate(r, p, &mut volume)? {
+            self.propagate(r, p, &mut volume, report)?;
+        }
         if self.remove || self.sky {
             self.finalise(r, p, &mut volume);
         }

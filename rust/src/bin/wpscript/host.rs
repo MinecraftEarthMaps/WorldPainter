@@ -2323,6 +2323,37 @@ impl Host {
                         .dimension;
                     return Ok(json!(forest.next(d)?));
                 }
+                if method == "applyOceanMask" {
+                    let image = self
+                        .bitmaps
+                        .get(index(&a[4])?)
+                        .and_then(Option::as_deref)
+                        .ok_or("unknown ocean mask")?;
+                    let Some(rows) =
+                        super::bitmap::mask_runs([image], serde_json::from_value(a[5].clone())?)
+                    else {
+                        return Ok(Value::Null);
+                    };
+                    let level: i32 = serde_json::from_value(a[6].clone())?;
+                    let dimension = &mut world
+                        .dimensions
+                        .get_mut(&anchor)
+                        .ok_or("missing dimension")?
+                        .dimension;
+                    let mut count = 0u64;
+                    // Runs stop at 128-column tile boundaries, including negative origins.
+                    for (x, y, [mask]) in rows {
+                        if let Some((tile, u, v)) = dimension.at_mut(x, y) {
+                            for (dx, &present) in mask.iter().enumerate() {
+                                if present != 0 {
+                                    tile.set_water_level(u + dx, v, level);
+                                    count += 1;
+                                }
+                            }
+                        }
+                    }
+                    return Ok(json!(count));
+                }
                 if a[3] == "finish" {
                     let mut finish = super::finish::prepare(
                         string(&a[4])?,

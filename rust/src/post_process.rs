@@ -523,6 +523,16 @@ impl PostProcessor {
                 .collect()
         };
         let schedule = !p.numbered() && (self.flow_water || self.flow_lava);
+        let water = p.materials().water;
+        let m = p.properties(water);
+        let ordinary_water = !ground.is_empty()
+            && m.contains_water
+            && m.any_water
+            && !m.leaf
+            && !m.lava
+            && !m.vegetation
+            && m.snowy.is_none()
+            && p.name(water) == "water";
         let mut wet = std::collections::BTreeMap::new();
         // Neighbour checks (notably unsupported fire) see the results of
         // earlier columns even across chunk boundaries.
@@ -555,20 +565,31 @@ impl PostProcessor {
                 if range.is_empty() {
                     return Ok(());
                 }
-                self.process_column(
-                    &mut RegionColumn {
-                        region: r,
-                        columns: &mut columns,
-                        index,
-                        height,
-                        x,
-                        y,
-                        min,
-                    },
-                    p,
-                    len,
-                    range.clone(),
-                )?;
+                // Plain water resting on an inert prefix cannot drop or
+                // change its bed. Every level except the bottom is contained
+                // by the one below. Still schedule the bottom in the usual
+                // order, after adjacent columns have finished settling.
+                if ordinary_water
+                    && range.start > 0
+                    && columns[index][range.clone()].iter().all(|&id| id == water)
+                {
+                    range.end = range.start + 1;
+                } else {
+                    self.process_column(
+                        &mut RegionColumn {
+                            region: r,
+                            columns: &mut columns,
+                            index,
+                            height,
+                            x,
+                            y,
+                            min,
+                        },
+                        p,
+                        len,
+                        range.clone(),
+                    )?;
+                }
                 // Drops only write downwards and stop at the solid prefix.
                 // Remember wet columns in chunk-local X/Y order. No later
                 // column can edit this one, but its neighbours may change.

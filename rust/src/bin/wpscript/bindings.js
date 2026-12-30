@@ -972,6 +972,15 @@ globalThis.print = (...args) => __print(args.map(String).join(" "));
         Object.freeze(id);
         const api = {
             finish,
+            applyOceanMask(map,x,y,level) {
+                // Observers, undo buffers and detached tiles require the normal callbacks.
+                if (observeWrites() || id.detached!=null || route[1].loose!=null) return false;
+                const bitmap=map.getImage().snapshot();
+                const count=invoke("applyOceanMask",bitmap.handle(),[x|0,y|0],Number(level));
+                if (count==null) return false;
+                callbacks.count(count);
+                return true;
+            },
             setWaterLevelAt(x,y,z) {
                 if (typeof x==="object") writeCell(null,"setWaterLevelAt",Number(x.x),Number(x.y),y);
                 else writeCell(null,"setWaterLevelAt",Number(x),Number(y),z);
