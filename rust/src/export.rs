@@ -2,6 +2,7 @@
 //! AbstractWorldExporter region scheduling and landscape passes.
 mod fixups;
 mod parallel;
+mod placement;
 pub(crate) mod point_order;
 pub mod progress;
 mod store;
@@ -136,9 +137,12 @@ impl Region {
             }
             height = view.axis - height;
         }
-        self.chunks
-            .get(&target)
-            .is_some_and(|c| c.nbt.ceiling.as_ref().is_none_or(|v| height <= v.reflection.axis))
+        self.chunks.get(&target).is_some_and(|c| {
+            c.nbt
+                .ceiling
+                .as_ref()
+                .is_none_or(|v| height <= v.reflection.axis)
+        })
     }
     pub fn owns(&self, x: i32, z: i32) -> bool {
         (x >> 5, z >> 5) == self.coords
@@ -190,6 +194,39 @@ impl Region {
         }
         active
     }
+    /// Encode a bounded strip in parallel, then feed the Anvil writer in
+    /// its original z-major order (including holes in partial regions).
+    pub(crate) fn write_parallel(
+        &self,
+        dir: &Path,
+        seconds: u32,
+        encode: impl Fn(&Chunk) -> Result<Vec<u8>> + Sync,
+    ) -> Result<()> {
+        if rayon::current_thread_index().is_none() || rayon::current_num_threads() < 2 {
+            return self.write(dir, seconds, encode);
+        }
+        let (rx, rz) = self.coords;
+        let mut strip = Vec::new().into_iter();
+        anvil::sparse_region(dir, [rx, rz], seconds, |x, z| {
+            if strip.len() == 0 {
+                strip = (0..64)
+                    .into_par_iter()
+                    .with_min_len(4)
+                    .map(|offset| {
+                        let key = (x + offset % 32, z + offset / 32);
+                        self.chunks
+                            .get(&key)
+                            .map(&encode)
+                            .transpose()
+                            .map_err(|e| e.to_string())
+                    })
+                    .collect::<Vec<_>>()
+                    .into_iter();
+            }
+            Ok(strip.next().expect("nonempty strip")?)
+        })
+    }
+
     pub fn write(
         &self,
         dir: &Path,
@@ -475,6 +512,7 @@ pub(crate) fn export_pipeline(
         properties,
     };
     let (min, max) = factory.dimension.build_limits();
+    let profile = std::env::var("MCEM_EXPORT_PROFILE").as_deref() == Ok("1");
     let count = parallel::worker_count(order.len(), max - min, ceiling.is_some(), threads);
     let pool = if count > 1 {
         Some(
@@ -516,10 +554,37 @@ pub(crate) fn export_pipeline(
             });
         }
     }
-    // Indexed collection keeps object fixups and output in the same order
-    // regardless of which worker completes first. Bound resident regions to one batch.
+    // A notification-driven export and the legacy neighbour fixup path
+    // both depend on the original ordered barriers. The unobserved MCEM
+    // file export only needs order when applying the deferred operations.
+    let mut scheduled = match (&pool, &output) {
+        (Some(pool), Output::Files(write))
+            if global_fixups && observer.is_none() && order.len() > count =>
+        {
+            Some(
+                parallel::render_queue(
+                    pool,
+                    &plan,
+                    &mut workers,
+                    &order,
+                    palette,
+                    staged.as_mut(),
+                    *write,
+                    progress,
+                )?
+                .into_iter(),
+            )
+        }
+        _ => None,
+    };
     for (batch, coords) in order.chunks(count).enumerate() {
-        let results = if let Some(pool) = &pool {
+        let results = if let Some(ready) = &mut scheduled {
+            ready
+                .by_ref()
+                .take(coords.len())
+                .map(Ok)
+                .collect::<Vec<_>>()
+        } else if let Some(pool) = &pool {
             pool.install(|| {
                 workers
                     .par_iter_mut()
@@ -598,7 +663,7 @@ pub(crate) fn export_pipeline(
                             factory.dimension.build_limits(),
                         )?;
                     }
-                    if save_region {
+                    if save_region && scheduled.is_none() {
                         let start = Instant::now();
                         if let Some(pool) = &pool {
                             let translation = workers[slot].translation(palette)?;
@@ -620,7 +685,7 @@ pub(crate) fn export_pipeline(
             }
             // Call only on the coordinating thread. Report 100% after
             // the remaining fixups and staged writes have finished.
-            if index + 1 < order.len() {
+            if scheduled.is_none() && index + 1 < order.len() {
                 progress((index + 1) as f32 / order.len() as f32)?;
             }
             // No worker can be reused after the final owner was staged.
@@ -639,6 +704,15 @@ pub(crate) fn export_pipeline(
                         out.send(progress::Update::Remaining(index))?;
                     }
                 }
+                let group_jobs = global_fixups
+                    && observer.is_none()
+                    && pool.is_some()
+                    && properties.is_some()
+                    && !palette.numbered()
+                    && matches!(output, Output::Files(_));
+                let mut placement_workers = Vec::new();
+                let mut parallel_jobs = 0;
+                let fixup_started = Instant::now();
                 let mut chunks = fixups::Cache::new();
                 for (coords, jobs) in ready {
                     let start = Instant::now();
@@ -654,50 +728,41 @@ pub(crate) fn export_pipeline(
                     let view = factory
                         .dimension
                         .region_view([x - 2, y - 2], [x + 33, y + 33]);
-                    for job in jobs {
-                        let window = &mut chunks.window;
-                        let (lo, hi) = job.bounds()?;
-                        let x0 = lo[0].saturating_sub(1) >> 4;
-                        let y0 = lo[1].saturating_sub(1) >> 4;
-                        let x1 = hi[0].saturating_add(1) >> 4;
-                        let y1 = hi[1].saturating_add(1) >> 4;
-                        let margin = i32::from(properties.is_some());
-                        store.load(
-                            window,
-                            [x0 - margin, y0 - margin, x1 + margin, y1 + margin],
-                            Some(palette),
-                        )?;
-                        // Entities can lie outside the block footprint. Load just their
-                        // destinations without enlarging the lighting or frost passes.
-                        let entity_chunks = job.entity_chunks(factory.dimension.build_limits());
-                        for &(cx, cy) in &entity_chunks {
-                            if !window.chunks.contains_key(&(cx, cy)) {
-                                store.load(window, [cx, cy, cx, cy], Some(palette))?;
+                    let jobs = jobs
+                        .into_iter()
+                        .map(|job| placement::Placement::new(job, (min, max)))
+                        .collect::<Result<Vec<_>>>()?;
+                    let mut remaining = jobs.as_slice();
+                    while !remaining.is_empty() {
+                        if group_jobs && remaining.len() > 1 {
+                            let (consumed, parallel) = placement::apply_ready(
+                                remaining,
+                                view.as_ref(),
+                                &plan,
+                                &mut chunks,
+                                store,
+                                pool.as_ref().unwrap(),
+                                palette,
+                                layers,
+                                &mut placement_workers,
+                            )?;
+                            if consumed != 0 {
+                                parallel_jobs += parallel;
+                                remaining = &remaining[consumed..];
+                                continue;
                             }
                         }
-                        // Outlying object columns and the frost anchor are
-                        // resolved on demand by the dimension view.
-                        let d = view.as_ref();
-                        let placed = job.apply(d, window, palette, &mut cache)?;
-                        if placed {
-                            for layer in layers.iter_mut() {
-                                layer.after_fixups(d, window, palette)?;
-                            }
-                            window.object_fixups.clear();
-                            if let Some(post) = post {
-                                post.after_object(window, palette, lo, hi)?;
-                            }
-                            if let Some(calc) = properties {
-                                calc.after_object(window, palette, [x0, y0, x1, y1], lo[2], hi[2])?;
-                            }
-                        }
-                        chunks.finish_job(
+                        remaining[0].sequential(
+                            view.as_ref(),
+                            &plan,
+                            &mut chunks,
                             store,
-                            [x0, y0, x1, y1],
-                            margin,
-                            &entity_chunks,
-                            placed,
+                            pool.as_ref(),
+                            palette,
+                            layers,
+                            &mut cache,
                         )?;
+                        remaining = &remaining[1..];
                         if observer.is_some() {
                             completed += 1;
                             report.fraction(
@@ -709,7 +774,10 @@ pub(crate) fn export_pipeline(
                     stats.record(ExportStage::Fixups, start.elapsed());
                 }
                 let flush = Instant::now();
-                chunks.flush(store)?;
+                chunks.flush(store, pool.as_ref())?;
+                if profile {
+                    eprintln!("=== Deferred objects: {parallel_jobs}/{total} in independent groups, {:.3}s", fixup_started.elapsed().as_secs_f64());
+                }
                 stats.record(ExportStage::DiskWriting, flush.elapsed());
             }
             if let Some(out) = observer {
@@ -718,27 +786,39 @@ pub(crate) fn export_pipeline(
         }
     }
     drop(workers);
+    let final_write = Instant::now();
     if let Some(mut store) = staged {
         if let (Some(pool), Output::Files(write)) = (&pool, &output) {
             // Take each owner once. Only taking ownership or reading the
             // shared file requires a lock. Decode and write in parallel.
             let source = std::sync::Mutex::new(store);
+            // Nested chunk work can steal other Rayon tasks. Limit the
+            // number of live owners even when one encoder helps another.
+            let next = std::sync::atomic::AtomicUsize::new(0);
             let writing = pool.install(|| {
-                generated
-                    .par_iter()
-                    .map(|&coords| {
-                        let records = source
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .read_owner(coords)
-                            .map_err(|e| format!("reading region {coords:?}: {e}"))?;
-                        let mut region = records
-                            .decode()
-                            .map_err(|e| format!("decoding region {coords:?}: {e}"))?;
-                        let start = Instant::now();
-                        write(&mut region, palette)
-                            .map_err(|e| format!("saving region {coords:?}: {e}"))?;
-                        Ok::<_, String>(start.elapsed())
+                (0..count.min(generated.len()))
+                    .into_par_iter()
+                    .map(|_| {
+                        let mut elapsed = Duration::default();
+                        loop {
+                            let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let Some(&coords) = generated.get(i) else {
+                                break;
+                            };
+                            let records = source
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .read_owner(coords)
+                                .map_err(|e| format!("reading region {coords:?}: {e}"))?;
+                            let mut region = records
+                                .decode()
+                                .map_err(|e| format!("decoding region {coords:?}: {e}"))?;
+                            let start = Instant::now();
+                            write(&mut region, palette)
+                                .map_err(|e| format!("saving region {coords:?}: {e}"))?;
+                            elapsed += start.elapsed();
+                        }
+                        Ok::<_, String>(elapsed)
                     })
                     .try_reduce(Duration::default, |a, b| Ok(a + b))
             })?;
@@ -753,6 +833,13 @@ pub(crate) fn export_pipeline(
                 stats.record(ExportStage::DiskWriting, start.elapsed());
             }
         }
+    }
+    if profile {
+        eprintln!(
+            "=== Final write: {:.3}s, total export {:.3}s",
+            final_write.elapsed().as_secs_f64(),
+            started.elapsed().as_secs_f64()
+        );
     }
     stats.elapsed = started.elapsed();
     Ok(stats)

@@ -196,6 +196,13 @@ pub(super) enum StagedRegion {
     Compressed(Coordinates, Vec<(Coordinates, Vec<u8>)>),
 }
 
+fn decode_chunk(key: Coordinates, bytes: &[u8]) -> Result<Chunk> {
+    let mut decoded = Vec::new();
+    DeflateDecoder::new(bytes).read_to_end(&mut decoded)?;
+    let record: Record = fastnbt::from_bytes(&decoded)?;
+    record.unpack(key)
+}
+
 impl StagedRegion {
     pub fn decode(self) -> Result<Region> {
         let (coords, chunks) = match self {
@@ -203,10 +210,16 @@ impl StagedRegion {
             Self::Compressed(coords, chunks) => (coords, chunks),
         };
         let mut region = Region::new(coords);
-        for (key, bytes) in chunks {
-            let record: Record = fastnbt::from_reader(DeflateDecoder::new(bytes.as_slice()))?;
-            region.chunks.insert(key, record.unpack(key)?);
-        }
+        // Called inside the export pool. Spare threads help the last owner.
+        region.chunks = chunks
+            .into_par_iter()
+            .with_min_len(8)
+            .map(|(key, bytes)| {
+                decode_chunk(key, &bytes)
+                    .map(|c| (key, c))
+                    .map_err(|e| e.to_string())
+            })
+            .collect::<std::result::Result<_, String>>()?;
         Ok(region)
     }
 }
@@ -237,53 +250,110 @@ impl Store {
     }
     pub fn put_region(
         &mut self,
-        mut region: Region,
+        region: Region,
         pool: &rayon::ThreadPool,
-        translation: Option<&[MaterialId]>,
+        ids: Option<&[MaterialId]>,
     ) -> Result<()> {
+        let resident = matches!(self, Self::Resident(_));
+        let staged = pool.install(|| Self::prepare(region, ids, resident))?;
+        self.commit(staged)
+    }
+
+    // No shared file cursor or palette lock during owner translation and
+    // compression. Nested parallel work uses the existing region pool.
+    pub fn prepare(
+        mut region: Region,
+        ids: Option<&[MaterialId]>,
+        resident: bool,
+    ) -> std::result::Result<StagedRegion, String> {
         let coords = region.coords;
         region
             .chunks
             .retain(|&(x, z), _| (x >> 5, z >> 5) == coords);
-        if let Self::Resident(owners) = self {
-            if let Some(ids) = translation {
-                pool.install(|| {
-                    region
-                        .chunks
-                        .par_iter_mut()
-                        .for_each(|(_, c)| translate(c, ids))
-                });
+        if resident {
+            if let Some(ids) = ids {
+                region
+                    .chunks
+                    .par_iter_mut()
+                    .for_each(|(_, c)| translate(c, ids));
             }
-            owners.insert(coords, region);
-            return Ok(());
+            return Ok(StagedRegion::Ready(region));
         }
         let chunks = region.chunks.into_values().collect::<Vec<_>>();
-        // Compress independently, then append in coordinate order so the
-        // coordinator can safely read and update the index during fixups.
-        let encoded = pool.install(|| {
-            chunks
-                .into_par_iter()
-                .map(|mut c| {
-                    if let Some(ids) = translation {
-                        translate(&mut c, ids);
-                    }
-                    let key = (c.x, c.z);
-                    Self::encode(c)
-                        .map(|bytes| (key, bytes))
-                        .map_err(|e| format!("staging chunk {key:?}: {e}"))
-                })
-                .collect::<std::result::Result<Vec<_>, String>>()
-        })?;
-        for (key, bytes) in encoded {
-            self.append(key, &bytes)?;
+        let encoded = chunks
+            .into_par_iter()
+            .map(|mut c| {
+                if let Some(ids) = ids {
+                    translate(&mut c, ids);
+                }
+                let key = (c.x, c.z);
+                Self::encode(c)
+                    .map(|bytes| (key, bytes))
+                    .map_err(|e| format!("staging chunk {key:?}: {e}"))
+            })
+            .collect::<std::result::Result<Vec<_>, String>>()?;
+        Ok(StagedRegion::Compressed(coords, encoded))
+    }
+
+    pub fn commit(&mut self, staged: StagedRegion) -> Result<()> {
+        match staged {
+            StagedRegion::Ready(region) => {
+                let Self::Resident(owners) = self else {
+                    unreachable!()
+                };
+                owners.insert(region.coords, region);
+            }
+            StagedRegion::Compressed(_, encoded) => self.append_many(encoded)?,
         }
         Ok(())
     }
+
+    fn append_many(&mut self, encoded: Vec<(Coordinates, Vec<u8>)>) -> Result<()> {
+        let Self::Disk { file, index } = self else {
+            unreachable!()
+        };
+        let mut offset = file.seek(SeekFrom::End(0))?;
+        let mut writer = std::io::BufWriter::with_capacity(256 * 1024, file);
+        for (key, bytes) in encoded {
+            writer.write_all(&bytes)?;
+            index.insert(key, (offset, bytes.len() as u64));
+            offset += bytes.len() as u64;
+        }
+        writer.flush()?;
+        Ok(())
+    }
+
     fn encode(c: Chunk) -> Result<Vec<u8>> {
         let mut out = DeflateEncoder::new(Vec::new(), Compression::fast());
         fastnbt::to_writer(&mut out, &Record::pack(c))?;
         Ok(out.finish()?)
     }
+    pub fn put_dirty(
+        &mut self,
+        chunks: Vec<Chunk>,
+        pool: Option<&rayon::ThreadPool>,
+    ) -> Result<()> {
+        if let Some(pool) = pool.filter(|_| chunks.len() > 1 && matches!(self, Self::Disk { .. })) {
+            let encoded = pool.install(|| {
+                chunks
+                    .into_par_iter()
+                    .map(|chunk| {
+                        let key = (chunk.x, chunk.z);
+                        Self::encode(chunk)
+                            .map(|bytes| (key, bytes))
+                            .map_err(|e| e.to_string())
+                    })
+                    .collect::<std::result::Result<Vec<_>, String>>()
+            })?;
+            self.append_many(encoded)?;
+        } else {
+            for chunk in chunks {
+                self.put(chunk)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn put(&mut self, c: Chunk) -> Result<()> {
         if let Self::Resident(owners) = self {
             let region = owners
@@ -325,6 +395,65 @@ impl Store {
         }
         Ok(StagedRegion::Compressed(coords, chunks))
     }
+    pub fn contains(&self, key: Coordinates) -> bool {
+        match self {
+            Self::Resident(owners) => owners
+                .get(&(key.0 >> 5, key.1 >> 5))
+                .is_some_and(|r| r.chunks.contains_key(&key)),
+            Self::Disk { index, .. } => index.contains_key(&key),
+        }
+    }
+
+    pub fn load_many(
+        &mut self,
+        target: &mut Region,
+        keys: Vec<Coordinates>,
+        palette: &crate::materials::NamedPalette,
+        pool: &rayon::ThreadPool,
+    ) -> Result<()> {
+        let prepare = |key, mut chunk: Chunk| {
+            crate::block_entities::normalise(&mut chunk, palette);
+            chunk.reload_sections();
+            (key, chunk)
+        };
+        match self {
+            Self::Resident(owners) => {
+                let owners = &*owners;
+                let decoded = pool.install(|| {
+                    keys.into_par_iter()
+                        .map(|key| {
+                            let source = &owners[&(key.0 >> 5, key.1 >> 5)].chunks[&key];
+                            prepare(key, source.clone())
+                        })
+                        .collect::<Vec<_>>()
+                });
+                target.chunks.extend(decoded);
+            }
+            Self::Disk { file, index } => {
+                let mut records = Vec::with_capacity(keys.len());
+                for key in keys {
+                    let (offset, len) = index[&key];
+                    let mut bytes = vec![0; len.try_into()?];
+                    file.seek(SeekFrom::Start(offset))?;
+                    file.read_exact(&mut bytes)?;
+                    records.push((key, bytes));
+                }
+                let decoded = pool.install(|| {
+                    records
+                        .into_par_iter()
+                        .map(|(key, bytes)| {
+                            decode_chunk(key, &bytes)
+                                .map(|chunk| prepare(key, chunk))
+                                .map_err(|e| e.to_string())
+                        })
+                        .collect::<std::result::Result<Vec<_>, String>>()
+                })?;
+                target.chunks.extend(decoded);
+            }
+        }
+        Ok(())
+    }
+
     pub fn load(
         &mut self,
         r: &mut Region,

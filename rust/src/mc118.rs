@@ -274,6 +274,18 @@ impl ChunkData {
 
 pub(crate) fn block_state(state: &str) -> Result<Value> {
     let (name, attrs) = state.split_once('[').unwrap_or((state, ""));
+    // MC Earth Maps shares a platform ID across game versions. Resolve the
+    // plant name only at serialization, after placement and lighting.
+    static SHORT_GRASS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let name = if matches!(name, "grass" | "minecraft:grass")
+        && *SHORT_GRASS.get_or_init(|| {
+            crate::world_io::platform::mcem()
+                && std::env::var("MCEM_SHORT_GRASS").as_deref() == Ok("1")
+        }) {
+        "minecraft:short_grass"
+    } else {
+        name
+    };
     let name = if name.contains(':') {
         name.to_owned()
     } else {
@@ -497,7 +509,7 @@ impl AnvilWriter {
     ) -> Result<()> {
         let terrain = dimension_dir.join("region");
         std::fs::create_dir_all(&terrain)?;
-        region.write(&terrain, seconds, |chunk| {
+        region.write_parallel(&terrain, seconds, |chunk| {
             compressed(
                 self.chunk_fields(chunk, palette)?,
                 &[("block_entities", &chunk.nbt.block_entities)],

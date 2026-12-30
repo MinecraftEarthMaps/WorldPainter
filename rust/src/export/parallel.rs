@@ -225,6 +225,99 @@ impl Plan<'_> {
     }
 }
 
+/// MC Earth Maps delays cross-region work until all owner chunks are staged.
+/// Claim the next region as soon as an owner is written. Never queue live
+/// regions: at most one is held per worker, even if the first region is slow.
+/// Only compact stats and deferred jobs return to the coordinator.
+pub(super) fn render_queue(
+    pool: &rayon::ThreadPool,
+    plan: &Plan<'_>,
+    workers: &mut [Worker<'_, '_, '_>],
+    order: &[Coordinates],
+    palette: &mut NamedPalette,
+    staged: Option<&mut store::Store>,
+    write: &FileWriter<'_>,
+    progress: &mut dyn FnMut(f32) -> Result<()>,
+) -> Result<Vec<Rendered>> {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc, Mutex,
+    };
+    let next = AtomicUsize::new(0);
+    let profile = std::env::var("MCEM_EXPORT_PROFILE").as_deref() == Ok("1");
+    let clock = Instant::now();
+    let global = Mutex::new(palette);
+    let resident = matches!(staged, Some(store::Store::Resident(_)));
+    let store = staged.map(Mutex::new);
+    let run = |worker: &mut Worker<'_, '_, '_>, index: usize| -> Result<Rendered> {
+        let coords = order[index];
+        let mut result = plan.render(
+            coords,
+            &mut worker.factory,
+            &mut worker.palette,
+            &mut worker.layers,
+            worker.ceiling.as_mut(),
+            Reporter {
+                observer: None,
+                index,
+            },
+        )?;
+        let mut region = std::mem::replace(&mut result.region, Region::new(coords));
+        if result.stats.chunks != 0 {
+            let start = Instant::now();
+            if let Some(store) = &store {
+                // Material numbers belong to a worker. Intern the actual
+                // states once, before another worker can use those chunks.
+                let ids = worker.translation(&mut global.lock().unwrap())?;
+                let encoded = store::Store::prepare(region, ids, resident)?;
+                store.lock().unwrap().commit(encoded)?;
+            } else {
+                write(&mut region, &worker.palette)?;
+            }
+            result
+                .stats
+                .record(ExportStage::DiskWriting, start.elapsed());
+        }
+        Ok(result)
+    };
+    // Keep callbacks on the caller. Dropping the receiver on cancellation
+    // stops workers after their current regions without blocking a sender.
+    let mut results: Vec<_> = (0..order.len()).map(|_| None).collect();
+    pool.in_place_scope(|scope| -> Result<()> {
+        let (tx, rx) = mpsc::channel();
+        for (slot, worker) in workers.iter_mut().enumerate() {
+            let (next, run, tx) = (&next, &run, tx.clone());
+            scope.spawn(move |_| loop {
+                let index = next.fetch_add(1, Ordering::Relaxed);
+                let Some(pos) = order.get(index) else { break };
+                let start = clock.elapsed();
+                let result = run(worker, index).map_err(|err| format!("region {pos:?}: {err}"));
+                if profile {
+                    eprintln!(
+                        "=== Region {index} slot {slot} start {:.4} finish {:.4}",
+                        start.as_secs_f64(),
+                        clock.elapsed().as_secs_f64()
+                    );
+                }
+                let failed = result.is_err();
+                if tx.send((index, result)).is_err() || failed {
+                    break;
+                }
+            });
+        }
+        drop(tx);
+        for done in 1..=order.len() {
+            let (index, result) = rx.recv()?;
+            results[index] = Some(result?);
+            if done < order.len() {
+                progress(done as f32 / order.len() as f32)?;
+            }
+        }
+        Ok(())
+    })?;
+    Ok(results.into_iter().map(Option::unwrap).collect())
+}
+
 // As in AbstractWorldExporter.firstPass, exclude the one-chunk margin.
 fn create_chunk(
     factory: &mut WorldPainterChunkFactory<'_>,

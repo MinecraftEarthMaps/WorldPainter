@@ -5,6 +5,8 @@ use super::{point_order, Coordinates};
 use crate::{anvil::Result, objects::layer::ObjectFixup};
 use std::collections::BTreeMap;
 
+pub(super) const CAPACITY: usize = 512;
+
 type Batch = Vec<(Coordinates, Vec<ObjectFixup>)>;
 
 pub(super) enum Queue {
@@ -136,6 +138,79 @@ impl Cache {
         }
     }
 
+    pub(super) fn take(&mut self, [x0, z0, x1, z1]: [i32; 4]) -> super::Region {
+        let mut window = super::Region::new(self.window.coords);
+        for x in x0..=x1 {
+            for z in z0..=z1 {
+                if let Some(chunk) = self.window.chunks.remove(&(x, z)) {
+                    window.chunks.insert((x, z), chunk);
+                }
+            }
+        }
+        window
+    }
+
+    pub(super) fn restore(
+        &mut self,
+        region: super::Region,
+        [x0, z0, x1, z1]: [i32; 4],
+        placed: bool,
+    ) {
+        for (key, chunk) in region.chunks {
+            if placed && (x0..=x1).contains(&key.0) && (z0..=z1).contains(&key.1) {
+                self.dirty.insert(key);
+            }
+            self.window.chunks.insert(key, chunk);
+        }
+    }
+
+    /// Pin an ordered prefix of windows whose union fits in the LRU.
+    /// Evict at the original job boundaries, including writing a dirty
+    /// chunk before a later window reloads it. Newly touched chunks cannot
+    /// be evicted within this prefix, so load all the misses together.
+    pub(super) fn prepare(
+        &mut self,
+        areas: impl Iterator<Item = [i32; 4]>,
+        store: &mut super::store::Store,
+        palette: &super::NamedPalette,
+        pool: &rayon::ThreadPool,
+    ) -> Result<()> {
+        let mut missing = Vec::new();
+        let mut dirty = Vec::new();
+        for [a, b, c, d] in areas {
+            for x in a..=c {
+                for z in b..=d {
+                    let key = (x, z);
+                    if !self.used.contains_key(&key) {
+                        if !store.contains(key) {
+                            continue;
+                        }
+                        missing.push(key);
+                    }
+                    self.tick += 1;
+                    if let Some(last) = self.used.insert(key, self.tick) {
+                        self.ages.remove(&(last, key));
+                    }
+                    self.ages.insert((self.tick, key));
+                }
+            }
+            while self.ages.len() > CAPACITY {
+                let (_, key) = self.ages.pop_first().unwrap();
+                self.used.remove(&key);
+                let chunk = self
+                    .window
+                    .chunks
+                    .remove(&key)
+                    .expect("pinned fixup window");
+                if self.dirty.remove(&key) {
+                    dirty.push(chunk);
+                }
+            }
+        }
+        store.put_dirty(dirty, Some(pool))?;
+        store.load_many(&mut self.window, missing, palette, pool)
+    }
+
     pub(super) fn finish_job(
         &mut self,
         store: &mut super::store::Store,
@@ -143,6 +218,7 @@ impl Cache {
         margin: i32,
         entities: &std::collections::BTreeSet<Coordinates>,
         placed: bool,
+        pool: Option<&rayon::ThreadPool>,
     ) -> Result<()> {
         let mut visit = |key, edit| {
             if placed && edit {
@@ -168,22 +244,34 @@ impl Cache {
                 visit(key, true);
             }
         }
-        while self.ages.len() > 512 {
+        let mut dirty = Vec::new();
+        while self.ages.len() > CAPACITY {
             let (_, key) = self.ages.pop_first().unwrap();
             self.used.remove(&key);
             let chunk = self.window.chunks.remove(&key).expect("cached fixup chunk");
             if self.dirty.remove(&key) {
-                store.put(chunk)?;
+                dirty.push(chunk);
+                if dirty.len() == 64 {
+                    store.put_dirty(std::mem::take(&mut dirty), pool)?;
+                }
             }
         }
-        Ok(())
+        store.put_dirty(dirty, pool)
     }
-    pub(super) fn flush(self, store: &mut super::store::Store) -> Result<()> {
+    pub(super) fn flush(
+        self,
+        store: &mut super::store::Store,
+        pool: Option<&rayon::ThreadPool>,
+    ) -> Result<()> {
+        let mut dirty = Vec::new();
         for (key, chunk) in self.window.chunks {
             if self.dirty.contains(&key) {
-                store.put(chunk)?;
+                dirty.push(chunk);
+                if dirty.len() == 64 {
+                    store.put_dirty(std::mem::take(&mut dirty), pool)?;
+                }
             }
         }
-        Ok(())
+        store.put_dirty(dirty, pool)
     }
 }
