@@ -6,11 +6,22 @@ use std::io::BufRead;
 use tiff::decoder::{Decoder, DecodingResult};
 use wp_slope::anvil::Result;
 
+#[derive(Clone)]
+pub(super) enum Samples {
+    U8(std::borrow::Cow<'static, [u8]>),
+    U16(std::borrow::Cow<'static, [u16]>),
+    I16(Vec<i16>),
+    U32(Vec<u32>),
+    F32(Vec<f32>),
+    F64(Vec<f64>),
+}
+
+#[derive(Clone)]
 pub struct Bitmap {
     pub width: usize,
     pub height: usize,
     pub bits: u8,
-    samples: DecodingResult,
+    samples: Samples,
     pub stride: usize,
     palette: Option<Vec<u32>>,
     pub alpha: bool,
@@ -25,7 +36,7 @@ pub(super) fn mask_runs<const N: usize>(
     let (width, height) = (masks[0].width, masks[0].height);
     let mut data: [&[u8]; N] = [&[]; N];
     for (dst, mask) in data.iter_mut().zip(masks) {
-        let DecodingResult::U8(samples) = &mask.samples else {
+        let Samples::U8(samples) = &mask.samples else {
             return None;
         };
         if mask.stride != 1 || (mask.width, mask.height) != (width, height) {
@@ -95,7 +106,21 @@ impl Bitmap {
     // ImageIO.read returns null when no reader recognises the stream.
     // Errors from a recognised decoder must still reach the script.
     pub fn read_image(file: &str) -> Result<Option<Self>> {
+        if let Some(image) = super::raster::get(file) {
+            return Ok(Some(image));
+        }
         Self::decode(reader(file)?)
+    }
+    pub(super) fn mapped(width: usize, height: usize, bits: u8, samples: Samples) -> Self {
+        Self {
+            width,
+            height,
+            bits,
+            samples,
+            stride: 1,
+            palette: None,
+            alpha: false,
+        }
     }
     pub fn terrain_icon(key: &str) -> Result<Option<Self>> {
         use std::io::{Cursor, Read};
@@ -249,7 +274,15 @@ impl Bitmap {
             width: w as usize,
             height: h as usize,
             bits,
-            samples,
+            samples: match samples {
+                DecodingResult::U8(v) => Samples::U8(v.into()),
+                DecodingResult::U16(v) => Samples::U16(v.into()),
+                DecodingResult::I16(v) => Samples::I16(v),
+                DecodingResult::U32(v) => Samples::U32(v),
+                DecodingResult::F32(v) => Samples::F32(v),
+                DecodingResult::F64(v) => Samples::F64(v),
+                _ => unreachable!("sample type validated above"),
+            },
             stride,
             palette,
             alpha: indexed_alpha || matches!(stride, 2 | 4),
@@ -257,24 +290,21 @@ impl Bitmap {
     }
     pub fn limits(&self) -> [f64; 2] {
         match self.samples {
-            DecodingResult::I16(_) => [i16::MIN as f64, i16::MAX as f64],
-            DecodingResult::F32(_) => [f32::MIN as f64, f32::MAX as f64],
-            DecodingResult::F64(_) => [f64::MIN, f64::MAX],
+            Samples::I16(_) => [i16::MIN as f64, i16::MAX as f64],
+            Samples::F32(_) => [f32::MIN as f64, f32::MAX as f64],
+            Samples::F64(_) => [f64::MIN, f64::MAX],
             _ => [0., ((1u64 << self.bits) - 1) as f64],
         }
     }
     pub fn floating(&self) -> bool {
-        matches!(
-            self.samples,
-            DecodingResult::F32(_) | DecodingResult::F64(_)
-        )
+        matches!(self.samples, Samples::F32(_) | Samples::F64(_))
     }
     pub fn rgba(width: usize, height: usize, pixels: Vec<u8>) -> Self {
         Self {
             width,
             height,
             bits: 8,
-            samples: DecodingResult::U8(pixels),
+            samples: Samples::U8(pixels.into()),
             stride: 4,
             palette: None,
             alpha: true,
@@ -296,9 +326,7 @@ impl Bitmap {
     }
     pub fn byte_grid(&self) -> Option<(&[u8], usize)> {
         match &self.samples {
-            DecodingResult::U8(data) if self.stride == 1 && self.width > 0 => {
-                Some((data, self.width))
-            }
+            Samples::U8(data) if self.stride == 1 && self.width > 0 => Some((data, self.width)),
             _ => None,
         }
     }
@@ -324,10 +352,10 @@ impl Bitmap {
             }
         }
         match &self.samples {
-            DecodingResult::U8(v) => map(&v[start..], step, table, out),
-            DecodingResult::U16(v) => map(&v[start..], step, table, out),
-            DecodingResult::I16(v) => map(&v[start..], step, table, out),
-            DecodingResult::U32(v) => map(&v[start..], step, table, out),
+            Samples::U8(v) => map(&v[start..], step, table, out),
+            Samples::U16(v) => map(&v[start..], step, table, out),
+            Samples::I16(v) => map(&v[start..], step, table, out),
+            Samples::U32(v) => map(&v[start..], step, table, out),
             _ => return false,
         }
         true
@@ -339,21 +367,20 @@ impl Bitmap {
         let (x, y) = (x as usize, y as usize);
         if x >= self.width || y >= self.height {
             return match self.samples {
-                DecodingResult::I16(_) => i16::MIN as f64,
-                DecodingResult::F32(_) => f32::MIN as f64,
-                DecodingResult::F64(_) => f64::MIN,
+                Samples::I16(_) => i16::MIN as f64,
+                Samples::F32(_) => f32::MIN as f64,
+                Samples::F64(_) => f64::MIN,
                 _ => 0.,
             };
         }
         let i = (x + self.width * y) * self.stride + channel;
         match &self.samples {
-            DecodingResult::U8(v) => v[i] as f64,
-            DecodingResult::U16(v) => v[i] as f64,
-            DecodingResult::U32(v) => v[i] as f64,
-            DecodingResult::I16(v) => v[i] as f64,
-            DecodingResult::F32(v) => v[i] as f64,
-            DecodingResult::F64(v) => v[i],
-            _ => unreachable!(),
+            Samples::U8(v) => v[i] as f64,
+            Samples::U16(v) => v[i] as f64,
+            Samples::U32(v) => v[i] as f64,
+            Samples::I16(v) => v[i] as f64,
+            Samples::F32(v) => v[i] as f64,
+            Samples::F64(v) => v[i],
         }
     }
 }
@@ -372,43 +399,39 @@ impl Bitmap {
         let offset = (x as usize + self.width * y as usize) * self.stride;
         let channel = |i: usize| -> Result<u32> {
             Ok(match &self.samples {
-                DecodingResult::U8(v) => u32::from(v[offset + i]),
-                DecodingResult::U16(v) => (u32::from(v[offset + i]) + 128) / 257,
-                DecodingResult::I16(v) => {
-                    (v[offset + i].max(0) as f32 * (255. / 32767.)).round() as u32
-                }
-                DecodingResult::F32(v) => (v[offset + i].clamp(0., 1.) * 255.).round() as u32,
-                DecodingResult::F64(v) => (v[offset + i].clamp(0., 1.) * 255.).round() as u32,
-                DecodingResult::U32(v) => {
+                Samples::U8(v) => u32::from(v[offset + i]),
+                Samples::U16(v) => (u32::from(v[offset + i]) + 128) / 257,
+                Samples::I16(v) => (v[offset + i].max(0) as f32 * (255. / 32767.)).round() as u32,
+                Samples::F32(v) => (v[offset + i].clamp(0., 1.) * 255.).round() as u32,
+                Samples::F64(v) => (v[offset + i].clamp(0., 1.) * 255.).round() as u32,
+                Samples::U32(v) => {
                     (f64::from(v[offset + i]) * (255. / f64::from(u32::MAX))).round() as u32
                 }
-                _ => return Err("unsupported colour raster".into()),
             })
         };
         let (r, g, b) = if self.stride >= 3 {
             (channel(0)?, channel(1)?, channel(2)?)
         } else {
             let value = match &self.samples {
-                DecodingResult::U8(v) if self.bits < 8 => {
+                Samples::U8(v) if self.bits < 8 => {
                     u32::from(v[offset]) * 255 / ((1 << self.bits) - 1)
                 }
-                DecodingResult::U8(v) => u32::from(rgb::SRGB[usize::from(v[offset]) * 257]),
-                DecodingResult::U16(v) => u32::from(rgb::SRGB[usize::from(v[offset])]),
-                DecodingResult::I16(v) => u32::from(
+                Samples::U8(v) => u32::from(rgb::SRGB[usize::from(v[offset]) * 257]),
+                Samples::U16(v) => u32::from(rgb::SRGB[usize::from(v[offset])]),
+                Samples::I16(v) => u32::from(
                     rgb::SRGB[(v[offset] as f32 / 32767. * 65535.)
                         .round()
                         .clamp(0., 65535.) as usize],
                 ),
-                DecodingResult::U32(v) => u32::from(
+                Samples::U32(v) => u32::from(
                     rgb::SRGB[(v[offset] as f64 / u32::MAX as f64 * 65535.).round() as usize],
                 ),
-                DecodingResult::F32(v) => {
+                Samples::F32(v) => {
                     u32::from(rgb::SRGB[(v[offset].clamp(0., 1.) * 65535.).round() as usize])
                 }
-                DecodingResult::F64(v) => {
+                Samples::F64(v) => {
                     u32::from(rgb::SRGB[(v[offset].clamp(0., 1.) * 65535.).round() as usize])
                 }
-                _ => return Err("unsupported colour raster".into()),
             };
             (value, value, value)
         };
@@ -460,31 +483,6 @@ fn unpack(raw: Vec<u8>, width: u32, bits: u8) -> Result<DecodingResult> {
     Ok(DecodingResult::U8(values))
 }
 
-// A compiled height map may retain a reference to a raster. Copy on the
-// first subsequent write, never for a read-only channel or a repeated map.
-impl Clone for Bitmap {
-    fn clone(&self) -> Self {
-        use DecodingResult::*;
-        let samples = match &self.samples {
-            U8(v) => U8(v.clone()),
-            U16(v) => U16(v.clone()),
-            I16(v) => I16(v.clone()),
-            U32(v) => U32(v.clone()),
-            F32(v) => F32(v.clone()),
-            F64(v) => F64(v.clone()),
-            _ => unreachable!("unsupported samples excluded at load"),
-        };
-        Self {
-            width: self.width,
-            height: self.height,
-            bits: self.bits,
-            stride: self.stride,
-            alpha: self.alpha,
-            palette: self.palette.clone(),
-            samples,
-        }
-    }
-}
 impl Bitmap {
     pub fn new(width: usize, height: usize, kind: i32) -> Result<Self> {
         let (bits, stride) = match kind {
@@ -502,9 +500,9 @@ impl Bitmap {
             .filter(|&n| n > 0 && n <= i32::MAX as usize)
             .ok_or("invalid raster size")?;
         let samples = if bits == 16 {
-            DecodingResult::U16(vec![0; n])
+            Samples::U16(vec![0; n].into())
         } else {
-            DecodingResult::U8(vec![0; n])
+            Samples::U8(vec![0; n].into())
         };
         Ok(Self {
             width,
@@ -545,7 +543,7 @@ impl Bitmap {
         };
         if !matches!(self.bits, 1 | 2 | 4 | 8 | 16)
             || (self.bits < 8 && self.stride != 1)
-            || !matches!(self.samples, DecodingResult::U8(_) | DecodingResult::U16(_))
+            || !matches!(self.samples, Samples::U8(_) | Samples::U16(_))
         {
             return super::canvas::Canvas::from_bitmap(self)?.write(path);
         }
@@ -584,7 +582,7 @@ impl Bitmap {
         });
         let mut writer = enc.write_header()?;
         match &self.samples {
-            DecodingResult::U8(a) if self.bits < 8 => {
+            Samples::U8(a) if self.bits < 8 => {
                 // PNG packs the first sample into the high bits, padding
                 // each row separately even for a partial final byte.
                 let per_byte = 8 / self.bits as usize;
@@ -600,8 +598,8 @@ impl Bitmap {
                 }
                 stream.finish()?;
             }
-            DecodingResult::U8(a) => writer.write_image_data(a)?,
-            DecodingResult::U16(a) => {
+            Samples::U8(a) => writer.write_image_data(a)?,
+            Samples::U16(a) => {
                 let mut stream = writer.stream_writer()?;
                 let mut row = Vec::with_capacity(self.width * self.stride * 2);
                 for values in a.chunks_exact(self.width * self.stride) {
@@ -675,13 +673,18 @@ pub fn transfer(
             };
             let mask = ((1u16 << bitmap.bits.min(8)) - 1) as u8;
             match &mut bitmap.samples {
-                DecodingResult::U8(a) => store(&mut |i, n| a[i] = n as i32 as u8 & mask),
-                DecodingResult::U16(a) => store(&mut |i, n| a[i] = n as i32 as u16),
-                DecodingResult::I16(a) => store(&mut |i, n| a[i] = n as i32 as i16),
-                DecodingResult::U32(a) => store(&mut |i, n| a[i] = n as i32 as u32),
-                DecodingResult::F32(a) => store(&mut |i, n| a[i] = n as f32),
-                DecodingResult::F64(a) => store(&mut |i, n| a[i] = n),
-                _ => unreachable!(),
+                Samples::U8(a) => {
+                    let data = a.to_mut();
+                    store(&mut |i, n| data[i] = n as i32 as u8 & mask)
+                }
+                Samples::U16(a) => {
+                    let data = a.to_mut();
+                    store(&mut |i, n| data[i] = n as i32 as u16)
+                }
+                Samples::I16(a) => store(&mut |i, n| a[i] = n as i32 as i16),
+                Samples::U32(a) => store(&mut |i, n| a[i] = n as i32 as u32),
+                Samples::F32(a) => store(&mut |i, n| a[i] = n as f32),
+                Samples::F64(a) => store(&mut |i, n| a[i] = n),
             }
         } else {
             macro_rules! load {
@@ -692,13 +695,12 @@ pub fn transfer(
                 };
             }
             match &image.samples {
-                DecodingResult::U8(a) => load!(a),
-                DecodingResult::U16(a) => load!(a),
-                DecodingResult::I16(a) => load!(a),
-                DecodingResult::U32(a) => load!(a),
-                DecodingResult::F32(a) => load!(a),
-                DecodingResult::F64(a) => load!(a),
-                _ => unreachable!(),
+                Samples::U8(a) => load!(a),
+                Samples::U16(a) => load!(a),
+                Samples::I16(a) => load!(a),
+                Samples::U32(a) => load!(a),
+                Samples::F32(a) => load!(a),
+                Samples::F64(a) => load!(a),
             }
         }
         Ok(())
@@ -715,7 +717,7 @@ pub fn transfer(
     }
     let count = width * h;
     if let Ok(a) = TypedArray::<i32>::from_value(values.clone()) {
-        let uint = matches!(image.samples, DecodingResult::U32(_));
+        let uint = matches!(image.samples, Samples::U32(_));
         copy(
             image,
             offsets(),

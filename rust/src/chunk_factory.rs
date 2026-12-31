@@ -516,15 +516,15 @@ impl<'a> WorldPainterChunkFactory<'a> {
             underground.fill([id; 16]);
         }
         if !surface.is_empty() {
+            let mut layer = [0; 16];
             for x in 0..4 {
                 for y in 0..4 {
                     let id = d.most_prevalent_biome(c.x * 4 + x, c.z * 4 + y, default);
                     resolve(id)?;
-                    for cells in &mut *surface {
-                        cells[(x + 4 * y) as usize] = id;
-                    }
+                    layer[(x + 4 * y) as usize] = id;
                 }
             }
+            surface.fill(layer);
         }
         Ok(())
     }
@@ -622,6 +622,18 @@ impl<'a> WorldPainterChunkFactory<'a> {
             for (z, block) in column.blocks(is_top) {
                 if only_solid && !palette.solid(col[(z - min) as usize]) {
                     continue;
+                }
+                // Fluids form the tail of the top pass. Keep the write limit
+                // and the per-block history for cave floors and stored air.
+                if !only_solid && matches!(block, ColumnBlock::Fluid) {
+                    let fluid = palette.stored(if lava { ids.lava } else { ids.water });
+                    if fluid != 0 {
+                        let end = water.min(max - 1).min(limit - 1);
+                        if z <= end {
+                            col[(z - min) as usize..=(end - min) as usize].fill(fluid);
+                        }
+                        break;
+                    }
                 }
                 let id = match block {
                     ColumnBlock::Fluid if lava => ids.lava,

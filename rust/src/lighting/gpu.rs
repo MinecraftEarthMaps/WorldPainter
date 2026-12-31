@@ -11,19 +11,38 @@ use opencl3::{
     program::Program,
     types::CL_BLOCKING,
 };
-use std::{ptr, sync::Mutex, time::Instant};
+use std::{
+    ptr,
+    sync::{Arc, Mutex, OnceLock},
+    time::Instant,
+};
 
 type DeviceResult<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+const MAX_CELLS: usize = 48 * 1024 * 1024;
+type Queue = Mutex<Option<Gpu>>;
+static POOL: OnceLock<Vec<Queue>> = OnceLock::new();
+
+struct Planes {
+    input: Buffer<u16>,
+    a: Buffer<u16>,
+    b: Buffer<u16>,
+    capacity: usize,
+}
+
 struct Gpu {
-    context: Context,
+    context: Arc<Context>,
     queue: CommandQueue,
-    seed: Kernel,
-    spread: Kernel,
+    kernels: [(Kernel, Kernel); 2],
+    planes: Option<Planes>,
+    adj: Option<(usize, Buffer<[u32; 4]>)>,
+    cells: Vec<u16>,
+    result: Vec<u16>,
+    neighbors: Vec<[u32; 4]>,
 }
 
 impl Gpu {
-    fn open() -> DeviceResult<Self> {
+    fn open() -> DeviceResult<Vec<Queue>> {
         let id = get_all_devices(CL_DEVICE_TYPE_GPU)?
             .into_iter()
             .find(|id| {
@@ -36,159 +55,182 @@ impl Gpu {
             })
             .ok_or("no available OpenCL GPU")?;
         let device = Device::new(id);
-        let context = Context::from_device(&device)?;
-        let queue = CommandQueue::create_default(&context, 0)?;
+        let context = Arc::new(Context::from_device(&device)?);
         let program =
             Program::create_and_build_from_source(&context, include_str!("propagate.cl"), "")?;
-        let seed = Kernel::create(&program, "seed")?;
-        let spread = Kernel::create(&program, "spread")?;
+        let two = std::env::var("MCEM_LIGHTING_QUEUES").as_deref() == Ok("2")
+            && device.global_mem_size()? >= 16 * MAX_CELLS as u64;
+        let mut queues = Vec::new();
+        for _ in 0..if two { 2 } else { 1 } {
+            let kernels = [
+                (
+                    Kernel::create(&program, "seed")?,
+                    Kernel::create(&program, "spread")?,
+                ),
+                (
+                    Kernel::create(&program, "seed_sky")?,
+                    Kernel::create(&program, "spread_sky")?,
+                ),
+            ];
+            queues.push(Mutex::new(Some(Self {
+                context: context.clone(),
+                queue: CommandQueue::create_default(&context, 0)?,
+                kernels,
+                planes: None,
+                adj: None,
+                cells: Vec::new(),
+                result: Vec::new(),
+                neighbors: Vec::new(),
+            })));
+        }
         eprintln!(
-            "=== GPU lighting: {} (skylight, block light and leaves)",
-            device.name()?
+            "=== GPU lighting: {} ({} queues, skylight, block light and leaves)",
+            device.name()?,
+            queues.len()
         );
-        Ok(Self {
-            context,
-            queue,
-            seed,
-            spread,
-        })
+        Ok(queues)
     }
 
-    fn run(
-        &self,
-        cells: &[u16],
-        neighbors: &[[u32; 4]],
-        stride: u32,
-        emitters: u32,
-    ) -> DeviceResult<Vec<u16>> {
-        let n = cells.len();
-        let mut result = vec![0; n];
-        // SAFETY: the in-order queue reads and writes exactly n words per
+    fn run(&mut self, n: usize, stride: u32, compact: bool) -> DeviceResult<()> {
+        let (seed, spread) = &self.kernels[compact as usize];
+        let words = self.cells.len();
+        self.result
+            .try_reserve_exact(words.saturating_sub(self.result.len()))?;
+        self.result.resize(words, 0);
+        let neighbors = &self.neighbors;
+        // SAFETY: the in-order queue reads and writes exactly ceil(n * bytes_per_cell / 2) words per
         // plane, and one uint4 per column. All host transfers are blocking.
         // Prefix/suffix sentinels and prevalidated column offsets keep each
         // neighbour access in range. The queue and kernels have one owner.
         unsafe {
-            let mut input =
-                Buffer::<u16>::create(&self.context, CL_MEM_READ_ONLY, n, ptr::null_mut())?;
-            let mut adj = Buffer::<[u32; 4]>::create(
-                &self.context,
-                CL_MEM_READ_ONLY,
-                neighbors.len(),
-                ptr::null_mut(),
-            )?;
-            let mut a =
-                Buffer::<u16>::create(&self.context, CL_MEM_READ_WRITE, n, ptr::null_mut())?;
-            let mut b =
-                Buffer::<u16>::create(&self.context, CL_MEM_READ_WRITE, n, ptr::null_mut())?;
+            // One capacity per queue, shared by byte and word kernels. Drop
+            // old buffers before growing so a larger region never doubles VRAM.
+            if self.planes.as_ref().is_none_or(|p| p.capacity < words) {
+                self.planes = None;
+                let capacity = words.next_multiple_of(1024 * 1024).min(MAX_CELLS);
+                self.planes = Some(Planes {
+                    capacity,
+                    input: Buffer::create(
+                        &self.context,
+                        CL_MEM_READ_ONLY,
+                        capacity,
+                        ptr::null_mut(),
+                    )?,
+                    a: Buffer::create(&self.context, CL_MEM_READ_WRITE, capacity, ptr::null_mut())?,
+                    b: Buffer::create(&self.context, CL_MEM_READ_WRITE, capacity, ptr::null_mut())?,
+                });
+            }
+            if self
+                .adj
+                .as_ref()
+                .is_none_or(|(len, _)| *len < neighbors.len())
+            {
+                self.adj = None;
+                self.adj = Some((
+                    neighbors.len(),
+                    Buffer::create(
+                        &self.context,
+                        CL_MEM_READ_ONLY,
+                        neighbors.len(),
+                        ptr::null_mut(),
+                    )?,
+                ));
+            }
+            let Planes { input, a, b, .. } = self.planes.as_mut().unwrap();
+            let (_, adj) = self.adj.as_mut().unwrap();
             self.queue
-                .enqueue_write_buffer(&mut input, CL_BLOCKING, 0, cells, &[])?;
+                .enqueue_write_buffer(input, CL_BLOCKING, 0, &self.cells, &[])?;
             self.queue
-                .enqueue_write_buffer(&mut adj, CL_BLOCKING, 0, neighbors, &[])?;
-            self.seed.set_arg(0, &input.get())?;
-            self.seed.set_arg(1, &a.get())?;
-            self.queue.enqueue_nd_range_kernel(
-                self.seed.get(),
-                1,
-                ptr::null(),
-                &n,
-                ptr::null(),
-                &[],
-            )?;
-            self.spread.set_arg(0, &input.get())?;
-            self.spread.set_arg(1, &adj.get())?;
-            self.spread.set_arg(4, &stride)?;
-            self.spread.set_arg(5, &emitters)?;
+                .enqueue_write_buffer(adj, CL_BLOCKING, 0, neighbors, &[])?;
+            seed.set_arg(0, &input.get())?;
+            seed.set_arg(1, &a.get())?;
+            self.queue
+                .enqueue_nd_range_kernel(seed.get(), 1, ptr::null(), &n, ptr::null(), &[])?;
+            spread.set_arg(0, &input.get())?;
+            spread.set_arg(1, &adj.get())?;
+            spread.set_arg(4, &stride)?;
+            if !compact {
+                spread.set_arg(5, &1u32)?;
+            }
             // Each edge loses at least one level. Sources begin at 15,
             // so fourteen synchronous sweeps reach the last lit voxel.
             for _ in 0..14 {
-                self.spread.set_arg(2, &a.get())?;
-                self.spread.set_arg(3, &b.get())?;
+                spread.set_arg(2, &a.get())?;
+                spread.set_arg(3, &b.get())?;
                 self.queue.enqueue_nd_range_kernel(
-                    self.spread.get(),
+                    spread.get(),
                     1,
                     ptr::null(),
                     &n,
                     ptr::null(),
                     &[],
                 )?;
-                std::mem::swap(&mut a, &mut b);
+                std::mem::swap(a, b);
             }
             self.queue
-                .enqueue_read_buffer(&a, CL_BLOCKING, 0, &mut result, &[])?;
+                .enqueue_read_buffer(a, CL_BLOCKING, 0, &mut self.result, &[])?;
         }
-        Ok(result)
+        Ok(())
     }
-}
 
-// One region at a time, with at most three 96 MiB device planes. Other
-// workers continue on the CPU without waiting for the accelerator.
-const MAX_CELLS: usize = 48 * 1024 * 1024;
-enum Slot {
-    Cold,
-    Ready(Gpu),
-    Disabled,
-}
-static DEVICE: Mutex<Slot> = Mutex::new(Slot::Cold);
-
-fn initialize(handle: &mut Slot) {
-    if matches!(*handle, Slot::Cold) {
-        *handle = match Gpu::open() {
-            Ok(gpu) => Slot::Ready(gpu),
-            Err(e) => {
-                eprintln!("=== GPU lighting unavailable, using CPU: {e}");
-                Slot::Disabled
+    fn dispatch(
+        &mut self,
+        volume: &LightVolume,
+        low: usize,
+        stride: usize,
+        compact: bool,
+    ) -> DeviceResult<()> {
+        let count = volume.adjacent.len();
+        let n = count * stride;
+        let words = if compact { n.div_ceil(2) } else { n };
+        self.cells
+            .try_reserve_exact(words.saturating_sub(self.cells.len()))?;
+        self.cells.resize(words, 0);
+        let bytes: &mut [u8] = bytemuck::cast_slice_mut(&mut self.cells);
+        let step = if compact { 1 } else { 2 };
+        self.neighbors.clear();
+        self.neighbors.try_reserve_exact(count)?;
+        for (i, &near) in volume.adjacent.iter().enumerate() {
+            self.neighbors.push(near.map(|col| (col * stride) as u32));
+            let dst = &mut bytes[i * stride * step..(i + 1) * stride * step];
+            if i == 0 {
+                if compact {
+                    dst.fill(15)
+                } else {
+                    bytemuck::cast_slice_mut::<u8, u16>(dst).fill(15);
+                }
+                continue;
             }
-        };
+            let start = i * volume.stride + low + 1;
+            let end = start + stride - 2;
+            let kinds = &volume.cells[start..end];
+            let light = &volume.light[start..end];
+            if compact {
+                dst[0] = 15;
+                dst[stride - 1] = 15 | 64;
+                for ((d, &m), &v) in dst[1..stride - 1].iter_mut().zip(kinds).zip(light) {
+                    *d = m | ((v & 1) << 6);
+                }
+            } else {
+                let dst = bytemuck::cast_slice_mut::<u8, u16>(dst);
+                dst[0] = 15;
+                dst[stride - 1] = 0x0f0f;
+                for ((d, &m), &v) in dst[1..stride - 1].iter_mut().zip(kinds).zip(light) {
+                    *d = u16::from_le_bytes([m, v]);
+                }
+            }
+        }
+        self.run(n, stride as u32, compact)
     }
 }
 
-/// Build the OpenCL program while the scripting host imports terrain.
 pub fn warm_up() {
-    if let Ok(mut slot) = DEVICE.try_lock() {
-        initialize(&mut slot);
-    }
-}
-
-fn dispatch(
-    handle: &mut Slot,
-    volume: &LightVolume,
-    low: usize,
-    stride: usize,
-) -> Option<Vec<u16>> {
-    initialize(handle);
-    let Slot::Ready(gpu) = &*handle else {
-        return None;
-    };
-    let count = volume.adjacent.len();
-    let mut cells = vec![15u16; count * stride];
-    let mut neighbors = Vec::with_capacity(count);
-    for (i, &near) in volume.adjacent.iter().enumerate() {
-        neighbors.push(near.map(|col| (col * stride) as u32));
-        if i == 0 {
-            continue;
-        }
-        let start = i * volume.stride + low + 1;
-        let end = start + stride - 2;
-        let to = &mut cells[i * stride + 1..(i + 1) * stride - 1];
-        for ((dst, &kind), &light) in to
-            .iter_mut()
-            .zip(&volume.cells[start..end])
-            .zip(&volume.light[start..end])
-        {
-            *dst = u16::from_le_bytes([kind, light]);
-        }
-        // Opaque sentinel that supplies daylight to the uppermost level.
-        cells[(i + 1) * stride - 1] = 0x0f0f;
-    }
-    let emitters = volume.limits.iter().any(|l| l.block_cap.is_some());
-    match gpu.run(&cells, &neighbors, stride as u32, emitters as u32) {
-        Ok(result) => Some(result),
-        Err(e) => {
-            eprintln!("=== GPU lighting failed, using CPU: {e}");
-            *handle = Slot::Disabled;
-            None
-        }
-    }
+    POOL.get_or_init(|| {
+        Gpu::open().unwrap_or_else(|e| {
+            eprintln!("=== GPU lighting unavailable, using CPU: {e}");
+            Vec::new()
+        })
+    });
 }
 
 pub(super) fn propagate(
@@ -213,15 +255,29 @@ pub(super) fn propagate(
     if !(262144..=MAX_CELLS).contains(&(count * stride)) {
         return Ok(false);
     }
-    // Keep ownership through copy-back so only one pair of host buffers
-    // can be resident. Another region can always take the normal CPU path.
-    let Ok(mut slot) = DEVICE.try_lock() else {
+    // Try every queue before falling back. Never wait behind another
+    // region. The lock also protects the reusable readback through copy-back.
+    if POOL.get().is_none() {
+        warm_up();
+    }
+    let Some((queue, mut slot)) = POOL.get().unwrap().iter().enumerate().find_map(|(i, q)| {
+        q.try_lock()
+            .ok()
+            .filter(|slot| slot.is_some())
+            .map(|slot| (i, slot))
+    }) else {
         return Ok(false);
     };
+    let gpu = slot.as_mut().unwrap();
+    let compact = !volume.limits.iter().any(|l| l.block_cap.is_some());
     let start_time = Instant::now();
-    let Some(result) = dispatch(&mut slot, volume, low, stride) else {
+    if let Err(e) = gpu.dispatch(volume, low, stride, compact) {
+        eprintln!("=== GPU lighting queue {queue} failed, using CPU: {e}");
+        *slot = None;
         return Ok(false);
-    };
+    }
+    let result = &gpu.result;
+    let packed: &[u8] = bytemuck::cast_slice(result);
     // Only publish a complete successful readback. Preserve the CPU's
     // palette and removal order, including the final distance-seven pass.
     for limit in &volume.limits {
@@ -239,19 +295,26 @@ pub(super) fn propagate(
             }
             let offset = col * volume.stride + 1;
             let src = col * stride + 1 + begin - low;
-            let values = &result[src..src + end - begin];
-            for (dst, &v) in volume.light[offset + begin..offset + end]
-                .iter_mut()
-                .zip(values)
-            {
-                *dst = v as u8;
+            let dst = &mut volume.light[offset + begin..offset + end];
+            if compact {
+                for (v, &src) in dst.iter_mut().zip(&packed[src..src + end - begin]) {
+                    *v = src & 15;
+                }
+            } else {
+                for (v, &src) in dst.iter_mut().zip(&result[src..src + end - begin]) {
+                    *v = src as u8;
+                }
             }
             let leaves = volume.final_ranges[col];
             for j in
                 (begin.max(leaves.low as usize)..end.min((leaves.high + 1).max(0) as usize)).rev()
             {
                 if volume.cells[offset + j] >> 4 == UNSET_LEAF {
-                    let distance = (result[src + j - begin] >> 8) as u8;
+                    let distance = if compact {
+                        packed[src + j - begin] >> 4
+                    } else {
+                        (result[src + j - begin] >> 8) as u8
+                    };
                     let id = &mut chunk.columns[i][j];
                     *id = volume.variants.get(p, *id, distance)?;
                     volume.cells[offset + j] = (distance << 4) | (volume.cells[offset + j] & 15);
@@ -263,10 +326,11 @@ pub(super) fn propagate(
     REPORT.call_once(|| eprintln!("=== GPU lighting active alongside CPU export workers"));
     if std::env::var("MCEM_EXPORT_PROFILE").as_deref() == Ok("1") {
         eprintln!(
-            "=== GPU propagated region {:?}: {} cells in {:.3}s",
+            "=== GPU propagated region {:?}: {} cells in {:.3}s (queue {queue}, {} bytes/plane)",
             r.coords,
-            result.len(),
-            start_time.elapsed().as_secs_f64()
+            count * stride,
+            start_time.elapsed().as_secs_f64(),
+            result.len() * 2
         );
     }
     Ok(true)

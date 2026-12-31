@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! MC118AnvilChunk and BiomeUtils for the named block state platforms.
+mod compat;
 use crate::{
     anvil::{self, Result},
     chunk_factory::Chunk,
@@ -103,13 +104,22 @@ fn pack_cube(
     let mut palette = vec![];
     let ids = ids.into_iter();
     let mut indices = Vec::with_capacity(ids.size_hint().0);
+    // Direct-mapped hints accelerate repeated runs without changing first-use
+    // palette order or allocating a 65,536-entry lookup per section.
+    let mut hints = [0u16; 128];
     for id in ids {
+        let hint = &mut hints[id as usize & 127];
+        if palette.get(*hint as usize) == Some(&id) {
+            indices.push(*hint);
+            continue;
+        }
         let idx = palette.iter().position(|&v| v == id).unwrap_or_else(|| {
             palette.push(id);
             palette.len() - 1
         });
         // A u16 material ID allows at most 65,536 distinct entries.
-        indices.push(idx as u16)
+        *hint = idx as u16;
+        indices.push(*hint);
     }
     if palette.is_empty() {
         return Err("empty palette".into());
@@ -324,46 +334,57 @@ fn compressed(tag: Value, entities: &[(&str, &[crate::jnbt::TypedTag])]) -> Resu
     };
     // Older chunks keep their payload inside Level. Write that compound
     // last so we can append the typed lists before its closing TAG_End.
-    let mut bytes = Vec::new();
-    let legacy = root.contains_key("Level");
-    let mut fields = if legacy {
-        let Some(Value::Compound(level)) = root.remove("Level") else {
-            return Err("invalid chunk Level".into());
+    thread_local! {
+        static SCRATCH: std::cell::RefCell<(Vec<u8>, ZlibEncoder<Vec<u8>>)> =
+            std::cell::RefCell::new((Vec::new(), ZlibEncoder::new(Vec::new(), Compression::default())));
+    }
+    SCRATCH.with(|storage| {
+        let mut storage = storage.borrow_mut();
+        let (bytes, encoder) = &mut *storage;
+        bytes.clear();
+        let legacy = root.contains_key("Level");
+        let mut fields = if legacy {
+            let Some(Value::Compound(level)) = root.remove("Level") else {
+                return Err("invalid chunk Level".into());
+            };
+            fastnbt::to_writer(&mut *bytes, &root)?;
+            bytes.pop();
+            level
+        } else {
+            root
         };
-        fastnbt::to_writer(&mut bytes, &root)?;
+        // JNBT retains CompoundTag.class even for empty lists.
+        let mut lists = entities.to_vec();
+        for name in ["sections", "fluid_ticks", "Sections", "LiquidTicks"] {
+            if matches!(fields.get(name), Some(Value::List(v)) if v.is_empty()) {
+                fields.remove(name);
+                lists.push((name, &[]));
+            }
+        }
+        let opts = SerOpts::new().root_name(if legacy { "Level" } else { "" });
+        fastnbt::to_writer_with_opts(&mut *bytes, &fields, opts)?;
         bytes.pop();
-        level
-    } else {
-        root
-    };
-    // JNBT retains CompoundTag.class even for empty lists.
-    let mut lists = entities.to_vec();
-    for name in ["sections", "fluid_ticks", "Sections", "LiquidTicks"] {
-        if matches!(fields.get(name), Some(Value::List(v)) if v.is_empty()) {
-            fields.remove(name);
-            lists.push((name, &[]));
+        for (name, records) in lists {
+            bytes.push(Tag::List as u8);
+            bytes.extend_from_slice(&(name.len() as u16).to_be_bytes());
+            bytes.extend_from_slice(name.as_bytes());
+            bytes.push(Tag::Compound as u8);
+            bytes.extend_from_slice(&i32::try_from(records.len())?.to_be_bytes());
+            for tag in records {
+                tag.write_payload(bytes)?;
+            }
         }
-    }
-    let opts = SerOpts::new().root_name(if legacy { "Level" } else { "" });
-    fastnbt::to_writer_with_opts(&mut bytes, &fields, opts)?;
-    bytes.pop();
-    for (name, records) in lists {
-        bytes.push(Tag::List as u8);
-        bytes.extend_from_slice(&(name.len() as u16).to_be_bytes());
-        bytes.extend_from_slice(name.as_bytes());
-        bytes.push(Tag::Compound as u8);
-        bytes.extend_from_slice(&i32::try_from(records.len())?.to_be_bytes());
-        for tag in records {
-            tag.write_payload(&mut bytes)?;
-        }
-    }
-    bytes.push(Tag::End as u8);
-    if legacy {
         bytes.push(Tag::End as u8);
-    }
-    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
-    encoder.write_all(&bytes)?;
-    Ok(encoder.finish()?)
+        if legacy {
+            bytes.push(Tag::End as u8);
+        }
+        encoder.write_all(bytes)?;
+        let payload = encoder.reset(Vec::new())?;
+        if bytes.capacity() > 1024 * 1024 {
+            *bytes = Vec::new();
+        }
+        Ok(payload)
+    })
 }
 
 #[derive(Default)]
@@ -405,22 +426,28 @@ impl AnvilWriter {
                 .is_none_or(|sections| sections[base / 16])
             {
                 let mut names = Vec::new();
-                let mut ids = Vec::with_capacity(64);
-                for (i, &id) in c.biomes[base / 4..base / 4 + 4]
-                    .iter()
-                    .flatten()
-                    .enumerate()
-                {
+                let mut ids = [0u16; 64];
+                let cells = &c.biomes[base / 4..base / 4 + 4];
+                // Surface biome columns repeat vertically. Underground edits
+                // and per-cell overrides still use the full ordered scan.
+                let repeated =
+                    extra.biome_names.is_empty() && cells[1..].iter().all(|row| row == &cells[0]);
+                let rows = if repeated { &cells[..1] } else { cells };
+                for (i, &id) in rows.iter().flatten().enumerate() {
                     let cell = (base * 4 + i) as i32;
                     let name = extra
                         .biome_name(cell, id)
                         .or_else(|| self.custom_biomes.get(&id).map(String::as_str))
                         .ok_or_else(|| format!("unregistered biome {id}"))?;
-                    let i = names.iter().position(|&n| n == name).unwrap_or_else(|| {
+                    let index = names.iter().position(|&n| n == name).unwrap_or_else(|| {
                         names.push(name);
                         names.len() - 1
                     });
-                    ids.push(i as u16);
+                    ids[i] = index as u16;
+                }
+                if repeated {
+                    ids.copy_within(0..16, 16);
+                    ids.copy_within(0..32, 32);
                 }
                 let expanded = extra.expanded_biomes.contains(&(base / 16));
                 has_biomes = expanded || names.as_slice() != ["minecraft:plains"];
@@ -509,12 +536,19 @@ impl AnvilWriter {
     ) -> Result<()> {
         let terrain = dimension_dir.join("region");
         std::fs::create_dir_all(&terrain)?;
+        let receipt = compat::Receipt::new(region.coords);
         region.write_parallel(&terrain, seconds, |chunk| {
-            compressed(
-                self.chunk_fields(chunk, palette)?,
-                &[("block_entities", &chunk.nbt.block_entities)],
-            )
+            let fields = self.chunk_fields(chunk, palette)?;
+            let valid = receipt.as_ref().is_some_and(|r| r.accepts(&fields, chunk));
+            let bytes = compressed(fields, &[("block_entities", &chunk.nbt.block_entities)])?;
+            if let Some(r) = &receipt {
+                r.record(chunk, &bytes, valid);
+            }
+            Ok(bytes)
         })?;
+        if let Some(r) = receipt {
+            r.finish();
+        }
         let (rx, rz) = region.coords;
         if region
             .chunks

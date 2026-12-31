@@ -475,15 +475,25 @@ impl SecondPassLayerExporter for Bo2LayerExporter {
             if read.is_none() && !self.grid.contains(&0) {
                 continue;
             }
+            // A zero-strength position consumes no random draws. Restrict
+            // this shortcut to normal unit grids, preserving invalid-grid errors.
+            let painted = if self.grid == [1, 1] && self.layer.size == crate::tile::DataSize::Nibble
+            {
+                tile.painted_columns(self.layer, cx, cy)
+            } else {
+                [u16::MAX; 16]
+            };
             let seed = d.seed().wrapping_add(cx as i64 * 65537 + cy as i64 * 4099);
             let mut rng = Random::new(seed);
             let mut provider = Random::new(seed);
-            for dx in 0..16 {
-                let xx = (cx << 4) + dx;
+            for (dx, mut rows) in painted.into_iter().enumerate() {
+                let xx = (cx << 4) + dx as i32;
                 if !on_grid(xx, self.grid[0])? {
                     continue;
                 }
-                for dy in 0..16 {
+                while rows != 0 {
+                    let dy = rows.trailing_zeros() as i32;
+                    rows &= rows - 1;
                     let yy = (cy << 4) + dy;
                     if !on_grid(yy, self.grid[1])? {
                         continue;

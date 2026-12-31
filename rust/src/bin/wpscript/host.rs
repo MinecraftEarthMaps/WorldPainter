@@ -1543,6 +1543,9 @@ impl Host {
                 let Some(file) = a[1].as_str().filter(|s| !s.is_empty()) else {
                     return Ok(json!("Source file not specified"));
                 };
+                if super::raster::get(file).is_some() {
+                    return Ok(Value::Null);
+                }
                 Ok(match fs::metadata(file) {
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                         json!(format!("File {file} not found"))
@@ -1552,9 +1555,16 @@ impl Host {
                     _ => json!(format!("Access denied to file {file}")),
                 })
             }
-            "exists" => Ok(json!(Path::new(string(&a[1])?).exists())),
+            "exists" => {
+                let file = string(&a[1])?;
+                Ok(json!(super::raster::get(file).is_some() || Path::new(file).exists()))
+            }
             "canRead" => {
-                let path = Path::new(string(&a[1])?);
+                let file = string(&a[1])?;
+                if super::raster::get(file).is_some() {
+                    return Ok(json!(true));
+                }
+                let path = Path::new(file);
                 #[cfg(unix)]
                 let readable = rustix::fs::access(path, rustix::fs::Access::READ_OK).is_ok();
                 #[cfg(not(unix))]
@@ -1572,7 +1582,10 @@ impl Host {
                 let path = std::path::absolute(if name.is_empty() { "." } else { name })?;
                 Ok(json!(super::script_paths::display(&path)))
             }
-            "isFile" => Ok(json!(Path::new(string(&a[1])?).is_file())),
+            "isFile" => {
+                let file = string(&a[1])?;
+                Ok(json!(super::raster::get(file).is_some() || Path::new(file).is_file()))
+            }
             "canonical" | "realPath" => Ok(json!(super::script_paths::canonical(
                 string(&a[1])?,
                 op == "realPath"

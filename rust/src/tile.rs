@@ -444,6 +444,27 @@ impl Tile {
                 .retain(|&k| k != layer);
         }
     }
+    /// Bit y in column x marks a painted candidate. Scan only eight bytes
+    /// per row and leave the exporter's X-major random draw order intact.
+    pub(crate) fn painted_columns(&self, layer: Layer, cx: i32, cy: i32) -> [u16; 16] {
+        let mut columns = [0u16; 16];
+        let Some(values) = self.layers.get(&layer) else {
+            return columns;
+        };
+        let x = (cx & 7) as usize * 16;
+        let y = (cy & 7) as usize * 16;
+        for row in 0..16 {
+            let start = index(x, y + row) / 2;
+            let mut packed = u64::from_le_bytes(values[start..start + 8].try_into().unwrap());
+            while packed != 0 {
+                let col = packed.trailing_zeros() / 4;
+                columns[col as usize] |= 1 << row;
+                packed &= !(15 << (4 * col));
+            }
+        }
+        columns
+    }
+
     /// Resolve the packed layer once for a scan within this tile.
     pub(crate) fn layer_reader(&self, layer: Layer) -> Option<impl Fn(usize, usize) -> u8 + '_> {
         let values = self.layers.get(&layer)?;

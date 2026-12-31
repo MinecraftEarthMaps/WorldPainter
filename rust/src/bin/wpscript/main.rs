@@ -10,6 +10,7 @@ use std::{cell::RefCell, fs, path::Path, rc::Rc};
 use wp_slope::{anvil::Result, world_io::platform};
 mod assets;
 mod bitmap;
+mod raster;
 mod canvas;
 mod configuration;
 mod dimension;
@@ -194,6 +195,7 @@ fn run(args: Vec<String>, dir: String) -> Result<()> {
             .num_threads(count)
             .build_global()?;
     }
+    raster::init()?;
     let script = args[0].clone();
     let mut argv = Vec::new();
     // Preserve insertion order for colliding HashMap keys and repeat flags.
@@ -467,6 +469,10 @@ fn run(args: Vec<String>, dir: String) -> Result<()> {
     })
 }
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--mcem-capabilities")) {
+        println!("MCEM_RASTER_V1 MCEM_COMPAT_V1");
+        return;
+    }
     let args = launcher::arguments();
     // Editable project runs also set MCEM_EXPORT_DIRECTORY, to an empty string.
     if launcher::backend()

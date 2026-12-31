@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! BufferedImage colour-model conversions. Raster samples remain independent
 //! of the default ARGB colour space used by getRGB and setRGB.
-use super::{Bitmap, DecodingResult, Result};
 use super::super::canvas::Canvas;
+use super::{Bitmap, Result, Samples};
 use std::sync::{Arc, LazyLock};
 
 pub(super) fn default_palette(kind: i32) -> Option<Vec<u32>> {
@@ -138,7 +138,8 @@ impl Bitmap {
             [r, g, b, a]
         };
         match &mut self.samples {
-            DecodingResult::U8(data) => {
+            Samples::U8(data) => {
+                let data = data.to_mut();
                 if let Some(colors) = &self.palette {
                     data[base] = palette_index(colors, self.alpha, argb);
                 } else if self.bits < 8 {
@@ -152,7 +153,8 @@ impl Bitmap {
                     data[base..base + self.stride].copy_from_slice(&[r, g, b, a][..self.stride]);
                 }
             }
-            DecodingResult::U16(data) => {
+            Samples::U16(data) => {
+                let data = data.to_mut();
                 if self.stride <= 2 {
                     data[base] = (gray(argb) * 65535. + 0.5) as u16;
                     if self.stride == 2 {
@@ -164,7 +166,7 @@ impl Bitmap {
                     }
                 }
             }
-            DecodingResult::I16(data) => {
+            Samples::I16(data) => {
                 for (v, c) in data[base..base + self.stride].iter_mut().zip(channels) {
                     *v = (f32::from(c) * (32767. / 255.) + 0.5) as i16;
                 }
@@ -172,7 +174,7 @@ impl Bitmap {
                     data[base] = (gray(argb) * 32767. + 0.5) as i16;
                 }
             }
-            DecodingResult::F32(data) => {
+            Samples::F32(data) => {
                 for (v, c) in data[base..base + self.stride].iter_mut().zip(channels) {
                     *v = f32::from(c) * (1. / 255.);
                 }
@@ -180,7 +182,7 @@ impl Bitmap {
                     data[base] = gray(argb);
                 }
             }
-            DecodingResult::F64(data) => {
+            Samples::F64(data) => {
                 for (v, c) in data[base..base + self.stride].iter_mut().zip(channels) {
                     *v = f64::from(c) * (1. / 255.);
                 }
@@ -191,7 +193,7 @@ impl Bitmap {
                         / 65535.;
                 }
             }
-            DecodingResult::U32(data) => {
+            Samples::U32(data) => {
                 for (v, c) in data[base..base + self.stride].iter_mut().zip(channels) {
                     *v = u32::from(c) * 0x01010101;
                 }
@@ -199,7 +201,6 @@ impl Bitmap {
                     data[base] = (f64::from(gray(argb)) * f64::from(u32::MAX)).round() as u32;
                 }
             }
-            _ => return Err("unsupported colour raster".into()),
         }
         Ok(())
     }
