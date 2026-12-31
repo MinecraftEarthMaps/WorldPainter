@@ -1,0 +1,162 @@
+GRASS	Grass	1	0	grass with flowers, tall grass and ferns here and there, and seagrass and kelp under water
+DIRT	Dirt	1	3	bare dirt
+SAND	Sand	1	8	bare sand
+SANDSTONE	Sandstone	1	14	sandstone
+STONE	Stone	1	17	bare stone
+ROCK	Rock	1	22	a mix of stone and cobblestone
+WATER	Water	7	32	⚠ water instead of terrain (NOTE: you may want the Flood tool instead!)
+LAVA	Lava	1	33	⚠ lava instead of terrain (NOTE: you may want the Lava tool instead!)
+SNOW	Snow on Rock	12	-1	[DEPRECATED] a thin layer of snow on a mix of stone and cobblestone
+DEEP_SNOW	Deep Snow	12	35	⚠ snow blocks instead of terrain (NOTE: you may want the Frost layer instead!)
+GRAVEL	Gravel	1	29	gravel
+CLAY	Clay	1	30	clay
+COBBLESTONE	Cobblestone	1	23	cobblestone
+MOSSY_COBBLESTONE	Mossy Cobblestone	1	24	mossy cobblestone
+NETHERRACK	Netherrack	1	36	netherrack
+SOUL_SAND	Soul Sand	8	39	soul sand
+OBSIDIAN	Obsidian	1	25	extremely tough volcanic glass
+BEDROCK	Bedrock	1	28	unbreakable bedrock
+DESERT	Desert	2	10	sand with here and there a cactus or dead shrub
+NETHERLIKE	Netherlike	8	41	netherrack with pockets of lava, soul sand and glowstone and patches of fire on top
+RESOURCES	Resources	1	-1	stone on the surface with pockets of coal, ores, gravel and dirt, lava and water, etc.
+BEACHES	Beaches	16	31	grass with patches of sand, gravel and clay, and here and there seagrass and kelp under water
+CUSTOM_1	Custom 1	-1	-1	custom material one
+CUSTOM_2	Custom 2	-1	-1	custom material two
+CUSTOM_3	Custom 3	-1	-1	custom material three
+CUSTOM_4	Custom 4	-1	-1	custom material four
+CUSTOM_5	Custom 5	-1	-1	custom material five
+MYCELIUM	Mycelium	14	44	mycelium
+END_STONE	End Stone	9	45	end stone
+BARE_GRASS	Bare Grass	1	1	bare grass (no flowers, etc.)
+CUSTOM_6	Custom 6	-1	-1	custom material six
+CUSTOM_7	Custom 7	-1	-1	custom material seven
+CUSTOM_8	Custom 8	-1	-1	custom material eight
+CUSTOM_9	Custom 9	-1	-1	custom material nine
+CUSTOM_10	Custom 10	-1	-1	custom material ten
+CUSTOM_11	Custom 11	-1	-1	custom material eleven
+CUSTOM_12	Custom 12	-1	-1	custom material twelve
+CUSTOM_13	Custom 13	-1	-1	custom material thirteen
+CUSTOM_14	Custom 14	-1	-1	custom material fourteen
+CUSTOM_15	Custom 15	-1	-1	custom material fifteen
+CUSTOM_16	Custom 16	-1	-1	custom material sixteen
+CUSTOM_17	Custom 17	-1	-1	custom material seventeen
+CUSTOM_18	Custom 18	-1	-1	custom material eighteen
+CUSTOM_19	Custom 19	-1	-1	custom material nineteen
+CUSTOM_20	Custom 20	-1	-1	custom material twenty
+CUSTOM_21	Custom 21	-1	-1	custom material twenty-one
+CUSTOM_22	Custom 22	-1	-1	custom material twenty-two
+CUSTOM_23	Custom 23	-1	-1	custom material twenty-three
+CUSTOM_24	Custom 24	-1	-1	custom material twenty-four
+PERMADIRT	Coarse Dirt	1	4	dirt on which no grass will grow
+PODZOL	Podzol	1	5	podzol
+RED_SAND	Red Sand	37	9	red sand
+HARDENED_CLAY	Terracotta	37	13	terracotta
+WHITE_STAINED_CLAY	White Stained Terracotta	37	46	white stained terracotta
+ORANGE_STAINED_CLAY	Orange Stained Terracotta	37	47	orange stained terracotta
+MAGENTA_STAINED_CLAY	Magenta Stained Terracotta	1	48	magenta stained terracotta
+LIGHT_BLUE_STAINED_CLAY	Light Blue Stained Terracotta	1	49	light blue stained terracotta
+YELLOW_STAINED_CLAY	Yellow Stained Terracotta	37	50	yellow stained terracotta
+LIME_STAINED_CLAY	Lime Stained Terracotta	1	51	lime stained terracotta
+PINK_STAINED_CLAY	Pink Stained Terracotta	1	52	pink stained terracotta
+GREY_STAINED_CLAY	Grey Stained Terracotta	1	53	grey stained terracotta
+LIGHT_GREY_STAINED_CLAY	Light Grey Stained Terracotta	37	54	light grey stained terracotta
+CYAN_STAINED_CLAY	Cyan Stained Terracotta	1	55	cyan stained terracotta
+PURPLE_STAINED_CLAY	Purple Stained Terracotta	1	56	purple stained terracotta
+BLUE_STAINED_CLAY	Blue Stained Terracotta	1	57	blue stained terracotta
+BROWN_STAINED_CLAY	Brown Stained Terracotta	37	58	brown stained terracotta
+GREEN_STAINED_CLAY	Green Stained Terracotta	1	59	green stained terracotta
+RED_STAINED_CLAY	Red Stained Terracotta	37	60	red stained terracotta
+BLACK_STAINED_CLAY	Black Stained Terracotta	1	61	black stained terracotta
+MESA	Mesa	37	12	layers of red sand, hardened clay and stained clay, with here and there a dead shrub
+RED_DESERT	Red Desert	37	11	red sand with here and there a cactus or dead shrub
+RED_SANDSTONE	Red Sandstone	37	15	red sandstone
+GRANITE	Granite	1	18	granite
+DIORITE	Diorite	1	19	diorite
+ANDESITE	Andesite	1	20	andesite
+STONE_MIX	Stone Mix	1	16	stone or deepslate with patches of granite, diorite, andesite and tuff
+CUSTOM_25	Custom 25	-1	-1	custom material twenty-five
+CUSTOM_26	Custom 26	-1	-1	custom material twenty-six
+CUSTOM_27	Custom 27	-1	-1	custom material twenty-seven
+CUSTOM_28	Custom 28	-1	-1	custom material twenty-eight
+CUSTOM_29	Custom 29	-1	-1	custom material twenty-nine
+CUSTOM_30	Custom 30	-1	-1	custom material thirty
+CUSTOM_31	Custom 31	-1	-1	custom material thirty-one
+CUSTOM_32	Custom 32	-1	-1	custom material thirty-two
+CUSTOM_33	Custom 33	-1	-1	custom material thirty-three
+CUSTOM_34	Custom 34	-1	-1	custom material thirty-four
+CUSTOM_35	Custom 35	-1	-1	custom material thirty-five
+CUSTOM_36	Custom 36	-1	-1	custom material thirty-six
+CUSTOM_37	Custom 37	-1	-1	custom material thirty-seven
+CUSTOM_38	Custom 38	-1	-1	custom material thirty-eight
+CUSTOM_39	Custom 39	-1	-1	custom material thirty-nine
+CUSTOM_40	Custom 40	-1	-1	custom material forty
+CUSTOM_41	Custom 41	-1	-1	custom material forty-one
+CUSTOM_42	Custom 42	-1	-1	life, the universe and everything
+CUSTOM_43	Custom 43	-1	-1	custom material forty-three
+CUSTOM_44	Custom 44	-1	-1	custom material forty-four
+CUSTOM_45	Custom 45	-1	-1	custom material forty-five
+CUSTOM_46	Custom 46	-1	-1	custom material forty-six
+CUSTOM_47	Custom 47	-1	-1	custom material forty-seven
+CUSTOM_48	Custom 48	-1	-1	custom material forty-eight
+GRASS_PATH	Dirt Path	1	2	dirt path
+MAGMA	Magma	1	34	magma
+CUSTOM_49	Custom 49	-1	-1	custom material forty-nine
+CUSTOM_50	Custom 50	-1	-1	custom material fifty
+CUSTOM_51	Custom 51	-1	-1	custom material fifty-one
+CUSTOM_52	Custom 52	-1	-1	custom material fifty-two
+CUSTOM_53	Custom 53	-1	-1	custom material fifty-three
+CUSTOM_54	Custom 54	-1	-1	custom material fifty-four
+CUSTOM_55	Custom 55	-1	-1	custom material fifty-five
+CUSTOM_56	Custom 56	-1	-1	custom material fifty-six
+CUSTOM_57	Custom 57	-1	-1	custom material fifty-seven
+CUSTOM_58	Custom 58	-1	-1	custom material fifty-eight
+CUSTOM_59	Custom 59	-1	-1	custom material fifty-nine
+CUSTOM_60	Custom 60	-1	-1	custom material sixty
+CUSTOM_61	Custom 61	-1	-1	custom material sixty-one
+CUSTOM_62	Custom 62	-1	-1	custom material sixty-two
+CUSTOM_63	Custom 63	-1	-1	custom material sixty-three
+CUSTOM_64	Custom 64	-1	-1	custom material sixty-four
+CUSTOM_65	Custom 65	-1	-1	custom material sixty-five
+CUSTOM_66	Custom 66	-1	-1	custom material sixty-six
+CUSTOM_67	Custom 67	-1	-1	custom material sixty-seven
+CUSTOM_68	Custom 68	-1	-1	custom material sixty-eight
+CUSTOM_69	Custom 69	-1	-1	custom material sixty-nine
+CUSTOM_70	Custom 70	-1	-1	custom material seventy
+CUSTOM_71	Custom 71	-1	-1	custom material seventy-one
+CUSTOM_72	Custom 72	-1	-1	custom material seventy-two
+CUSTOM_73	Custom 73	-1	-1	custom material seventy-three
+CUSTOM_74	Custom 74	-1	-1	custom material seventy-four
+CUSTOM_75	Custom 75	-1	-1	custom material seventy-five
+CUSTOM_76	Custom 76	-1	-1	custom material seventy-six
+CUSTOM_77	Custom 77	-1	-1	custom material seventy-seven
+CUSTOM_78	Custom 78	-1	-1	custom material seventy-eight
+CUSTOM_79	Custom 79	-1	-1	custom material seventy-nine
+CUSTOM_80	Custom 80	-1	-1	custom material eighty
+CUSTOM_81	Custom 81	-1	-1	custom material eighty-one
+CUSTOM_82	Custom 82	-1	-1	custom material eighty-two
+CUSTOM_83	Custom 83	-1	-1	custom material eighty-three
+CUSTOM_84	Custom 84	-1	-1	custom material eighty-four
+CUSTOM_85	Custom 85	-1	-1	custom material eighty-five
+CUSTOM_86	Custom 86	-1	-1	custom material eighty-six
+CUSTOM_87	Custom 87	-1	-1	custom material eighty-seven
+CUSTOM_88	Custom 88	-1	-1	custom material eighty-eight
+CUSTOM_89	Custom 89	-1	-1	custom material eighty-nine
+CUSTOM_90	Custom 90	-1	-1	custom material ninety
+CUSTOM_91	Custom 91	-1	-1	custom material ninety-one
+CUSTOM_92	Custom 92	-1	-1	custom material ninety-two
+CUSTOM_93	Custom 93	-1	-1	custom material ninety-three
+CUSTOM_94	Custom 94	-1	-1	custom material ninety-four
+CUSTOM_95	Custom 95	-1	-1	custom material ninety-five
+CUSTOM_96	Custom 96	-1	-1	custom material ninety-six
+DEEPSLATE	Deepslate	1	26	deepslate
+TUFF	Tuff	1	27	tuff
+BASALT	Basalt	8	37	basalt
+BLACKSTONE	Blackstone	8	38	blackstone
+SOUL_SOIL	Soul Soil	8	40	soul soil
+WARPED_NYLIUM	Warped Nylium	8	42	warped nylium
+CRIMSON_NYLIUM	Crimson Nylium	8	43	crimson nylium
+CALCITE	Calcite	1	21	calcite
+MUD	Mud	1	7	mud
+BARE_BEACHES	Bare Beaches	16	-1	grass with patches of sand, gravel and clay, and no plants
+MOSS	Moss	1	6	moss
+PALE_MOSS	Pale Moss	1	-1	pale moss

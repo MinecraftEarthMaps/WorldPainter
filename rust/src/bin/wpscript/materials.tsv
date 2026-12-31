@@ -1,0 +1,333 @@
+ACACIA_FENCE	minecraft:acacia_fence		192	0	-5678285	acacia_fence	Acacia Wood Fence
+ACACIA_SAPLING	minecraft:acacia_sapling	stage=0	6	4	-9276652	acacia_sapling	Sapling (4)
+AIR	minecraft:air		0	0	16711935	air	Air
+ALLIUM	minecraft:allium		38	2	-5141037	allium	Flower (2)
+ANCIENT_DEBRIS	minecraft:ancient_debris		-1	-1	-10599878	ancient_debris	ancient_debris
+ANDESITE	minecraft:andesite		1	5	-8223869	andesite	Stone (5)
+AZALEA	minecraft:azalea		-1	-1	-10126289	azalea	azalea
+AZURE_BLUET	minecraft:azure_bluet		38	3	-6111350	azure_bluet	Flower (3)
+BAMBOO_LARGE_LEAVES	minecraft:bamboo	age=0,leaves=large,stage=0	-1	-1	16711935	bamboo(leaves: large)	bamboo(leaves: large)
+BAMBOO_NO_LEAVES	minecraft:bamboo	age=0,leaves=none,stage=0	-1	-1	16711935	bamboo(leaves: none)	bamboo(leaves: none)
+BAMBOO_SMALL_LEAVES	minecraft:bamboo	age=0,leaves=small,stage=0	-1	-1	16711935	bamboo(leaves: small)	bamboo(leaves: small)
+BARRIER	minecraft:barrier		166	0	16711935	barrier	Barrier
+BASALT	minecraft:basalt		-1	-1	-11513514	basalt	basalt
+BEDROCK	minecraft:bedrock		7	0	-11316397	bedrock	Bedrock
+BED_FOOT	minecraft:red_bed	facing=south,occupied=false,part=foot	26	0	-7465450	red_bed(part: foot, facing: south)	Bed
+BED_HEAD	minecraft:red_bed	facing=south,occupied=false,part=head	26	8	-7465450	red_bed(part: head, facing: south)	Bed (8)
+BEETROOTS	minecraft:beetroots	age=0	207	0	-10659042	beetroots	Beetroots
+BIG_DRIPLEAF_SOUTH	minecraft:big_dripleaf	facing=south	-1	-1	-9466573	big_dripleaf(facing: south)	big_dripleaf(facing: south)
+BIG_DRIPLEAF_STEM_SOUTH	minecraft:big_dripleaf_stem	facing=south	-1	-1	-10783955	big_dripleaf_stem(facing: south)	big_dripleaf_stem(facing: south)
+BIRCH_FENCE	minecraft:birch_fence		189	0	-3951749	birch_fence	Birch Wood Fence
+BIRCH_SAPLING	minecraft:birch_sapling	stage=0	6	2	-9005484	birch_sapling	Sapling (2)
+BLACKSTONE	minecraft:blackstone		-1	-1	-14015704	blackstone	blackstone
+BLACK_CLAY	minecraft:black_terracotta		159	15	-14346736	black_terracotta	Stained Terracotta (15)
+BLUE_CLAY	minecraft:blue_terracotta		159	11	-11912357	blue_terracotta	Stained Terracotta (11)
+BLUE_ORCHID	minecraft:blue_orchid		38	1	-14313334	blue_orchid	Flower (1)
+BRAIN_CORAL	minecraft:brain_coral		-1	-1	-3844968	brain_coral	brain_coral
+BRAIN_CORAL_BLOCK	minecraft:brain_coral_block		-1	-1	-3187809	brain_coral_block	brain_coral_block
+BRAIN_CORAL_FAN	minecraft:brain_coral_fan		-1	-1	-3517287	brain_coral_fan	brain_coral_fan
+BRAIN_CORAL_WALL_FAN	minecraft:brain_coral_wall_fan		-1	-1	-3844968	brain_coral_wall_fan	brain_coral_wall_fan
+BRICKS	minecraft:bricks		45	0	-7183530	bricks	Brick Block
+BRICK_STAIRS	minecraft:brick_stairs	facing=east,half=bottom	108	0	-7183530	brick_stairs(half: bottom, facing: east)	Brick Stairs
+BROWN_CLAY	minecraft:brown_terracotta		159	12	-11717853	brown_terracotta	Stained Terracotta (12)
+BROWN_MUSHROOM	minecraft:brown_mushroom		39	0	-7706285	brown_mushroom	Brown Mushroom
+BUBBLE_CORAL	minecraft:bubble_coral		-1	-1	-6219873	bubble_coral	bubble_coral
+BUBBLE_CORAL_BLOCK	minecraft:bubble_coral_block		-1	-1	-5956958	bubble_coral_block	bubble_coral_block
+BUBBLE_CORAL_FAN	minecraft:bubble_coral_fan		-1	-1	-6283105	bubble_coral_fan	bubble_coral_fan
+BUBBLE_CORAL_WALL_FAN	minecraft:bubble_coral_wall_fan		-1	-1	-6219873	bubble_coral_wall_fan	bubble_coral_wall_fan
+BUSH	minecraft:bush		-1	-1	-8947593	bush	bush
+CACTUS	minecraft:cactus	age=0	81	0	-15899880	cactus	Cactus
+CACTUS_FLOWER	minecraft:cactus_flower		-1	-1	-3049337	cactus_flower	cactus_flower
+CALCITE	minecraft:calcite		-1	-1	-2105124	calcite	calcite
+CARROTS	minecraft:carrots	age=0	141	0	-16667888	carrots	Carrots
+CARVED_PUMPKIN_EAST_FACE	minecraft:carved_pumpkin	facing=east	86	3	-4164075	carved_pumpkin(facing: east)	Pumpkin (3)
+CARVED_PUMPKIN_NORTH_FACE	minecraft:carved_pumpkin	facing=north	86	2	-4164075	carved_pumpkin(facing: north)	Pumpkin (2)
+CARVED_PUMPKIN_SOUTH_FACE	minecraft:carved_pumpkin	facing=south	86	0	-4164075	carved_pumpkin(facing: south)	Pumpkin
+CARVED_PUMPKIN_WEST_FACE	minecraft:carved_pumpkin	facing=west	86	1	-4164075	carved_pumpkin(facing: west)	Pumpkin (1)
+CAVE_AIR	minecraft:cave_air		-1	-1	16711935	cave_air	cave_air
+CAVE_VINES_NO_BERRIES	minecraft:cave_vines	berries=false	-1	-1	-10851032	cave_vines	cave_vines
+CAVE_VINES_PLANT_NO_BERRIES	minecraft:cave_vines_plant	berries=false	-1	-1	-10984154	cave_vines_plant	cave_vines_plant
+CHERRY_SAPLING	minecraft:cherry_sapling		-1	-1	-5999217	cherry_sapling	cherry_sapling
+CHEST_EAST	minecraft:chest	facing=east	54	5	-8430554	chest(facing: east)	Chest (5)
+CHEST_NORTH	minecraft:chest	facing=north	54	2	-8430554	chest(facing: north)	Chest (2)
+CHEST_SOUTH	minecraft:chest	facing=south	54	3	-8430554	chest(facing: south)	Chest (3)
+CHEST_WEST	minecraft:chest	facing=west	54	4	-8430554	chest(facing: west)	Chest (4)
+CHORUS_FLOWER	minecraft:chorus_flower	age=0	200	0	-6850409	chorus_flower	Chorus Flower
+CHORUS_PLANT	minecraft:chorus_plant		199	0	-10667683	chorus_plant	Chorus Plant
+CLAY	minecraft:clay		82	0	-6380368	clay	Clay Block
+CLOSED_EYEBLOSSOM	minecraft:closed_eyeblossom		-1	-1	-9674139	closed_eyeblossom	closed_eyeblossom
+COAL	minecraft:coal_ore		16	0	-9211021	coal_ore	Coal Ore
+COBBLESTONE	minecraft:cobblestone		4	0	-8750470	cobblestone	Cobblestone
+COBBLESTONE_SLAB	minecraft:cobblestone_slab	type=bottom	44	3	-8750470	cobblestone_slab(type: bottom)	Slab (3)
+COBBLESTONE_STAIRS	minecraft:cobblestone_stairs	facing=east,half=bottom	67	0	-8750470	cobblestone_stairs(half: bottom, facing: east)	Cobblestone Stairs
+COBBLESTONE_WALL	minecraft:cobblestone_wall		139	0	-8750470	cobblestone_wall	Cobblestone Wall
+COBWEB	minecraft:cobweb		30	0	-2302756	cobweb	Cobweb
+COCOA_PLANT	minecraft:cocoa	age=0,facing=south	127	0	-7253986	cocoa(facing: south)	Cocoa Plant
+COCOA_PLANT_HALF_RIPE	minecraft:cocoa	age=1,facing=south	127	4	-7253986	cocoa(facing: south, age: 1)	Cocoa Plant (4)
+COCOA_PLANT_RIPE	minecraft:cocoa	age=2,facing=south	127	8	-7253986	cocoa(facing: south, age: 2)	Cocoa Plant (8)
+COPPER_ORE	minecraft:copper_ore		-1	-1	-8618632	copper_ore	copper_ore
+CORNFLOWER	minecraft:cornflower		-1	-1	-11568750	cornflower	cornflower
+CRIMSON_FUNGUS	minecraft:crimson_fungus		-1	-1	-7525347	crimson_fungus	crimson_fungus
+CRIMSON_NYLIUM	minecraft:crimson_nylium		-1	-1	-8249569	crimson_nylium	crimson_nylium
+CRIMSON_ROOTS	minecraft:crimson_roots		-1	-1	-8517591	crimson_roots	crimson_roots
+CYAN_CLAY	minecraft:cyan_terracotta		159	9	-11117733	cyan_terracotta	Stained Terracotta (9)
+DANDELION	minecraft:dandelion		37	0	-9657856	dandelion	Dandelion
+DARK_OAK_FENCE	minecraft:dark_oak_fence		191	0	-12769518	dark_oak_fence	Dark Oak Wood Fence
+DARK_OAK_SAPLING	minecraft:dark_oak_sapling	stage=0	6	5	-13085156	dark_oak_sapling	Sapling (5)
+DEAD_BRAIN_CORAL	minecraft:dead_brain_coral		-1	-1	-8028808	dead_brain_coral	dead_brain_coral
+DEAD_BRAIN_CORAL_BLOCK	minecraft:dead_brain_coral_block		-1	-1	-8620686	dead_brain_coral_block	dead_brain_coral_block
+DEAD_BRAIN_CORAL_FAN	minecraft:dead_brain_coral_fan		-1	-1	-8094343	dead_brain_coral_fan	dead_brain_coral_fan
+DEAD_BRAIN_CORAL_WALL_FAN	minecraft:dead_brain_coral_wall_fan		-1	-1	-8028808	dead_brain_coral_wall_fan	dead_brain_coral_wall_fan
+DEAD_BUBBLE_CORAL	minecraft:dead_bubble_coral		-1	-1	-8094600	dead_bubble_coral	dead_bubble_coral
+DEAD_BUBBLE_CORAL_BLOCK	minecraft:dead_bubble_coral_block		-1	-1	-8160393	dead_bubble_coral_block	dead_bubble_coral_block
+DEAD_BUBBLE_CORAL_FAN	minecraft:dead_bubble_coral_fan		-1	-1	-7567742	dead_bubble_coral_fan	dead_bubble_coral_fan
+DEAD_BUBBLE_CORAL_WALL_FAN	minecraft:dead_bubble_coral_wall_fan		-1	-1	-8094600	dead_bubble_coral_wall_fan	dead_bubble_coral_wall_fan
+DEAD_FIRE_CORAL	minecraft:dead_fire_coral		-1	-1	-7831428	dead_fire_coral	dead_fire_coral
+DEAD_FIRE_CORAL_BLOCK	minecraft:dead_fire_coral_block		-1	-1	-8160393	dead_fire_coral_block	dead_fire_coral_block
+DEAD_FIRE_CORAL_FAN	minecraft:dead_fire_coral_fan		-1	-1	-8620430	dead_fire_coral_fan	dead_fire_coral_fan
+DEAD_FIRE_CORAL_WALL_FAN	minecraft:dead_fire_coral_wall_fan		-1	-1	-7831428	dead_fire_coral_wall_fan	dead_fire_coral_wall_fan
+DEAD_HORN_CORAL	minecraft:dead_horn_coral		-1	-1	-7436415	dead_horn_coral	dead_horn_coral
+DEAD_HORN_CORAL_BLOCK	minecraft:dead_horn_coral_block		-1	-1	-8028550	dead_horn_coral_block	dead_horn_coral_block
+DEAD_HORN_CORAL_FAN	minecraft:dead_horn_coral_fan		-1	-1	-7963271	dead_horn_coral_fan	dead_horn_coral_fan
+DEAD_HORN_CORAL_WALL_FAN	minecraft:dead_horn_coral_wall_fan		-1	-1	-7436415	dead_horn_coral_wall_fan	dead_horn_coral_wall_fan
+DEAD_SHRUBS	minecraft:dead_bush		32	0	-8696039	dead_bush	Dead Bush
+DEAD_TUBE_CORAL	minecraft:dead_tube_coral		-1	-1	-9015445	dead_tube_coral	dead_tube_coral
+DEAD_TUBE_CORAL_BLOCK	minecraft:dead_tube_coral_block		-1	-1	-8225929	dead_tube_coral_block	dead_tube_coral_block
+DEAD_TUBE_CORAL_FAN	minecraft:dead_tube_coral_fan		-1	-1	-8357258	dead_tube_coral_fan	dead_tube_coral_fan
+DEAD_TUBE_CORAL_WALL_FAN	minecraft:dead_tube_coral_wall_fan		-1	-1	-9015445	dead_tube_coral_wall_fan	dead_tube_coral_wall_fan
+DEEPSLATE_COAL_ORE	minecraft:deepslate_coal_ore		-1	-1	-11908532	deepslate_coal_ore	deepslate_coal_ore
+DEEPSLATE_COPPER_ORE	minecraft:deepslate_copper_ore		-1	-1	-10724007	deepslate_copper_ore	deepslate_copper_ore
+DEEPSLATE_DIAMOND_ORE	minecraft:deepslate_diamond_ore		-1	-1	-11310486	deepslate_diamond_ore	deepslate_diamond_ore
+DEEPSLATE_EMERALD_ORE	minecraft:deepslate_emerald_ore		-1	-1	-11638697	deepslate_emerald_ore	deepslate_emerald_ore
+DEEPSLATE_GOLD_ORE	minecraft:deepslate_gold_ore		-1	-1	-9214386	deepslate_gold_ore	deepslate_gold_ore
+DEEPSLATE_IRON_ORE	minecraft:deepslate_iron_ore		-1	-1	-9804962	deepslate_iron_ore	deepslate_iron_ore
+DEEPSLATE_LAPIS_ORE	minecraft:deepslate_lapis_ore		-1	-1	-11576717	deepslate_lapis_ore	deepslate_lapis_ore
+DEEPSLATE_REDSTONE_ORE	minecraft:deepslate_redstone_ore		-1	-1	-9942710	deepslate_redstone_ore	deepslate_redstone_ore
+DEEPSLATE_X	minecraft:deepslate	axis=x	-1	-1	-11513774	deepslate(axis: x)	deepslate(axis: x)
+DEEPSLATE_Y	minecraft:deepslate	axis=y	-1	-1	-11513774	deepslate(axis: y)	deepslate(axis: y)
+DEEPSLATE_Z	minecraft:deepslate	axis=z	-1	-1	-11513774	deepslate(axis: z)	deepslate(axis: z)
+DIAMOND_BLOCK	minecraft:diamond_block		57	0	-10363947	diamond_block	Diamond Block
+DIAMOND_ORE	minecraft:diamond_ore		56	0	-8287089	diamond_ore	Diamond Ore
+DIORITE	minecraft:diorite		1	3	-5000266	diorite	Stone (3)
+DIRT	minecraft:dirt		3	0	-7970749	dirt	Dirt
+DIRT_PATH	minecraft:dirt_path		-1	-1	-7226023	dirt_path	dirt_path
+DOOR_CLOSED_LEFT_BOTTOM	minecraft:oak_door	facing=east,half=lower,open=false	64	0	-7968973	oak_door(half: lower, facing: east)	Wooden Door
+DOOR_CLOSED_LEFT_TOP	minecraft:oak_door	half=upper,hinge=right,powered=false	64	9	-7968973	oak_door(hinge: right, half: upper)	Wooden Door (9)
+DOOR_CLOSED_RIGHT_BOTTOM	minecraft:oak_door	facing=east,half=lower,open=false	64	0	-7968973	oak_door(half: lower, facing: east)	Wooden Door
+DOOR_CLOSED_RIGHT_TOP	minecraft:oak_door	half=upper,hinge=left,powered=false	64	8	-7968973	oak_door(hinge: left, half: upper)	Wooden Door (8)
+DOOR_OPEN_LEFT_BOTTOM	minecraft:oak_door	facing=east,half=lower,open=true	64	4	-7968973	oak_door(half: lower, facing: east, open)	Wooden Door (4)
+DOOR_OPEN_LEFT_TOP	minecraft:oak_door	half=upper,hinge=right,powered=false	64	9	-7968973	oak_door(hinge: right, half: upper)	Wooden Door (9)
+DOOR_OPEN_RIGHT_BOTTOM	minecraft:oak_door	facing=east,half=lower,open=true	64	4	-7968973	oak_door(half: lower, facing: east, open)	Wooden Door (4)
+DOOR_OPEN_RIGHT_TOP	minecraft:oak_door	half=upper,hinge=left,powered=false	64	8	-7968973	oak_door(hinge: left, half: upper)	Wooden Door (8)
+DRIPSTONE_BLOCK	minecraft:dripstone_block		-1	-1	-7967908	dripstone_block	dripstone_block
+EMERALD_BLOCK	minecraft:emerald_block		133	0	-11413131	emerald_block	Emerald Block
+EMERALD_ORE	minecraft:emerald_ore		129	0	-9600908	emerald_ore	Emerald Ore
+END_STONE	minecraft:end_stone		121	0	-2236507	end_stone	End Stone
+FALLING_LAVA	minecraft:lava	level=8	11	10	-3187948	lava(level: 8)	Stationary Lava (10)
+FALLING_WATER	minecraft:water	level=8	9	9	-13547276	water(level: 8)	Stationary Water (9)
+FARMLAND	minecraft:farmland	moisture=0	60	0	-9221331	farmland	Tilled Dirt
+FENCE	minecraft:oak_fence		85	0	-6521010	oak_fence	Fence
+FERN	minecraft:fern		31	2	-13084118	fern	Tall Grass (2)
+FIRE	minecraft:fire	age=0	51	0	-2582730	fire	Fire
+FIREFLY_BUSH	minecraft:firefly_bush		-1	-1	-11054293	firefly_bush	firefly_bush
+FIRE_CORAL	minecraft:fire_coral		-1	-1	-5888722	fire_coral	fire_coral
+FIRE_CORAL_BLOCK	minecraft:fire_coral_block		-1	-1	-6085842	fire_coral_block	fire_coral_block
+FIRE_CORAL_FAN	minecraft:fire_coral_fan		-1	-1	-6413779	fire_coral_fan	fire_coral_fan
+FIRE_CORAL_WALL_FAN	minecraft:fire_coral_wall_fan		-1	-1	-5888722	fire_coral_wall_fan	fire_coral_wall_fan
+FLOWERING_AZALEA	minecraft:flowering_azalea		-1	-1	-9406144	flowering_azalea	flowering_azalea
+FLOWING_LAVA	minecraft:lava	level=2	11	2	-3187948	lava(level: 2)	Stationary Lava (2)
+FLOWING_WATER	minecraft:water	level=1	9	1	-13547276	water(level: 1)	Stationary Water (1)
+FROSTED_ICE	minecraft:frosted_ice	age=0	212	0	-7555588	frosted_ice	Frosted Ice
+GLASS	minecraft:glass		20	0	-2428684	glass	Glass
+GLASS_PANE	minecraft:glass_pane		102	0	-2428684	glass_pane	Glass Pane
+GLOWSTONE	minecraft:glowstone		89	0	-7375291	glowstone	Glowstone Block
+GLOW_LICHEN_DOWN	minecraft:glow_lichen	down=true,east=false,north=false,south=false,up=false,waterlogged=false,west=false	-1	-1	-9403783	glow_lichen(down)	glow_lichen(down)
+GLOW_LICHEN_NONE	minecraft:glow_lichen	down=false,east=false,north=false,south=false,up=false,waterlogged=false,west=false	-1	-1	-9403783	glow_lichen	glow_lichen
+GLOW_LICHEN_UP	minecraft:glow_lichen	down=false,east=false,north=false,south=false,up=true,waterlogged=false,west=false	-1	-1	-9403783	glow_lichen(up)	glow_lichen(up)
+GOLD_BLOCK	minecraft:gold_block		41	0	-398258	gold_block	Gold Block
+GOLD_ORE	minecraft:gold_ore		14	0	-7369860	gold_ore	Gold Ore
+GRANITE	minecraft:granite		1	1	-6721182	granite	Stone (1)
+GRASS	minecraft:grass		31	1	-12557009	grass	Tall Grass (1)
+GRASS_BLOCK	minecraft:grass_block	snowy=false	2	0	-12227021	grass_block	Grass
+GRASS_PATH	minecraft:grass_path		208	0	-7226023	grass_path	Grass Path
+GRAVEL	minecraft:gravel		13	0	-8487814	gravel	Gravel
+GREEN_CLAY	minecraft:green_terracotta		159	13	-11775190	green_terracotta	Stained Terracotta (13)
+GREY_CLAY	minecraft:gray_terracotta		159	7	-13030877	gray_terracotta	Stained Terracotta (7)
+HANGING_ROOTS	minecraft:hanging_roots		-1	-1	-6196389	hanging_roots	hanging_roots
+HARDENED_CLAY	minecraft:terracotta		172	0	-6923198	terracotta	Terracotta
+HORN_CORAL	minecraft:horn_coral		-1	-1	-3032514	horn_coral	horn_coral
+HORN_CORAL_BLOCK	minecraft:horn_coral_block		-1	-1	-2570430	horn_coral_block	horn_coral_block
+HORN_CORAL_FAN	minecraft:horn_coral_fan		-1	-1	-3295427	horn_coral_fan	horn_coral_fan
+HORN_CORAL_WALL_FAN	minecraft:horn_coral_wall_fan		-1	-1	-3032514	horn_coral_wall_fan	horn_coral_wall_fan
+ICE	minecraft:ice		79	0	-8540673	ice	Ice
+INFESTED_DEEPSLATE	minecraft:infested_deepslate		-1	-1	-11513774	infested_deepslate	infested_deepslate
+INFESTED_STONE	minecraft:infested_stone		97	0	-8553091	infested_stone	Hidden Silverfish
+IRON_BARS	minecraft:iron_bars		101	0	-9606038	iron_bars	Iron Bars
+IRON_BLOCK	minecraft:iron_block		42	0	-2368549	iron_block	Iron Block
+IRON_ORE	minecraft:iron_ore		15	0	-7896450	iron_ore	Iron Ore
+JACK_O_LANTERN_EAST_FACE	minecraft:jack_o_lantern	facing=east	91	3	-4164075	jack_o_lantern(facing: east)	Jack-O-Lantern (3)
+JACK_O_LANTERN_NORTH_FACE	minecraft:jack_o_lantern	facing=north	91	2	-4164075	jack_o_lantern(facing: north)	Jack-O-Lantern (2)
+JACK_O_LANTERN_SOUTH_FACE	minecraft:jack_o_lantern	facing=south	91	0	-4164075	jack_o_lantern(facing: south)	Jack-O-Lantern
+JACK_O_LANTERN_WEST_FACE	minecraft:jack_o_lantern	facing=west	91	1	-4164075	jack_o_lantern(facing: west)	Jack-O-Lantern (1)
+JUNGLE_FENCE	minecraft:jungle_fence		190	0	-6656435	jungle_fence	Jungle Wood Fence
+JUNGLE_SAPLING	minecraft:jungle_sapling	stage=0	6	3	-13609454	jungle_sapling	Sapling (3)
+KELP	minecraft:kelp	age=0	-1	-1	-11039700	kelp	kelp
+KELP_PLANT	minecraft:kelp_plant		-1	-1	-11107798	kelp_plant	kelp_plant
+LADDER	legacy:block_65	data_value=0	65	0	16711935	legacy:block_65	Ladder
+LAPIS_LAZULI_BLOCK	minecraft:lapis_block		22	0	-14269559	lapis_block	Lapis Lazuli Block
+LAPIS_LAZULI_ORE	minecraft:lapis_ore		21	0	-10063738	lapis_ore	Lapis Lazuli Ore
+LARGE_FERN_LOWER	minecraft:large_fern	half=lower	175	3	-12238845	large_fern(half: lower)	Large Flower (3)
+LAVA	minecraft:lava	level=0	10	0	-3187948	lava	Lava
+LEAF_LITTER	minecraft:leaf_litter		-1	-1	-2829100	leaf_litter	leaf_litter
+LEAVES_ACACIA	minecraft:acacia_leaves	persistent=false	161	0	-13673447	acacia_leaves	Leaves 2
+LEAVES_BIRCH	minecraft:birch_leaves	persistent=false	18	2	-12363731	birch_leaves	Leaves (2)
+LEAVES_CHERRY	minecraft:cherry_leaves		-1	-1	-1725246	cherry_leaves	cherry_leaves
+LEAVES_DARK_OAK	minecraft:dark_oak_leaves	persistent=false	161	1	-13673447	dark_oak_leaves	Leaves 2 (1)
+LEAVES_JUNGLE	minecraft:jungle_leaves	persistent=false	18	3	-13475815	jungle_leaves	Leaves (3)
+LEAVES_OAK	minecraft:oak_leaves	persistent=false	18	0	-13673447	oak_leaves	Leaves
+LEAVES_PINE	minecraft:spruce_leaves	persistent=false	18	1	-13875924	spruce_leaves	Leaves (1)
+LIGHT	minecraft:light	level=8,waterlogged=false	-1	-1	16711935	light(level: 8)	light(level: 8)
+LIGHT_BLUE_CLAY	minecraft:light_blue_terracotta		159	3	-9343863	light_blue_terracotta	Stained Terracotta (3)
+LIGHT_GREY_CLAY	minecraft:light_gray_terracotta		159	8	-7902623	light_gray_terracotta	Stained Terracotta (8)
+LILAC_LOWER	minecraft:lilac	half=lower	175	1	-12238845	lilac(half: lower)	Large Flower (1)
+LILY_OF_THE_VALLEY	minecraft:lily_of_the_valley		-1	-1	-8671649	lily_of_the_valley	lily_of_the_valley
+LILY_PAD	minecraft:lily_pad		111	0	-15844586	lily_pad	Lily Pad
+LIME_CLAY	minecraft:lime_terracotta		159	5	-9997004	lime_terracotta	Stained Terracotta (5)
+MAGENTA_CLAY	minecraft:magenta_terracotta		159	2	-6989716	magenta_terracotta	Stained Terracotta (2)
+MANGROVE_PROPAGULE	minecraft:mangrove_propagule		-1	-1	-10441133	mangrove_propagule	mangrove_propagule
+MELON	minecraft:melon		103	0	-6842076	melon	Melon
+MELON_STEM	minecraft:melon_stem	age=0	105	0	-12029130	melon_stem	Melon Stem
+MOSSY_COBBLESTONE	minecraft:mossy_cobblestone		48	0	-9995929	mossy_cobblestone	Mossy Cobblestone
+MOSS_BLOCK	minecraft:moss_block		-1	-1	-10916563	moss_block	moss_block
+MOSS_CARPET	minecraft:moss_carpet		-1	-1	-10916563	moss_carpet	moss_carpet
+MUD	minecraft:mud		-1	-1	-12830404	mud	mud
+MYCELIUM	minecraft:mycelium	snowy=false	110	0	-9477271	mycelium	Mycelium
+NETHERRACK	minecraft:netherrack		87	0	-9488844	netherrack	Netherrack
+NETHER_BRICK_FENCE	minecraft:nether_brick_fence		113	0	-13887974	nether_brick_fence	Nether Brick Fence
+NETHER_GOLD_ORE	minecraft:nether_gold_ore		-1	-1	-9226710	nether_gold_ore	nether_gold_ore
+NETHER_SPROUTS	minecraft:nether_sprouts		-1	-1	-15493243	nether_sprouts	nether_sprouts
+NETHER_WART	minecraft:nether_wart	age=0	115	0	-9826786	nether_wart	Nether Wart
+OAK_FENCE	minecraft:oak_fence		85	0	-6521010	oak_fence	Fence
+OAK_SAPLING	minecraft:oak_sapling	stage=0	6	0	-12098011	oak_sapling	Sapling
+OAK_SIGN	minecraft:oak_sign		-1	-1	-6127026	oak_sign	oak_sign
+OBSIDIAN	minecraft:obsidian		49	0	-15461859	obsidian	Obsidian
+ORANGE_CLAY	minecraft:orange_terracotta		159	1	-6204635	orange_terracotta	Stained Terracotta (1)
+ORANGE_TULIP	minecraft:orange_tulip		38	5	-10516960	orange_tulip	Flower (5)
+OXEYE_DAISY	minecraft:oxeye_daisy		38	8	-5192309	oxeye_daisy	Flower (8)
+PACKED_ICE	minecraft:packed_ice		174	0	-5913867	packed_ice	Packed Ice
+PALE_HANGING_MOSS	minecraft:pale_hanging_moss	tip=false	-1	-1	-10328223	pale_hanging_moss	pale_hanging_moss
+PALE_HANGING_MOSS_TIP	minecraft:pale_hanging_moss	tip=true	-1	-1	-10328223	pale_hanging_moss(tip)	pale_hanging_moss(tip)
+PALE_MOSS_BLOCK	minecraft:pale_moss_block		-1	-1	-9801624	pale_moss_block	pale_moss_block
+PALE_MOSS_CARPET	minecraft:pale_moss_carpet		-1	-1	-9801624	pale_moss_carpet	pale_moss_carpet
+PEONY_LOWER	minecraft:peony	half=lower	175	5	-12238845	peony(half: lower)	Large Flower (5)
+PERMADIRT	minecraft:coarse_dirt		3	1	-7970749	coarse_dirt	Dirt (1)
+PINE_SAPLING	minecraft:spruce_sapling	stage=0	6	1	-13419999	spruce_sapling	Sapling (1)
+PINK_CLAY	minecraft:pink_terracotta		159	6	-6205874	pink_terracotta	Stained Terracotta (6)
+PINK_PETALS_1	minecraft:pink_petals	facing=south,flower_amount=1	-1	-1	-609062	pink_petals(facing: south, flower_amount: 1)	pink_petals(facing: south, flower_amount: 1)
+PINK_TULIP	minecraft:pink_tulip		38	7	-10119607	pink_tulip	Flower (7)
+PITCHER_CROP_0_LOWER	minecraft:pitcher_crop	age=0,half=lower	-1	-1	-4086425	pitcher_crop(half: lower)	pitcher_crop(half: lower)
+PITCHER_PLANT_LOWER	minecraft:pitcher_plant	half=lower	-1	-1	16711935	pitcher_plant(half: lower)	pitcher_plant(half: lower)
+PODZOL	minecraft:podzol	snowy=false	3	2	-10862820	podzol	Dirt (2)
+POINTED_DRIPSTONE_DOWN_BASE	minecraft:pointed_dripstone	thickness=base,vertical_direction=down,waterlogged=false	-1	-1	16711935	pointed_dripstone(thickness: base, vertical_direction: down)	pointed_dripstone(thickness: base, vertical_direction: down)
+POINTED_DRIPSTONE_DOWN_FRUSTUM	minecraft:pointed_dripstone	thickness=frustum,vertical_direction=down,waterlogged=false	-1	-1	16711935	pointed_dripstone(thickness: frustum, vertical_direction: down)	pointed_dripstone(thickness: frustum, vertical_direction: down)
+POINTED_DRIPSTONE_DOWN_MIDDLE	minecraft:pointed_dripstone	thickness=middle,vertical_direction=down,waterlogged=false	-1	-1	16711935	pointed_dripstone(thickness: middle, vertical_direction: down)	pointed_dripstone(thickness: middle, vertical_direction: down)
+POINTED_DRIPSTONE_DOWN_TIP	minecraft:pointed_dripstone	thickness=tip,vertical_direction=down,waterlogged=false	-1	-1	16711935	pointed_dripstone(thickness: tip, vertical_direction: down)	pointed_dripstone(thickness: tip, vertical_direction: down)
+POINTED_DRIPSTONE_UP_BASE	minecraft:pointed_dripstone	thickness=base,vertical_direction=up,waterlogged=false	-1	-1	16711935	pointed_dripstone(thickness: base, vertical_direction: up)	pointed_dripstone(thickness: base, vertical_direction: up)
+POINTED_DRIPSTONE_UP_FRUSTUM	minecraft:pointed_dripstone	thickness=frustum,vertical_direction=up,waterlogged=false	-1	-1	16711935	pointed_dripstone(thickness: frustum, vertical_direction: up)	pointed_dripstone(thickness: frustum, vertical_direction: up)
+POINTED_DRIPSTONE_UP_MIDDLE	minecraft:pointed_dripstone	thickness=middle,vertical_direction=up,waterlogged=false	-1	-1	16711935	pointed_dripstone(thickness: middle, vertical_direction: up)	pointed_dripstone(thickness: middle, vertical_direction: up)
+POINTED_DRIPSTONE_UP_TIP	minecraft:pointed_dripstone	thickness=tip,vertical_direction=up,waterlogged=false	-1	-1	16711935	pointed_dripstone(thickness: tip, vertical_direction: up)	pointed_dripstone(thickness: tip, vertical_direction: up)
+POTATOES	minecraft:potatoes	age=0	142	0	-16667888	potatoes	Potatoes
+PUMPKIN	minecraft:pumpkin		-1	-1	-3770856	pumpkin	pumpkin
+PUMPKIN_NO_FACE	legacy:block_86	data_value=4	86	4	16711935	legacy:block_86(data_value: 4)	Pumpkin (4)
+PUMPKIN_STEM	minecraft:pumpkin_stem	age=0	104	0	-12029130	pumpkin_stem	Pumpkin Stem
+PURPLE_CLAY	minecraft:purple_terracotta		159	10	-9025962	purple_terracotta	Stained Terracotta (10)
+QUARTZ_ORE	minecraft:nether_quartz_ore		153	0	-8563633	nether_quartz_ore	Nether Quartz Ore
+REDSTONE_ORE	minecraft:redstone_ore	lit=false	73	0	-8098965	redstone_ore	Redstone Ore
+RED_CLAY	minecraft:red_terracotta		159	14	-7389906	red_terracotta	Stained Terracotta (14)
+RED_MUSHROOM	minecraft:red_mushroom		40	0	-3984072	red_mushroom	Red Mushroom
+RED_SAND	minecraft:red_sand		12	1	-5679071	red_sand	Sand (1)
+RED_SANDSTONE	minecraft:red_sandstone		179	0	-5876451	red_sandstone	Red Sandstone
+RED_TULIP	minecraft:red_tulip		38	4	-9992410	red_tulip	Flower (4)
+ROOTED_DIRT	minecraft:rooted_dirt		-1	-1	-7313588	rooted_dirt	rooted_dirt
+ROSE	minecraft:poppy		38	0	-10209020	poppy	Flower
+ROSE_BUSH_LOWER	minecraft:rose_bush	half=lower	175	4	-12238845	rose_bush(half: lower)	Large Flower (4)
+SAND	minecraft:sand		12	0	-2370656	sand	Sand
+SANDSTONE	minecraft:sandstone		24	0	-2436450	sandstone	Sandstone
+SEAGRASS	minecraft:seagrass		-1	-1	-13468152	seagrass	seagrass
+SEA_PICKLE_1	minecraft:sea_pickle	pickles=1,waterlogged=true	-1	-1	-10854105	sea_pickle(waterlogged, pickles: 1)	sea_pickle(waterlogged, pickles: 1)
+SHORT_DRY_GRASS	minecraft:short_dry_grass		-1	-1	-4481428	short_dry_grass	short_dry_grass
+SHORT_GRASS	minecraft:short_grass		-1	-1	-12557009	short_grass	short_grass
+SMALL_DRIPLEAF_SOUTH_LOWER	minecraft:small_dripleaf	facing=south,half=lower,waterlogged=false	-1	-1	-10586323	small_dripleaf(half: lower, facing: south)	small_dripleaf(half: lower, facing: south)
+SNOW	minecraft:snow	layers=1	78	0	-1049605	snow(layers: 1)	Snow
+SNOW_BLOCK	minecraft:snow_block		80	0	-1049605	snow_block	Snow Block
+SNOW_EIGHT_LAYERS	minecraft:snow	layers=8	78	7	-1049605	snow(layers: 8)	Snow (7)
+SOUL_SAND	minecraft:soul_sand		88	0	-11255757	soul_sand	Soul Sand
+SOUL_SOIL	minecraft:soul_soil		-1	-1	-11847378	soul_soil	soul_soil
+SPORE_BLOSSOM	minecraft:spore_blossom		-1	-1	-3252066	spore_blossom	spore_blossom
+SPRUCE_FENCE	minecraft:spruce_fence		188	0	-10007250	spruce_fence	Pine Wood Fence
+STATIONARY_LAVA	minecraft:lava	level=0	11	0	-3187948	lava	Stationary Lava
+STATIONARY_WATER	minecraft:water	level=0	9	0	-13547276	water	Stationary Water
+STONE	minecraft:stone		1	0	-8553091	stone	Stone
+STONE_BRICKS	minecraft:stone_bricks		98	0	-8750470	stone_bricks	Stone Bricks
+STONE_BRICK_STAIRS	minecraft:stone_brick_stairs	facing=east,half=bottom	109	0	-8750470	stone_brick_stairs(half: bottom, facing: east)	Stone Brick Stairs
+SUGAR_CANE	minecraft:sugar_cane	age=0	83	0	-7028635	sugar_cane	Sugar Cane
+SUNFLOWER_LOWER	minecraft:sunflower	half=lower	175	0	-12238845	sunflower(half: lower)	Large Flower
+SWEET_BERRY_BUSH	minecraft:sweet_berry_bush	age=0	-1	-1	-12301006	sweet_berry_bush	sweet_berry_bush
+TALL_DRY_GRASS	minecraft:tall_dry_grass		-1	-1	-3888262	tall_dry_grass	tall_dry_grass
+TALL_GRASS_LOWER	minecraft:tall_grass	half=lower	175	2	-12238845	tall_grass(half: lower)	Large Flower (2)
+TALL_SEAGRASS_LOWER	minecraft:tall_seagrass	half=lower	-1	-1	-12874994	tall_seagrass(half: lower)	tall_seagrass(half: lower)
+TERRACOTTA	minecraft:terracotta		172	0	-6923198	terracotta	Terracotta
+TORCH	legacy:block_50	data_value=0	50	0	16711935	legacy:block_50	Torch
+TORCHFLOWER	minecraft:torchflower		-1	-1	-10197683	torchflower	torchflower
+TORCHFLOWER_CROP	minecraft:torchflower_crop		-1	-1	-10197683	torchflower_crop	torchflower_crop
+TRAPDOOR	minecraft:oak_trapdoor	facing=north,half=bottom,open=false	96	0	-8495827	oak_trapdoor(half: bottom, facing: north)	Trapdoor
+TUBE_CORAL	minecraft:tube_coral		-1	-1	-13675579	tube_coral	tube_coral
+TUBE_CORAL_BLOCK	minecraft:tube_coral_block		-1	-1	-13543474	tube_coral_block	tube_coral_block
+TUBE_CORAL_FAN	minecraft:tube_coral_fan		-1	-1	-13476912	tube_coral_fan	tube_coral_fan
+TUBE_CORAL_WALL_FAN	minecraft:tube_coral_wall_fan		-1	-1	-13675579	tube_coral_wall_fan	tube_coral_wall_fan
+TUFF	minecraft:tuff		-1	-1	-9671322	tuff	tuff
+TWISTING_VINES_25	minecraft:twisting_vines	age=25	-1	-1	-15429764	twisting_vines(age: 25)	twisting_vines(age: 25)
+TWISTING_VINES_PLANT	minecraft:twisting_vines_plant		-1	-1	-15431814	twisting_vines_plant	twisting_vines_plant
+VINE	minecraft:vine	down=false,east=false,north=false,south=false,up=false,west=false	-1	-1	-14267628	vine	vine
+WALL_SIGN	legacy:block_68	data_value=0	68	0	16711935	legacy:block_68	Wall Sign
+WARPED_FUNGUS	minecraft:warped_fungus		-1	-1	-11899561	warped_fungus	warped_fungus
+WARPED_NYLIUM	minecraft:warped_nylium		-1	-1	-13929883	warped_nylium	warped_nylium
+WARPED_ROOTS	minecraft:warped_roots		-1	-1	-15431044	warped_roots	warped_roots
+WATER	minecraft:water	level=0	8	0	-13547276	water	Water
+WEEPING_VINES	minecraft:weeping_vines		-1	-1	-9961216	weeping_vines	weeping_vines
+WEEPING_VINES_PLANT	minecraft:weeping_vines_plant		-1	-1	-8122356	weeping_vines_plant	weeping_vines_plant
+WHEAT	minecraft:wheat	age=0	59	0	-16731374	wheat	Wheat
+WHITE_CLAY	minecraft:white_terracotta		159	0	-3034463	white_terracotta	Stained Terracotta
+WHITE_TULIP	minecraft:white_tulip		38	6	-10577599	white_tulip	Flower (6)
+WILDFLOWERS	minecraft:wildflowers		-1	-1	-1190539	wildflowers	wildflowers
+WITHER_ROSE	minecraft:wither_rose		-1	-1	-14078953	wither_rose	wither_rose
+WOODEN_PLANK_ACACIA	minecraft:acacia_planks		5	4	-5678285	acacia_planks	Wooden Plank (4)
+WOODEN_PLANK_BIRCH	minecraft:birch_planks		5	2	-3951749	birch_planks	Wooden Plank (2)
+WOODEN_PLANK_DARK_WOOD	minecraft:dark_oak_planks		5	5	-12769518	dark_oak_planks	Wooden Plank (5)
+WOODEN_PLANK_JUNGLE	minecraft:jungle_planks		5	3	-6656435	jungle_planks	Wooden Plank (3)
+WOODEN_PLANK_OAK	minecraft:oak_planks		5	0	-6521010	oak_planks	Wooden Plank
+WOODEN_PLANK_PINE	minecraft:spruce_planks		5	1	-10007250	spruce_planks	Wooden Plank (1)
+WOODEN_STAIRS	minecraft:oak_stairs	facing=east,half=bottom	53	0	-6521010	oak_stairs(half: bottom, facing: east)	Wooden Stairs
+WOOD_ACACIA	minecraft:acacia_log	axis=y	162	0	-6661312	acacia_log(axis: y)	Wood 2
+WOOD_BIRCH	minecraft:birch_log	axis=y	17	2	-4675975	birch_log(axis: y)	Wood (2)
+WOOD_DARK_OAK	minecraft:dark_oak_log	axis=y	162	1	-9940688	dark_oak_log(axis: y)	Wood 2 (1)
+WOOD_JUNGLE	minecraft:jungle_log	axis=y	17	3	-6719927	jungle_log(axis: y)	Wood (3)
+WOOD_OAK	minecraft:oak_log	axis=y	17	0	-6652595	oak_log(axis: y)	Wood
+WOOD_PINE	minecraft:spruce_log	axis=y	17	1	-9940688	spruce_log(axis: y)	Wood (1)
+WOOL_BLACK	minecraft:black_wool		35	15	-15133162	black_wool	Wool (15)
+WOOL_BLUE	minecraft:blue_wool		35	11	-13748083	blue_wool	Wool (11)
+WOOL_BROWN	minecraft:brown_wool		35	12	-11587041	brown_wool	Wool (12)
+WOOL_CYAN	minecraft:cyan_wool		35	9	-13734263	cyan_wool	Wool (9)
+WOOL_GREEN	minecraft:green_wool		35	13	-13285861	green_wool	Wool (13)
+WOOL_GREY	minecraft:gray_wool		35	7	-12566464	gray_wool	Wool (7)
+WOOL_LIGHT_BLUE	minecraft:light_blue_wool		35	3	-9794871	light_blue_wool	Wool (3)
+WOOL_LIGHT_GREY	minecraft:light_gray_wool		35	8	-6643295	light_gray_wool	Wool (8)
+WOOL_LIME	minecraft:lime_wool		35	5	-12472776	lime_wool	Wool (5)
+WOOL_MAGENTA	minecraft:magenta_wool		35	2	-5025604	magenta_wool	Wool (2)
+WOOL_ORANGE	minecraft:orange_wool		35	1	-2392770	orange_wool	Wool (1)
+WOOL_PINK	minecraft:pink_wool		35	6	-3111783	pink_wool	Wool (6)
+WOOL_PURPLE	minecraft:purple_wool		35	10	-8503883	purple_wool	Wool (10)
+WOOL_RED	minecraft:red_wool		35	14	-6933456	red_wool	Wool (14)
+WOOL_WHITE	minecraft:white_wool		35	0	-2236963	white_wool	Wool
+WOOL_YELLOW	minecraft:yellow_wool		35	4	-5134809	yellow_wool	Wool (4)
+YELLOW_CLAY	minecraft:yellow_terracotta		159	4	-4553437	yellow_terracotta	Stained Terracotta (4)

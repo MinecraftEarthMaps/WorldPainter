@@ -1,0 +1,91 @@
+0	Ocean	minecraft:ocean
+1	Plains	minecraft:plains
+2	Desert	minecraft:desert
+3	Windswept Hills	minecraft:windswept_hills
+4	Forest	minecraft:forest
+5	Taiga	minecraft:taiga
+6	Swamp	minecraft:swamp
+7	River	minecraft:river
+8	Nether Wastes	minecraft:nether_wastes
+9	The End	minecraft:the_end
+10	Frozen Ocean	minecraft:frozen_ocean
+11	Frozen River	minecraft:frozen_river
+12	Snowy Plains	minecraft:snowy_plains
+13	Snowy Mountains	minecraft:snowy_plains
+14	Mushroom Fields	minecraft:mushroom_fields
+15	Mushroom Field Shore	minecraft:mushroom_fields
+16	Beach	minecraft:beach
+17	Desert Hills	minecraft:desert
+18	Wooded Hills	minecraft:forest
+19	Taiga Hills	minecraft:taiga
+20	Mountain Edge	minecraft:windswept_hills
+21	Jungle	minecraft:jungle
+22	Jungle Hills	minecraft:jungle
+23	Sparse Jungle	minecraft:sparse_jungle
+24	Deep Ocean	minecraft:deep_ocean
+25	Stone Shore	minecraft:stony_shore
+26	Snowy Beach	minecraft:snowy_beach
+27	Birch Forest	minecraft:birch_forest
+28	Birch Forest Hills	minecraft:birch_forest
+29	Dark Forest	minecraft:dark_forest
+30	Snowy Taiga	minecraft:snowy_taiga
+31	Snowy Taiga Hills	minecraft:snowy_taiga
+32	Old Growth Pine Taiga	minecraft:old_growth_pine_taiga
+33	Giant Tree Taiga Hills	minecraft:old_growth_pine_taiga
+34	Windswept Forest	minecraft:windswept_forest
+35	Savanna	minecraft:savanna
+36	Savanna Plateau	minecraft:savanna_plateau
+37	Badlands	minecraft:badlands
+38	Wooded Badlands	minecraft:wooded_badlands
+39	Badlands Plateau	minecraft:badlands
+40	Small End Islands	minecraft:small_end_islands
+41	End Midlands	minecraft:end_midlands
+42	End Highlands	minecraft:end_highlands
+43	End Barrens	minecraft:end_barrens
+44	Warm Ocean	minecraft:warm_ocean
+45	Lukewarm Ocean	minecraft:lukewarm_ocean
+46	Cold Ocean	minecraft:cold_ocean
+47	Deep Warm Ocean	minecraft:warm_ocean
+48	Deep Lukewarm Ocean	minecraft:deep_lukewarm_ocean
+49	Deep Cold Ocean	minecraft:deep_cold_ocean
+50	Deep Frozen Ocean	minecraft:deep_frozen_ocean
+127	The Void	minecraft:the_void
+129	Sunflower Plains	minecraft:sunflower_plains
+130	Desert Lakes	minecraft:desert
+131	Windswept Gravelly Hills	minecraft:windswept_gravelly_hills
+132	Flower Forest	minecraft:flower_forest
+133	Taiga Mountains	minecraft:taiga
+134	Swamp Hills	minecraft:swamp
+140	Ice Spikes	minecraft:ice_spikes
+149	Modified Jungle	minecraft:jungle
+151	Modified Jungle Edge	minecraft:sparse_jungle
+155	Old Growth Birch Forest	minecraft:old_growth_birch_forest
+156	Tall Birch Hills	minecraft:old_growth_birch_forest
+157	Dark Forest Hills	minecraft:dark_forest
+158	Snowy Taiga Mountains	minecraft:snowy_taiga
+160	Old Growth Spruce Taiga	minecraft:old_growth_spruce_taiga
+161	Giant Spruce Taiga Hills	minecraft:old_growth_spruce_taiga
+162	Modified Gravelly Mountains	minecraft:windswept_gravelly_hills
+163	Windswept Savanna	minecraft:windswept_savanna
+164	Shattered Savanna Plateau	minecraft:windswept_savanna
+165	Eroded Badlands	minecraft:eroded_badlands
+166	Modified Wooded Badlands Plateau	minecraft:wooded_badlands
+167	Modified Badlands Plateau	minecraft:badlands
+168	Bamboo Jungle	minecraft:bamboo_jungle
+169	Bamboo Jungle Hills	minecraft:bamboo_jungle
+170	Soul Sand Valley	minecraft:soul_sand_valley
+171	Crimson Forest	minecraft:crimson_forest
+172	Warped Forest	minecraft:warped_forest
+173	Basalt Deltas	minecraft:basalt_deltas
+174	Dripstone Caves	minecraft:dripstone_caves
+175	Lush Caves	minecraft:lush_caves
+245	Pale Garden	minecraft:pale_garden
+246	Cherry Grove	minecraft:cherry_grove
+247	Mangrove Swamp	minecraft:mangrove_swamp
+248	Deep Dark	minecraft:deep_dark
+249	Frozen Peaks	minecraft:frozen_peaks
+250	Grove	minecraft:grove
+251	Jagged Peaks	minecraft:jagged_peaks
+252	Meadow	minecraft:meadow
+253	Snowy Slopes	minecraft:snowy_slopes
+254	Stony Peaks	minecraft:stony_peaks
